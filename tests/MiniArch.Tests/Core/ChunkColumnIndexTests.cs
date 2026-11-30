@@ -43,6 +43,26 @@ public sealed class ChunkColumnIndexTests
         Assert.Equal(first, chunks[0].GetEntities()[0]);
     }
 
+#if !DEBUG
+    // GetSpan is unchecked in Release (Debug asserts first): a missing
+    // component fails the same way whether the chunk is flat or a segment.
+    [Fact]
+    public void GetSpan_of_a_missing_component_throws_IndexOutOfRange_in_both_storage_modes()
+    {
+        using var world = new World();
+        world.Create(new Health(1));
+        world.Create(new Position(1, 2));
+        var description = new QueryDescription().With<Position>();
+
+        var flat = world.Query(in description).GetChunks()[0];
+        Assert.Throws<IndexOutOfRangeException>(() => { _ = flat.GetSpan<Health>(); });
+
+        world.GetOrCreateQueryCache(in description).GetArchetypeSpan()[0].ForceChunkedForTesting();
+        var segment = world.Query(in description).GetChunks()[0];
+        Assert.Throws<IndexOutOfRangeException>(() => { _ = segment.GetSpan<Health>(); });
+    }
+#endif
+
     [Fact]
     public void TryGetComponentIndex_SingleComponent_ReturnsSuccess()
     {
