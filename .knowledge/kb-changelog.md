@@ -34,6 +34,13 @@ updated: 2026-11-30
 
 - 旧条目里的符号、测试数和性能数字是当时的快照，可能已改名、删除或被后来的测量推翻；引用前先到模块页或代码里确认。
 
+## 2026-11-30 重新发布 MiniArch 8.0.0（覆盖原 8.0.0）
+
+- 所有者要求“发版本8，把之前的覆盖了”：CommandStream 第二轮简化（下一条）以 merge commit `22e7705` 合入 `main`，并入 **8.0.0**，不另起版本号。**supersedes**：下一条的“未发版”状态，以及“发布 MiniArch 8.0.0”条目中 tag 指向 `dd3fd74` 的事实。
+- `CHANGELOG.md`：Unreleased 的四条并入 8.0.0；8.0.0 中两条已失效的 async 条目（slot hand-off 清理、await 规则）删除，因为同一版本已删除 async API。
+- annotated tag `v8.0.0` 改为指向本次 `release: re-cut MiniArch 8.0.0` 提交，强制更新 origin 上的同名 tag。`tools/scripts/pack.ps1` 覆盖本地源 `artifacts/nuget` 中的 `MiniArch.8.0.0.nupkg`/`.snupkg`，并清掉全局缓存 `~/.nuget/packages/miniarch/8.0.0`，否则已 restore 过的项目会继续用旧包。
+- 已拿到旧 8.0.0 的使用方须清缓存后重新 restore；同一版本号对应过两份内容，排查时以 tag 指向的提交为准。
+
 ## 2026-11-30 CommandStream 第二轮简化（未发版，仍算 8.x Unreleased）
 
 - 范围与状态：分支 `refactor/commandstream-simplify`，基于 `dd3fd74`。所有者要求“删！不过按版本8来算，不升版本”，所以 Breaking 记在 `CHANGELOG.md` 的 `## Unreleased` 下，不改 `VersionPrefix`。
