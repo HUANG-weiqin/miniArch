@@ -33,7 +33,7 @@ internal static class WorldClone
             }
         }
 
-        target.CopyFreeIdsFrom(source);
+        target.SetSnapshotFreeList(source.FreeList);
         target.RecalculateReservedCount();
         return target;
     }

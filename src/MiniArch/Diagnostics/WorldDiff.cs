@@ -98,20 +98,8 @@ public static class WorldDiff
     /// </summary>
     private static void AssertNoPendingReservations(World world)
     {
-        // A slot is "reserved" when it is neither occupied (Archetype != null)
-        // nor in the free list. The count invariant:
-        //   EntitySlotCount == occupiedCount + freeCount + reservedCount
-        var occupied = 0;
-        var records = world.EntityRecords;
-        for (var i = 0; i < world.EntitySlotCount; i++)
-        {
-            if (records[i].IsOccupied) occupied++;
-        }
-
-        var freeCount = world.FreeList.Length;
-        var reserved = world.EntitySlotCount - occupied - freeCount;
-
-        if (reserved > 0)
+        var reserved = world.ReservedCount;
+        if (reserved != 0)
         {
             throw new InvalidOperationException(
                 $"World has {reserved} pending entity reservation(s). " +

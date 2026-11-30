@@ -1267,22 +1267,17 @@ public sealed partial class World : IDisposable
 
         var nextTimeline = checked(CommandTimeline + 1);
 
-        // Records
-        if (_records.Length < snap.EntitySlotCount)
-            Array.Resize(ref _records, snap.EntitySlotCount);
+        // The slot table and free-id buffer only grow while the world is
+        // alive, so both still hold everything this world captured.
         Array.Copy(snap.Records, _records, snap.EntitySlotCount);
         _entitySlotCount = snap.EntitySlotCount;
-
-        // Free ids
-        if (_freeIds.Length < snap.FreeIdCount)
-            Array.Resize(ref _freeIds, snap.FreeIdCount);
         Array.Copy(snap.FreeIds, _freeIds, snap.FreeIdCount);
         _freeIdCount = snap.FreeIdCount;
 
         // CaptureState rejects outstanding reservations, so the restored slot
         // table has none; no need to rescan it.
         _reservedCount = 0;
-        AssertNoReservedSlots();
+        Debug.Assert(CountReservedSlots() == 0, "A captured world state must not contain reserved entity slots.");
 
         // Reset all archetypes to empty, then restore backed-up ones.
         // This handles prediction-created archetypes that have no backup.
@@ -1314,8 +1309,7 @@ public sealed partial class World : IDisposable
 
     private void RecycleStateSnapshotPayload(WorldStateSnapshotPayload snapshot)
     {
-        snapshot.IsRecycled = true;
-        snapshot.Clear();
+        snapshot.EndLease();
         if (_disposed)
             snapshot.ReleaseStorage();
         else
@@ -1384,16 +1378,10 @@ public sealed partial class World : IDisposable
         _freeIdCount = entityIds.Length;
     }
 
-    internal void CopyFreeIdsFrom(World source)
-    {
-        var count = source._freeIdCount;
-        if (_freeIds.Length < count)
-            Array.Resize(ref _freeIds, count);
-        Array.Copy(source._freeIds, _freeIds, count);
-        _freeIdCount = count;
-    }
+    internal void RecalculateReservedCount() => _reservedCount = CountReservedSlots();
 
-    internal void RecalculateReservedCount()
+    // Every slot is occupied, free or reserved.
+    private int CountReservedSlots()
     {
         var occupiedCount = 0;
         for (var i = 0; i < _entitySlotCount; i++)
@@ -1402,21 +1390,7 @@ public sealed partial class World : IDisposable
                 occupiedCount++;
         }
 
-        _reservedCount = _entitySlotCount - _freeIdCount - occupiedCount;
-    }
-
-    [Conditional("DEBUG")]
-    private void AssertNoReservedSlots()
-    {
-        var occupiedCount = 0;
-        for (var i = 0; i < _entitySlotCount; i++)
-        {
-            if (_records[i].IsOccupied)
-                occupiedCount++;
-        }
-
-        Debug.Assert(_entitySlotCount - _freeIdCount - occupiedCount == 0,
-            "A captured world state must not contain reserved entity slots.");
+        return _entitySlotCount - _freeIdCount - occupiedCount;
     }
 
     private void ValidateSnapshotEntitySlot(int entityId)
