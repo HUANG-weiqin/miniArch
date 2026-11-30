@@ -158,7 +158,7 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void RegisterTrackedSlot(EntitySlot.Slot slot, int seq)
     {
-        EnsureCapacity(ref _trackedBySeq, seq, 16);
+        ArrayGrowth.EnsureLength(ref _trackedBySeq, seq + 1, 16);
         slot.Next = _trackedBySeq[seq];
         _trackedBySeq[seq] = slot;
         if (seq >= _trackedMaxSeq) _trackedMaxSeq = seq + 1;
@@ -187,9 +187,9 @@ public sealed partial class CommandStream
         ThrowIfStaleFrame();
         var seq = _deferredSeq++;
         var placeholder = new Entity(-1, seq);
-        EnsureCapacity(ref _pendingBatchDeferredArr, seq, 64);
+        ArrayGrowth.EnsureLength(ref _pendingBatchDeferredArr, seq + 1, 64);
 #if DEBUG
-        EnsureCapacity(ref _pendingBatchDeferredEpoch, seq, 64);
+        ArrayGrowth.EnsureLength(ref _pendingBatchDeferredEpoch, seq + 1, 64);
         _pendingBatchDeferredEpoch[seq] = _world._deferredEpoch;
 #endif
         var batchIdx = AllocBatchSlot(placeholder);
@@ -203,8 +203,8 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int AllocBatchSlot(Entity entity)
     {
-        EnsureCapacity(ref _frozen.BatchHeads, _frozen.PendingBatchCount, 16);
-        EnsureCapacity(ref _frozen.BatchCompCounts, _frozen.PendingBatchCount, 16);
+        ArrayGrowth.EnsureLength(ref _frozen.BatchHeads, _frozen.PendingBatchCount + 1, 16);
+        ArrayGrowth.EnsureLength(ref _frozen.BatchCompCounts, _frozen.PendingBatchCount + 1, 16);
         if (_frozen.PendingBatchCount >= _frozen.BatchEntities.Length)
             Array.Resize(ref _frozen.BatchEntities, _frozen.BatchHeads.Length);
         if (_frozen.PendingBatchCount >= _frozen.BatchCanceled.Length)
@@ -451,7 +451,7 @@ public sealed partial class CommandStream
     private void AppendDestroy(Entity entity)
     {
         FlagFrameIfEntityEndpointNeedsPreflight(entity);
-        EnsureCapacity(ref _frozen.DestroyEntities, _frozen.DestroyCount, 64);
+        ArrayGrowth.EnsureLength(ref _frozen.DestroyEntities, _frozen.DestroyCount + 1, 64);
         _frozen.DestroyEntities[_frozen.DestroyCount++] = entity;
         StampRecordedFrame();
     }
@@ -479,13 +479,8 @@ public sealed partial class CommandStream
             return Unsafe.As<ComponentStore<T>>(_lastStore0!);
         }
 
+        ArrayGrowth.EnsureLength(ref _frozen.Stores, id + 1, 16);
         var stores = _frozen.Stores;
-        if ((uint)id >= (uint)stores.Length)
-        {
-            var newLen = Math.Max(id + 1, stores.Length == 0 ? 16 : stores.Length * 2);
-            Array.Resize(ref _frozen.Stores, newLen);
-            stores = _frozen.Stores;
-        }
 
         ref var slot = ref MemoryMarshal.GetArrayDataReference(stores);
         slot = ref Unsafe.Add(ref slot, id);
@@ -698,7 +693,7 @@ public sealed partial class CommandStream
 
         var resolveMap = _resolveMapPool ?? [];
         _resolveMapPool = null;
-        EnsureCapacity(ref resolveMap, _deferredSeq - 1, 64);
+        ArrayGrowth.EnsureLength(ref resolveMap, _deferredSeq, 64);
         Array.Fill(resolveMap, new Entity(-1, -1)); // IsUnmappedSentinel —fill entire array to wipe stale pool data
 
         for (var seq = 0; seq < _deferredSeq; seq++)
@@ -785,15 +780,6 @@ public sealed partial class CommandStream
                 max = Math.Max(max, _frozen.BatchCompCounts[i]);
         }
         return max;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void EnsureCapacity<T>(ref T[] array, int count, int defaultSize = 16)
-    {
-        if (count < array.Length) return;
-        var newLen = array.Length == 0 ? defaultSize : array.Length * 2;
-        while (count >= newLen) newLen *= 2;
-        Array.Resize(ref array, newLen);
     }
 
     private static RawComponentValue ReadRawFromBuf(byte[] buf, in BatchedComponent bc)

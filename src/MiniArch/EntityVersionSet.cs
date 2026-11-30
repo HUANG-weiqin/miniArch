@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using MiniArch.Core;
 
 namespace MiniArch;
 
@@ -38,10 +39,8 @@ internal struct EntityVersionSet
     internal void Add(Entity entity)
     {
         var id = entity.Id;
-        if ((uint)id >= (uint)_versions.Length)
-            Array.Resize(ref _versions, Math.Max(id + 1, _versions.Length * 2));
-        if (_count == _members.Length)
-            Array.Resize(ref _members, Math.Max(_count + 1, _members.Length * 2));
+        ArrayGrowth.EnsureLength(ref _versions, id + 1, 0);
+        ArrayGrowth.EnsureLength(ref _members, _count + 1, 0);
 
         // List the member before writing its version so Clear covers every written id.
         _members[_count++] = entity;

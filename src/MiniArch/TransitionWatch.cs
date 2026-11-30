@@ -1,3 +1,5 @@
+using MiniArch.Core;
+
 namespace MiniArch;
 
 /// <summary>
@@ -143,8 +145,7 @@ public sealed class TransitionWatch<THandler>
 
     private void Append(ref int count, Entity entity, TransitionKind kind)
     {
-        if (count == _buffer.Length)
-            Array.Resize(ref _buffer, Math.Max(count + 1, _buffer.Length * 2));
+        ArrayGrowth.EnsureLength(ref _buffer, count + 1, 0);
         _buffer[count++] = new Transition { Entity = entity, Kind = kind };
     }
 

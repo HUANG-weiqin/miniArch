@@ -751,12 +751,11 @@ public sealed partial class World : IDisposable
     private static void EnsurePlaceholderMap(ref Entity[] map, ref int mapLen, int seq)
     {
         if (seq < mapLen) return;
-        var newLen = map.Length == 0 ? 64 : map.Length;
-        while (newLen <= seq) newLen *= 2;
-        Array.Resize(ref map, newLen);
-        for (var i = mapLen; i < newLen; i++)
+        // The map is reused across replays: take the rest of the array before growing it.
+        ArrayGrowth.EnsureLength(ref map, seq + 1, 64);
+        for (var i = mapLen; i < map.Length; i++)
             map[i] = new Entity(-1, -1); // IsUnmappedSentinel: not yet mapped
-        mapLen = newLen;
+        mapLen = map.Length;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

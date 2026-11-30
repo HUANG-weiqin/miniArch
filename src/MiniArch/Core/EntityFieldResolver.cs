@@ -56,12 +56,8 @@ internal static class EntityFieldResolver
 
         lock (s_gate)
         {
-            var arr = Volatile.Read(ref s_offsetsByTypeId);
-            if (arr is null || id >= arr.Length)
-            {
-                var newLen = arr is null ? Math.Max(id + 1, 32) : Math.Max(id + 1, arr.Length * 2);
-                Array.Resize(ref arr, newLen);
-            }
+            var arr = Volatile.Read(ref s_offsetsByTypeId) ?? [];
+            ArrayGrowth.EnsureLength(ref arr, id + 1, 32);
             // Populate the slot BEFORE publishing a resized outer array so a fast
             // reader can never observe a non-null slot with unpublished contents.
             var slot = Volatile.Read(ref arr[id]);

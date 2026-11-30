@@ -130,11 +130,7 @@ internal sealed class QueryCache
         for (var i = 0; i < _matchedArchetypeCount; i++)
             totalViews += _snapshotArchetypes[i].ChunkCount;
 
-        if (_snapshotChunkViews.Length < totalViews)
-        {
-            var newLen = Math.Max(totalViews, _snapshotChunkViews.Length == 0 ? 4 : _snapshotChunkViews.Length * 2);
-            Array.Resize(ref _snapshotChunkViews, newLen);
-        }
+        ArrayGrowth.EnsureLength(ref _snapshotChunkViews, totalViews, 4);
 
         var ci = 0;
         for (var i = 0; i < _matchedArchetypeCount; i++)
@@ -167,7 +163,7 @@ internal sealed class QueryCache
 
         if (_snapshotArchetypes.Length < matchCount)
         {
-            var newLen = Math.Max(matchCount, _snapshotArchetypes.Length == 0 ? 4 : _snapshotArchetypes.Length * 2);
+            var newLen = ArrayGrowth.NextLength(_snapshotArchetypes.Length, matchCount, 4);
             Array.Resize(ref _snapshotArchetypes, newLen);
             Array.Resize(ref _archetypeChunkCounts, newLen);
         }
