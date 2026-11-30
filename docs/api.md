@@ -32,6 +32,7 @@
 | `CaptureState()` | Save mutable state into an opaque handle for in-place rollback |
 | `RestoreState(WorldStateSnapshot)` | Revert world to a previously captured state |
 | `EntityCount` | Property: number of alive entities (O(1)) |
+| `EntityCapacity` | Property: number of entity slots allocated (grows by doubling; `EnsureCapacity` pre-sizes it) |
 | `Checksum()` | SHA-256 rollback/lockstep projection: slot versions, then non-empty archetypes in physical row order (entity ids and field values); excludes chunk capacity, empty archetypes and the free list |
 | `CanonicalChecksum()` | SHA-256 over the exact v5 `WorldSnapshot.Save` payload without its CRC trailer: chunk capacity, slot versions, non-empty archetypes and their schemas, ordered free list |
 | `GetArchetypeStats()` | Returns per-archetype statistics |
