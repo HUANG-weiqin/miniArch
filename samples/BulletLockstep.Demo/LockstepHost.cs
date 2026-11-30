@@ -4,7 +4,7 @@ using MiniArch.Core;
 namespace BulletLockstep.Demo;
 
 // One lockstep peer. Owns an independent World + independent id allocator.
-// DeferredEntities=true: Create() returns a placeholder; Snapshot emits a
+// Placeholder mode (default): Create() returns a placeholder; Snapshot emits a
 // placeholder delta that every replaying host maps to its own local id.
 //
 // Consequence (kb 决策 #3): placeholder refs are single-frame only.
@@ -16,11 +16,12 @@ public sealed class LockstepHost
     public World World { get; }
     public CommandStream Stream { get; }
 
-    public LockstepHost(int hostId)
+    // deferredEntities: false gives a real-id stream (authority/mirror topology).
+    public LockstepHost(int hostId, bool deferredEntities = true)
     {
         HostId = hostId;
         World = new World();
-        Stream = new CommandStream(World) { DeferredEntities = true };
+        Stream = new CommandStream(World, deferredEntities);
     }
 
     // Slice 9: construct a host bound to an externally-supplied world (e.g.
@@ -30,7 +31,7 @@ public sealed class LockstepHost
     {
         HostId = hostId;
         World = existingWorld;
-        Stream = new CommandStream(World) { DeferredEntities = true };
+        Stream = new CommandStream(World, deferredEntities: true);
     }
 
     // Frame 0 init. Every host records its own player. Host 0 additionally

@@ -48,7 +48,7 @@ public sealed class ReplayConvergencePropertyTests
         // stays empty across frames (relay-only recording, exactly the demo's
         // P2P topology).
         using var scratch = new World();
-        var recorder = new CommandStream(scratch) { DeferredEntities = true };
+        var recorder = new CommandStream(scratch, deferredEntities: true);
 
         var replica1 = new World();
         var replica2 = new World();

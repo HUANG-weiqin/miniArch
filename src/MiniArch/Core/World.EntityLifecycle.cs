@@ -672,17 +672,20 @@ public sealed partial class World
         }
     }
 
+    /// <summary>
+    /// Reserves a real-id Replay endpoint. Only two allocator states accept it:
+    /// a free-list slot with the same version, or the next fresh slot at
+    /// version 1. Anything else (including a slot already reserved on this
+    /// world) fails before any allocator mutation.
+    /// </summary>
     private void EnsureReplayReservation(Entity entity)
     {
         if ((uint)entity.Id < (uint)_entitySlotCount &&
             !_records[entity.Id].IsOccupied &&
-            _records[entity.Id].Version == entity.Version)
+            _records[entity.Id].Version == entity.Version &&
+            TryRemoveFromFreeList(entity))
         {
-            // A source host may replay its own Snapshot before clearing the
-            // producer stream. In that case this exact slot is already reserved
-            // and therefore absent from the free list; do not count it twice.
-            if (TryRemoveFromFreeList(entity))
-                _reservedCount++;
+            _reservedCount++;
             return;
         }
 
@@ -694,8 +697,10 @@ public sealed partial class World
         }
 
         throw new InvalidOperationException(
-            $"Replay failed: entity {entity} cannot be reserved from the target world's current allocator state. " +
-            "The source and target worlds may be out of sync.");
+            $"Replay failed: entity {entity} cannot be reserved from the target world's current allocator state; " +
+            "it is neither a matching free slot nor the next fresh slot. The source and target worlds may be " +
+            "out of sync, or the slot is an outstanding reservation on the target: a real-id producer applies " +
+            "its own frame with Submit, not Replay.");
     }
 
     private void ReserveReplayFreshSlot(Entity entity)
@@ -738,24 +743,6 @@ public sealed partial class World
         }
 
         return false;
-    }
-
-    /// <summary>
-    /// Places a previously-reserved entity into an archetype at an already-allocated
-    /// row. Used by the CommandStream CreateMany bulk materialization fast path,
-    /// which pre-allocates all rows via <see cref="Archetype.AllocateRows"/> and
-    /// then fills them in a tight loop. Performs the same record update and
-    /// reserved-count guard as <see cref="PlaceEntityInArchetype"/>.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void MaterializeReservedEntityAt(Entity entity, Archetype archetype, int rowIndex)
-    {
-        archetype.WriteEntityAt(rowIndex, entity);
-        ref var record = ref _records[entity.Id];
-        if (!record.IsOccupied && record.Version == entity.Version)
-            _reservedCount--;
-        record.Archetype = archetype;
-        record.RowIndex = rowIndex;
     }
 
     /// <summary>

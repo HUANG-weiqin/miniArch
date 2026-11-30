@@ -48,14 +48,14 @@ public sealed class NetworkSyncTests
         var hashBefore = hostA.Checksum();
         Assert.Equal(hashBefore, hostB.Checksum());
 
-        var csA = new CommandStream(hostA) { DeferredEntities = true };
+        var csA = new CommandStream(hostA, deferredEntities: true);
         var f = csA.Create();
         csA.Add(f, new Position(99, 100));
         csA.Set(E(0), new Position(10, 20));
         csA.Add(f, new Velocity(1, 2));
         var deltaA = csA.Snapshot();
 
-        var csB = new CommandStream(hostB) { DeferredEntities = true };
+        var csB = new CommandStream(hostB, deferredEntities: true);
         var g = csB.Create();
         csB.Add(g, new Velocity(200, 201));
         csB.Destroy(E(2));
@@ -82,13 +82,13 @@ public sealed class NetworkSyncTests
 
         for (var frame = 0; frame < 3; frame++)
         {
-            var csA = new CommandStream(hostA) { DeferredEntities = true };
+            var csA = new CommandStream(hostA, deferredEntities: true);
             var f = csA.Create();
             csA.Add(f, new Position(10 + frame, 20 + frame));
             csA.Add(f, new Velocity(frame, frame));
             var deltaA = csA.Snapshot();
 
-            var csB = new CommandStream(hostB) { DeferredEntities = true };
+            var csB = new CommandStream(hostB, deferredEntities: true);
             if (frame == 0)
                 csB.Add(E(2), new Health(0));
             else
@@ -117,15 +117,15 @@ public sealed class NetworkSyncTests
     {
         var server = CreateInitialWorld();
 
-        var serverCs = new CommandStream(server) { DeferredEntities = false };
+        var serverCs = new CommandStream(server);
         var srvCreate = serverCs.Create();
         serverCs.Add(srvCreate, new Position(30, 31));
         serverCs.Add(srvCreate, new Velocity(32, 33));
         serverCs.Destroy(E(0));
         var serverDelta = serverCs.Snapshot();
 
-        // Server must replay its own delta to materialize reserved entities
-        new CommandStream(server).Replay(serverDelta);
+        // A real-id producer applies its own frame with Submit.
+        Assert.True(serverCs.Submit());
 
         // Client starts from same initial state, predicts, then rolls back
         var client = WorldClone.Clone(CreateInitialWorld());
@@ -149,26 +149,25 @@ public sealed class NetworkSyncTests
         var b = WorldClone.Clone(a);
 
         // Round 1: Host A produces, B replays
-        var cs1 = new CommandStream(a) { DeferredEntities = false };
+        var cs1 = new CommandStream(a);
         var e1 = cs1.Create();
         cs1.Add(e1, new Position(50, 51));
         cs1.Add(e1, new Velocity(52, 53));
         cs1.Add(E(2), new Health(10));
         var delta1 = cs1.Snapshot();
-        // Source must replay its own delta to materialize
-        new CommandStream(a).Replay(delta1);
+        // The source applies its own frame with Submit; the peer replays.
+        Assert.True(cs1.Submit());
         new CommandStream(b).Replay(delta1);
         Assert.Equal(a.Checksum(), b.Checksum());
 
         // Round 2: Host B produces, A replays
-        var cs2 = new CommandStream(b) { DeferredEntities = false };
+        var cs2 = new CommandStream(b);
         var e2 = cs2.Create();
         cs2.Add(e2, new Velocity(60, 61));
         cs2.Add(e2, new Health(20));
         cs2.Destroy(E(0));
         var delta2 = cs2.Snapshot();
-        // Source must replay its own delta first
-        new CommandStream(b).Replay(delta2);
+        Assert.True(cs2.Submit());
         new CommandStream(a).Replay(delta2);
         Assert.Equal(a.Checksum(), b.Checksum());
     }
@@ -221,13 +220,13 @@ public sealed class NetworkSyncTests
 
         for (var frame = 0; frame < 2; frame++)
         {
-            var csA = new CommandStream(hostA) { DeferredEntities = true };
+            var csA = new CommandStream(hostA, deferredEntities: true);
             var f = csA.Create();
             csA.Add(f, new Position(100 + frame, 200 + frame));
             csA.Add(f, new Velocity(frame, frame + 1));
             var deltaA = csA.Snapshot();
 
-            var csB = new CommandStream(hostB) { DeferredEntities = true };
+            var csB = new CommandStream(hostB, deferredEntities: true);
             var h = csB.Create();
             csB.Add(h, new Health(frame * 10));
             csB.Set(E(0), new Position(300 + frame, 400 + frame));
@@ -272,7 +271,7 @@ public sealed class NetworkSyncTests
         var hostB = WorldClone.Clone(w);
 
         // Host A: 15 creates, 5 destroys of own creates, 1 destroy of initial entity
-        var csA = new CommandStream(hostA) { DeferredEntities = true };
+        var csA = new CommandStream(hostA, deferredEntities: true);
         var createdA = new Entity[15];
         for (var i = 0; i < createdA.Length; i++)
         {
@@ -285,7 +284,7 @@ public sealed class NetworkSyncTests
         var deltaA = csA.Snapshot();
 
         // Host B: 12 creates, 1 destroy of initial entity, 1 no-op destroy
-        var csB = new CommandStream(hostB) { DeferredEntities = true };
+        var csB = new CommandStream(hostB, deferredEntities: true);
         for (var i = 0; i < 12; i++)
         {
             var h = csB.Create();
@@ -318,7 +317,7 @@ public sealed class NetworkSyncTests
         var hostB = new World();
 
         // Host A: leader + follower referencing leader (placeholder→placeholder)
-        var csA = new CommandStream(hostA) { DeferredEntities = true };
+        var csA = new CommandStream(hostA, deferredEntities: true);
         var leader = csA.Create();
         csA.Add(leader, new Position(1, 1));
         var follower = csA.Create();
@@ -327,7 +326,7 @@ public sealed class NetworkSyncTests
         csA.Clear();
 
         // Host B: boss + minion referencing boss (its own placeholder, same-frame)
-        var csB = new CommandStream(hostB) { DeferredEntities = true };
+        var csB = new CommandStream(hostB, deferredEntities: true);
         var boss = csB.Create();
         csB.Add(boss, new Position(2, 2));
         var minion = csB.Create();

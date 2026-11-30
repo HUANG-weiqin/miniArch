@@ -109,4 +109,44 @@ internal static class FrameDeltaTestExtensions
     public static List<RawRemoveCommand> RemoveCommands(this FrameDelta delta) => Parse(delta).Remove;
     public static List<Entity> DestroyedEntities(this FrameDelta delta) => Parse(delta).Destroyed;
     public static List<Entity> ReleasedEntities(this FrameDelta delta) => Parse(delta).Released;
+
+    /// <summary>
+    /// Whether <paramref name="entity"/> appears as an operation endpoint.
+    /// Component payload Entity fields are not scanned. Decodes afresh on every
+    /// call (no cache), so it reflects a reused delta's current content.
+    /// </summary>
+    public static bool HasEntity(this FrameDelta delta, Entity entity)
+    {
+        var decoder = delta.GetDecoder();
+        while (decoder.MoveNext())
+        {
+            if (decoder.Entity.Equals(entity)) return true;
+            switch (decoder.Kind)
+            {
+                case DeltaOpKind.Add:
+                case DeltaOpKind.Set:
+                    decoder.SkipData();
+                    break;
+                case DeltaOpKind.Remove:
+                    decoder.ReadComponentType();
+                    break;
+                case DeltaOpKind.Create:
+                    decoder.SkipCreatePayload();
+                    break;
+            }
+        }
+        return false;
+    }
+}
+
+/// <summary>Test-only shorthands for building a <see cref="FrameDelta"/>.</summary>
+internal static class TestDelta
+{
+    /// <summary>Allocates a delta and deserializes <paramref name="wire"/> into it.</summary>
+    public static FrameDelta FromWire(ReadOnlySpan<byte> wire)
+    {
+        var delta = new FrameDelta();
+        delta.Deserialize(wire);
+        return delta;
+    }
 }

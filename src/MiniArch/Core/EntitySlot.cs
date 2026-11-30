@@ -12,8 +12,8 @@ namespace MiniArch.Core;
 /// <para>
 /// <b>EntitySlot cannot be stored in ECS components</b> (it contains reference types and
 /// is not <c>unmanaged</c>). Store <see cref="Entity"/> (via <c>slot.Value</c>) in
-/// component fields instead —the existing <c>EntityFieldResolver</c> handles auto-resolution
-/// of component fields independently.
+/// component fields instead; Entity fields inside components are resolved
+/// automatically on Submit/Replay.
 /// </para>
 /// </remarks>
 public readonly struct EntitySlot
@@ -53,9 +53,6 @@ public readonly struct EntitySlot
     /// the real entity after Submit/Replay.
     /// </summary>
     public Entity Value => _slot is not null ? _slot.Entity : _entity;
-
-    /// <summary>Whether this slot holds a non-default entity handle.</summary>
-    public bool HasValue => Value != default;
 
     /// <summary>
     /// Implicit conversion to <see cref="Entity"/>. Returns the current value

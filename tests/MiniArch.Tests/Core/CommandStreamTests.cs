@@ -30,55 +30,6 @@ public sealed class CommandStreamTests
     private readonly record struct C6(int Value);
     private readonly record struct C7(int Value);
 
-    private readonly struct PositionCreateManyWriter : ICreateManyWriter<Position>
-    {
-        public void Write(int index, Entity entity, out Position component1)
-        {
-            component1 = new Position(index, index + 1);
-        }
-    }
-
-    private readonly struct SelfRefCreateManyWriter : ICreateManyWriter<SelfRef>
-    {
-        public void Write(int index, Entity entity, out SelfRef component1)
-        {
-            component1 = new SelfRef(entity);
-        }
-    }
-
-    private readonly struct DuplicatePositionCreateManyWriter : ICreateManyWriter<Position, Position>
-    {
-        public void Write(int index, Entity entity, out Position c1, out Position c2)
-        {
-            c1 = new Position(index, -1);
-            c2 = new Position(index, index + 1000);
-        }
-    }
-
-    private readonly struct PositionVelocityCreateManyWriter : ICreateManyWriter<Position, Velocity>
-    {
-        public void Write(int index, Entity entity, out Position c1, out Velocity c2)
-        {
-            c1 = new Position(index, index + 1);
-            c2 = new Velocity(index + 10, index + 20);
-        }
-    }
-
-    private readonly struct EightComponentCreateManyWriter : ICreateManyWriter<Position, Velocity, Health, SignalPayloadField, C4, C5, C6, C7>
-    {
-        public void Write(int index, Entity entity, out Position c1, out Velocity c2, out Health c3, out SignalPayloadField c4, out C4 c5, out C5 c6, out C6 c7, out C7 c8)
-        {
-            c1 = new Position(index, index + 1);
-            c2 = new Velocity(index + 2, index + 3);
-            c3 = new Health(index + 4);
-            c4 = new SignalPayloadField(index, index + 1, index + 2);
-            c5 = new C4(index + 5);
-            c6 = new C5(index + 6);
-            c7 = new C6(index + 7);
-            c8 = new C7(index + 8);
-        }
-    }
-
     [Fact]
     public void Submit_applies_created_entity_components_and_preserves_reserved_handle()
     {
@@ -229,6 +180,7 @@ public sealed class CommandStreamTests
     {
         var world = new World();
         var existing = world.Create(new Position(0, 0));
+        var replica = WorldClone.Clone(world);
         var stream = new CommandStream(world);
 
         var created = stream.Create();
@@ -241,29 +193,50 @@ public sealed class CommandStreamTests
         Assert.True(world.TryGet(existing, out Position position));
         Assert.Equal(new Position(0, 0), position);
 
-        new CommandStream(world).Replay(delta);
-        Assert.True(world.IsAlive(created));
-        Assert.True(world.TryGet(created, out position));
+        new CommandStream(replica).Replay(delta);
+        Assert.True(replica.IsAlive(created));
+        Assert.True(replica.TryGet(created, out position));
         Assert.Equal(new Position(1, 2), position);
-        Assert.True(world.TryGet(existing, out position));
+        Assert.True(replica.TryGet(existing, out position));
         Assert.Equal(new Position(3, 4), position);
     }
 
-    [Fact]
-    public void BUG_Replay_existing_reservation_does_not_double_count_reserved_entity()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Contract_real_id_self_replay_is_rejected_before_any_mutation(
+        bool cancelFirst, bool liveCreateBeforeCancel)
     {
-        var world = new World();
+        // A real-id producer applies its own frame with Submit. Replaying its
+        // own delta would apply the allocator history twice, so Replay accepts
+        // a Reserve only for a matching free slot or the next fresh slot.
+        using var world = new World();
         var producer = new CommandStream(world);
+        var earlier = default(Entity);
+        if (liveCreateBeforeCancel)
+        {
+            earlier = producer.Create();
+            producer.Add(earlier, new Position(5, 6));
+        }
+        if (cancelFirst)
+            producer.Destroy(producer.Create());
         var created = producer.Create();
         producer.Add(created, new Position(1, 2));
         var delta = producer.Snapshot();
 
+        var ex = Assert.Throws<InvalidOperationException>(() => new CommandStream(world).Replay(delta));
+        Assert.Contains("outstanding reservation", ex.Message);
         Assert.Equal(0, world.EntityCount);
+        Assert.False(world.IsAlive(created));
 
-        new CommandStream(world).Replay(delta);
-
+        // The reservations are untouched, so the producer still applies its frame.
+        Assert.True(producer.Submit());
         Assert.True(world.IsAlive(created));
-        Assert.Equal(1, world.EntityCount);
+        Assert.Equal(new Position(1, 2), world.Get<Position>(created));
+        Assert.Equal(liveCreateBeforeCancel ? 2 : 1, world.EntityCount);
+        if (liveCreateBeforeCancel)
+            Assert.Equal(new Position(5, 6), world.Get<Position>(earlier));
     }
 
     [Fact]
@@ -458,7 +431,7 @@ public sealed class CommandStreamTests
     // ══════════════════════════════════════════════════════════—
 
     [Fact]
-    public void Snapshot_DeltaCount_reflects_all_recorded_commands()
+    public void Snapshot_OperationCount_reflects_all_recorded_commands()
     {
         var world = new World();
         var existing = world.Create(new Position(0, 0));
@@ -474,7 +447,7 @@ public sealed class CommandStreamTests
         // Created entity -- Reserved + Created with 2 components
         // Existing entity -- 1 Set + 1 Remove
         // Total: 1 Reserved + 1 Created + 1 Set + 1 Remove = 4
-        Assert.Equal(4, delta.DeltaCount);
+        Assert.Equal(4, delta.OperationCount);
     }
 
     [Fact]
@@ -557,7 +530,7 @@ public sealed class CommandStreamTests
         // Nothing recorded -- delta should be empty
         var delta = stream.Snapshot();
         Assert.True(delta.IsEmpty);
-        Assert.Equal(0, delta.DeltaCount);
+        Assert.Equal(0, delta.OperationCount);
     }
 
     [Fact]
@@ -596,9 +569,8 @@ public sealed class CommandStreamTests
 
         using var world = new World();
         var entity = world.Create(new FrameBlob8K { Marker = -1 });
-        var stream = new CommandStream(world) { DeferredEntities = true };
+        var stream = new CommandStream(world, deferredEntities: true);
         _ = stream.Create();
-        stream.DeferredEntities = false;
         for (var i = 0; i < 2048; i++)
             stream.Set(entity, new FrameBlob8K { Marker = i });
 
@@ -664,7 +636,7 @@ public sealed class CommandStreamTests
             world.CreateEmpty();
 
         var value = new FrameBlob8K { Marker = 7 };
-        var stream = new CommandStream(world) { DeferredEntities = true };
+        var stream = new CommandStream(world, deferredEntities: true);
         for (var i = 0; i < fillerCount; i++)
         {
             var entity = world.Create(value);
@@ -687,6 +659,38 @@ public sealed class CommandStreamTests
     // ══════════════════════════════════════════════════════════—
     // Cross-world replay
     // ══════════════════════════════════════════════════════════—
+
+    [Fact]
+    public void BUG_real_id_replay_grows_entity_records_geometrically()
+    {
+        using var source = new World();
+        using var mirror = new World();
+        var producer = new CommandStream(source);
+        var replayer = new CommandStream(mirror);
+        var capacityChanges = 0;
+        var lastCapacity = mirror.EntityCapacity;
+
+        for (var frame = 0; frame < 200; frame++)
+        {
+            for (var i = 0; i < 10; i++)
+                producer.Add(producer.Create(), new Health(frame));
+            var delta = producer.Snapshot();
+            Assert.True(producer.Submit());
+
+            replayer.Replay(delta);
+            if (mirror.EntityCapacity != lastCapacity)
+            {
+                capacityChanges++;
+                lastCapacity = mirror.EntityCapacity;
+            }
+        }
+
+        // The mirror must follow the source's doubling growth (64 -> 2048 is
+        // five resizes), not reallocate the record table on every new id peak.
+        Assert.Equal(2000, mirror.EntityCount);
+        Assert.True(capacityChanges <= 5, $"EntityCapacity changed {capacityChanges} times.");
+        Assert.Equal(source.EntityCapacity, mirror.EntityCapacity);
+    }
 
     [Fact]
     public void CrossWorld_replay_created_entity_with_multiple_components()
@@ -1066,259 +1070,29 @@ public sealed class CommandStreamTests
     // ══════════════════════════════════════════════════════════—
 
     [Fact]
-    public void CreateMany_submit_creates_entities_with_components()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-        var entities = new Entity[4];
-
-        stream.CreateMany<Position, PositionCreateManyWriter>(entities, new PositionCreateManyWriter());
-
-        for (var i = 0; i < entities.Length; i++)
-            Assert.False(world.IsAlive(entities[i]));
-
-        Assert.True(stream.Submit());
-
-        for (var i = 0; i < entities.Length; i++)
-        {
-            Assert.True(world.IsAlive(entities[i]));
-            Assert.True(world.TryGet(entities[i], out Position p));
-            Assert.Equal(new Position(i, i + 1), p);
-        }
-    }
-
-    [Fact]
-    public void CreateMany_snapshot_replays_created_entities()
-    {
-        var source = new World();
-        var stream = new CommandStream(source);
-        var entities = new Entity[4];
-
-        stream.CreateMany<Position, PositionCreateManyWriter>(entities, new PositionCreateManyWriter());
-        var delta = stream.Snapshot();
-
-        for (var i = 0; i < entities.Length; i++)
-            Assert.False(source.IsAlive(entities[i]));
-
-        var replica = new World();
-        new CommandStream(replica).Replay(delta);
-
-        for (var i = 0; i < entities.Length; i++)
-        {
-            Assert.True(replica.IsAlive(entities[i]));
-            Assert.True(replica.TryGet(entities[i], out Position p));
-            Assert.Equal(new Position(i, i + 1), p);
-        }
-    }
-
-    [Fact]
-    public async Task CreateMany_submit_and_snapshot_async_includes_created_entities()
-    {
-        var source = new World();
-        var stream = new CommandStream(source);
-        var entities = new Entity[4];
-
-        stream.CreateMany<Position, PositionCreateManyWriter>(entities, new PositionCreateManyWriter());
-        var delta = await stream.SubmitAndSnapshotAsync();
-
-        var replica = new World();
-        new CommandStream(replica).Replay(delta);
-
-        for (var i = 0; i < entities.Length; i++)
-        {
-            Assert.True(source.IsAlive(entities[i]));
-            Assert.True(replica.IsAlive(entities[i]));
-            Assert.True(replica.TryGet(entities[i], out Position p));
-            Assert.Equal(new Position(i, i + 1), p);
-        }
-    }
-
-    [Fact]
-    public void CreateMany_deferred_submit_resolves_self_references()
-    {
-        var world = new World();
-        var stream = new CommandStream(world) { DeferredEntities = true };
-        var placeholders = new Entity[4];
-
-        stream.CreateMany<SelfRef, SelfRefCreateManyWriter>(placeholders, new SelfRefCreateManyWriter());
-
-        for (var i = 0; i < placeholders.Length; i++)
-            Assert.True(placeholders[i].IsPlaceholder);
-
-        Assert.True(stream.Submit());
-
-        var count = 0;
-        foreach (var chunk in world.Query(new QueryDescription().With<SelfRef>()).GetChunks())
-        {
-            var entities = chunk.GetEntities();
-            var refs = chunk.GetSpan<SelfRef>();
-            for (var i = 0; i < chunk.Count; i++)
-            {
-                Assert.Equal(entities[i], refs[i].Target);
-                count++;
-            }
-        }
-        Assert.Equal(4, count);
-    }
-
-    [Fact]
-    public void CreateMany_deferred_snapshot_replay_resolves_self_references()
-    {
-        var source = new World();
-        var stream = new CommandStream(source) { DeferredEntities = true };
-        var placeholders = new Entity[4];
-
-        stream.CreateMany<SelfRef, SelfRefCreateManyWriter>(placeholders, new SelfRefCreateManyWriter());
-        var delta = stream.Snapshot();
-        stream.Clear();
-
-        var replica = new World();
-        new CommandStream(replica).Replay(delta);
-
-        var count = 0;
-        foreach (var chunk in replica.Query(new QueryDescription().With<SelfRef>()).GetChunks())
-        {
-            var entities = chunk.GetEntities();
-            var refs = chunk.GetSpan<SelfRef>();
-            for (var i = 0; i < chunk.Count; i++)
-            {
-                Assert.Equal(entities[i], refs[i].Target);
-                count++;
-            }
-        }
-        Assert.Equal(4, count);
-    }
-
-    [Fact]
-    public void CreateMany_supports_eight_components()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-        var entities = new Entity[3];
-
-        stream.CreateMany<Position, Velocity, Health, SignalPayloadField, C4, C5, C6, C7, EightComponentCreateManyWriter>(entities, new EightComponentCreateManyWriter());
-        Assert.True(stream.Submit());
-
-        for (var i = 0; i < entities.Length; i++)
-        {
-            Assert.True(world.TryGet(entities[i], out Position p));
-            Assert.Equal(new Position(i, i + 1), p);
-            Assert.True(world.TryGet(entities[i], out C7 c7));
-            Assert.Equal(new C7(i + 8), c7);
-        }
-    }
-
-    [Fact]
-    public void CreateMany_duplicate_component_types_throws()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-        var entities = new Entity[3];
-
-        stream.CreateMany<Position, Position, DuplicatePositionCreateManyWriter>(
-            entities, new DuplicatePositionCreateManyWriter());
-        Assert.Throws<InvalidOperationException>(() => stream.Submit());
-    }
-
-    [Fact]
-    public void CreateMany_then_set_on_same_entity_throws()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-        var entities = new Entity[3];
-
-        stream.CreateMany<Position, Velocity, PositionVelocityCreateManyWriter>(
-            entities, new PositionVelocityCreateManyWriter());
-        stream.Set(entities[1], new Velocity(99, 100));
-        Assert.Throws<InvalidOperationException>(() => stream.Submit());
-    }
-
-    [Fact]
-    public void CreateMany_then_remove_on_same_entity_throws()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-        var entities = new Entity[5];
-
-        stream.CreateMany<Position, PositionCreateManyWriter>(entities, new PositionCreateManyWriter());
-        stream.Remove<Position>(entities[2]);
-        Assert.Throws<InvalidOperationException>(() => stream.Submit());
-    }
-
-    [Fact]
-    public void CreateMany_then_destroy_one_entity_materializes_only_survivors()
+    public void Homogeneous_pending_run_skips_cancelled_entity_in_the_middle()
     {
         var world = new World();
         var stream = new CommandStream(world);
         var entities = new Entity[6];
+        for (var i = 0; i < entities.Length; i++)
+        {
+            entities[i] = stream.Create();
+            stream.Add(entities[i], new Position(i, i + 1));
+        }
 
-        stream.CreateMany<Position, PositionCreateManyWriter>(entities, new PositionCreateManyWriter());
-        // Destroy one entity in the batch: its batch is cancelled, fast path
-        // skips it and materializes only live entities at consecutive rows.
+        // The cancelled batch splits the homogeneous run; survivors keep their values.
         stream.Destroy(entities[3]);
         Assert.True(stream.Submit());
 
         Assert.False(world.IsAlive(entities[3]));
-        var aliveCount = 0;
         for (var i = 0; i < entities.Length; i++)
         {
             if (i == 3) continue;
-            Assert.True(world.IsAlive(entities[i]));
             Assert.True(world.TryGet(entities[i], out Position p));
             Assert.Equal(new Position(i, i + 1), p);
-            aliveCount++;
         }
-        Assert.Equal(5, aliveCount);
-    }
-
-    [Fact]
-    public void CreateMany_empty_span_is_noop()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-        var entities = Array.Empty<Entity>();
-
-        stream.CreateMany<Position, PositionCreateManyWriter>(entities, new PositionCreateManyWriter());
-        Assert.False(stream.Submit()); // no commands recorded
-
-        Assert.Equal(0, world.EntityCount);
-    }
-
-    [Fact]
-    public void CreateMany_interleaved_with_single_create_materializes_all()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-
-        // Single create before CreateMany group
-        var single1 = stream.Create();
-        stream.Add(single1, new Velocity(10, 20));
-
-        var batch = new Entity[4];
-        stream.CreateMany<Position, PositionCreateManyWriter>(batch, new PositionCreateManyWriter());
-
-        // Single create after CreateMany group
-        var single2 = stream.Create();
-        stream.Add(single2, new Health(99));
-
-        Assert.True(stream.Submit());
-
-        // All entities materialized
-        Assert.True(world.IsAlive(single1));
-        Assert.True(world.IsAlive(single2));
-        for (var i = 0; i < batch.Length; i++)
-            Assert.True(world.IsAlive(batch[i]));
-
-        // Verify values
-        Assert.True(world.TryGet(single1, out Velocity v));
-        Assert.Equal(new Velocity(10, 20), v);
-        Assert.True(world.TryGet(single2, out Health h));
-        Assert.Equal(new Health(99), h);
-        for (var i = 0; i < batch.Length; i++)
-        {
-            Assert.True(world.TryGet(batch[i], out Position p));
-            Assert.Equal(new Position(i, i + 1), p);
-        }
+        Assert.Equal(5, world.EntityCount);
     }
 
     [Fact]
@@ -1524,7 +1298,7 @@ public sealed class CommandStreamTests
 
         Assert.False(world.IsAlive(entities[0])); // i=0 destroyed
         Assert.Equal(new Position(12, 22), world.TryGet(entities[2], out Position p2) ? p2 : default);
-        Assert.True(delta.DeltaCount > 0);
+        Assert.True(delta.OperationCount > 0);
     }
 
     [Fact]
@@ -1609,7 +1383,7 @@ public sealed class CommandStreamTests
         Assert.Equal(new Position(3, 4), p2);
 
         // Target contains the delta
-        Assert.True(target.DeltaCount > 0);
+        Assert.True(target.OperationCount > 0);
         Assert.True(target.HasEntity(created));
 
         // Target is replayable
@@ -1632,7 +1406,7 @@ public sealed class CommandStreamTests
         var dummy = stream.Create();
         stream.Add(dummy, new Position(1, 2));
         await stream.SubmitAndSnapshotIntoAsync(target);
-        Assert.True(target.DeltaCount > 0);
+        Assert.True(target.OperationCount > 0);
         Assert.True(target.HasEntity(dummy));
 
         // Clear stream and call again — target should be cleared
@@ -1754,7 +1528,7 @@ public sealed class CommandStreamTests
         await stream.SubmitAndSnapshotIntoAsync(target);
         Assert.False(world.IsAlive(entities[0])); // i=0 destroyed
         Assert.Equal(new Position(12, 22), world.TryGet(entities[2], out Position p2) ? p2 : default);
-        Assert.True(target.DeltaCount > 0);
+        Assert.True(target.OperationCount > 0);
     }
 
     [Fact]
@@ -1862,7 +1636,7 @@ public sealed class CommandStreamTests
         for (var i = 0; i < tasks.Count; i++)
         {
             await tasks[i];
-            Assert.True(targets[i].DeltaCount > 0);
+            Assert.True(targets[i].OperationCount > 0);
         }
     }
 
@@ -2317,7 +2091,7 @@ public sealed class CommandStreamTests
 
         var delta = stream.Snapshot();
         stream.Submit();
-        new CommandStream(replica).Replay(FrameDelta.FromWire(delta.AsSpan()));
+        new CommandStream(replica).Replay(TestDelta.FromWire(delta.AsSpan()));
 
         Assert.False(source.IsAlive(cancelled));
         Assert.True(source.IsAlive(survivor));
@@ -2348,7 +2122,7 @@ public sealed class CommandStreamTests
 
         var delta = stream.Snapshot();
         Assert.False(stream.Submit());
-        new CommandStream(replica).Replay(FrameDelta.FromWire(delta.AsSpan()));
+        new CommandStream(replica).Replay(TestDelta.FromWire(delta.AsSpan()));
 
         Assert.True(source.TryGet(recycledSource, out Velocity srcVelocity));
         Assert.True(replica.TryGet(recycledReplica, out Velocity replicaVelocity));
@@ -2453,7 +2227,7 @@ public sealed class CommandStreamTests
 
         var delta = stream.Snapshot();
         Assert.False(stream.Submit());
-        new CommandStream(replica).Replay(FrameDelta.FromWire(delta.AsSpan()));
+        new CommandStream(replica).Replay(TestDelta.FromWire(delta.AsSpan()));
 
         Assert.True(source.TryGet(sourceRecycled, out Position srcPosition));
         Assert.True(replica.TryGet(replicaRecycled, out Position replicaPosition));
@@ -2551,7 +2325,7 @@ public sealed class CommandStreamTests
 
             var delta = stream.Snapshot();
             stream.Submit();
-            try { new CommandStream(replica).Replay(FrameDelta.FromWire(delta.AsSpan())); }
+            try { new CommandStream(replica).Replay(TestDelta.FromWire(delta.AsSpan())); }
             catch (Exception ex) { throw new InvalidOperationException($"Replay failed during fuzz seed={seed}, frame={frame}.", ex); }
             if ((frame + 1) % syncCheckInterval == 0)
                 Assert.Equal(world.EntityCount, replica.EntityCount);
@@ -2683,7 +2457,7 @@ public sealed class CommandStreamTests
         foreach (var t in tasks)
         {
             var delta = await t;
-            Assert.True(delta.DeltaCount > 0);
+            Assert.True(delta.OperationCount > 0);
         }
     }
 
@@ -2719,7 +2493,6 @@ public sealed class CommandStreamTests
             "_lastStoreId1",
             "_lastStore1",
             "_hasStoreCommands",
-            "_scanFieldKind",
             "_trackedBySeq",
             "_trackedMaxSeq",
             "_replayTrackedBySeq",
@@ -3131,26 +2904,6 @@ public sealed class CommandStreamTests
     }
 
     [Fact]
-    public void Contract_validate_does_not_cover_CreateMany_group_consistency()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-        var entities = new Entity[3];
-
-        stream.CreateMany<Position, Velocity, PositionVelocityCreateManyWriter>(
-            entities, new PositionVelocityCreateManyWriter());
-        stream.Set(entities[1], new Velocity(99, 100));
-
-        // Group-consistency is a CreateMany fast-path precondition enforced at
-        // materialize (Submit), NOT part of Validate()'s contract.
-        stream.Validate();
-
-        var ex = Assert.Throws<InvalidOperationException>(() => stream.Submit());
-        Assert.Contains("CreateMany", ex.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(0, world.EntityCount);
-    }
-
-    [Fact]
     public void Contract_validate_does_not_cover_frame_delta_budget()
     {
         using var world = new World();
@@ -3170,7 +2923,7 @@ public sealed class CommandStreamTests
     public void Contract_last_wins_superseded_placeholder_value_is_accepted()
     {
         using var world = new World();
-        var stream = new CommandStream(world) { DeferredEntities = true };
+        var stream = new CommandStream(world, deferredEntities: true);
 
         var owner = stream.Create();
         var supersededRef = stream.Create();
@@ -3204,7 +2957,23 @@ public sealed class DeferredCreateTests
     private readonly record struct Linked(int Extra, Entity Target);
 
     private static CommandStream MakeStream(World world) =>
-        new CommandStream(world) { DeferredEntities = true };
+        new CommandStream(world, deferredEntities: true);
+
+    [Fact]
+    public void Entity_id_mode_is_fixed_at_construction()
+    {
+        // A frame can never mix placeholder and real-id creates: the mode is a
+        // constructor argument held in a readonly field with no public setter.
+        Assert.Null(typeof(CommandStream).GetProperty("DeferredEntities"));
+        var field = typeof(CommandStream).GetField(
+            "_deferredEntities", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(field);
+        Assert.True(field!.IsInitOnly);
+
+        using var world = new World();
+        Assert.True(new CommandStream(world, deferredEntities: true).Create().IsPlaceholder);
+        Assert.False(new CommandStream(world).Create().IsPlaceholder);
+    }
 
     [Fact]
     public void Create_returns_placeholder()
@@ -3354,10 +3123,10 @@ public sealed class DeferredCreateTests
         var wire = delta.AsSpan();
 
         var replicaA = new World();
-        new CommandStream(replicaA).Replay(FrameDelta.FromWire(wire));
+        new CommandStream(replicaA).Replay(TestDelta.FromWire(wire));
 
         var replicaB = new World();
-        new CommandStream(replicaB).Replay(FrameDelta.FromWire(wire));
+        new CommandStream(replicaB).Replay(TestDelta.FromWire(wire));
 
         var statsA = replicaA.GetStats();
         var statsB = replicaB.GetStats();
@@ -3377,7 +3146,7 @@ public sealed class DeferredCreateTests
         stream.Clear();
 
         var wire = delta.AsSpan();
-        var restored = FrameDelta.FromWire(wire);
+        var restored = TestDelta.FromWire(wire);
 
         var replica = new World();
         new CommandStream(replica).Replay(restored);
@@ -3620,6 +3389,47 @@ public sealed class DeferredCreateTests
     }
 
     [Fact]
+    public void Contract_replay_resolves_entity_fields_in_target_cells_for_create_add_and_set()
+    {
+        // Replay copies each payload into the target cell and resolves the
+        // placeholder there; the shared delta bytes never change, so worlds
+        // with different allocators each get their own ids.
+        using var host = new World();
+        var addOwner = host.Create(new Health(1));
+        var setOwner = host.Create(new Linked(0, addOwner));
+        using var worldA = WorldClone.Clone(host);
+        using var worldB = WorldClone.Clone(host);
+        worldB.Create(new Health(99)); // B's next fresh id differs from A's
+
+        var stream = MakeStream(host);
+        var target = stream.Create();
+        stream.Add(target, new Health(10));
+        var created = stream.Create();
+        stream.Add(created, new Linked(1, target));
+        stream.Add(addOwner, new Linked(2, target)); // Add moves addOwner to a new archetype
+        stream.Set(setOwner, new Linked(3, target));
+        var delta = stream.Snapshot();
+        stream.Clear();
+        var wire = delta.AsSpan().ToArray();
+
+        var resolvedTargets = new List<Entity>();
+        foreach (var world in new[] { worldA, worldB })
+        {
+            new CommandStream(world).Replay(delta);
+            Assert.Equal(wire, delta.AsSpan().ToArray());
+
+            Assert.True(world.TryResolvePlaceholder(target, out var realTarget));
+            Assert.True(world.TryResolvePlaceholder(created, out var realCreated));
+            Assert.Equal(new Linked(1, realTarget), world.Get<Linked>(realCreated));
+            Assert.Equal(new Linked(2, realTarget), world.Get<Linked>(addOwner));
+            Assert.Equal(new Linked(3, realTarget), world.Get<Linked>(setOwner));
+            resolvedTargets.Add(realTarget);
+        }
+
+        Assert.NotEqual(resolvedTargets[0], resolvedTargets[1]);
+    }
+
+    [Fact]
     public void BUG_Submit_rejects_cancelled_embedded_placeholder_before_allocator_mutation()
     {
         var world = new World();
@@ -3728,30 +3538,6 @@ public sealed class DeferredCreateTests
         Assert.Equal(source.CanonicalChecksum(), replica.CanonicalChecksum());
         Assert.Equal(source.CreateEmpty(), replica.CreateEmpty());
     }
-
-    [Fact]
-    public void BUG_real_id_snapshot_omits_cancelled_deferred_batches()
-    {
-        using var source = new World();
-        using var replica = new World();
-        var stream = MakeStream(source);
-
-        var cancelled = stream.Create();
-        stream.Destroy(cancelled);
-        var live = stream.Create();
-        stream.Add(live, new Health(42));
-
-        // Switching to real-id output resolves the live placeholder but must not
-        // invent an allocator event for the cancelled placeholder.
-        stream.DeferredEntities = false;
-        var delta = stream.Snapshot();
-        delta.Validate();
-
-        Assert.False(delta.HasEntity(cancelled));
-        new CommandStream(replica).Replay(delta);
-        Assert.Equal(1, replica.EntityCount);
-    }
-
     [Fact]
     public void BUG_cancelled_placeholder_in_superseded_pending_value_is_ignored()
     {
@@ -4002,7 +3788,7 @@ public sealed class DeferredCreateTests
         delta.Validate();
 
         // Ensure all ops are present.
-        Assert.True(delta.DeltaCount >= 4); // Reserve(a) + Reserve(b) + Create(a) + Create(b)
+        Assert.True(delta.OperationCount >= 4); // Reserve(a) + Reserve(b) + Create(a) + Create(b)
     }
 
     // ══════════════════════════════════════════════════════—
@@ -4122,124 +3908,73 @@ public sealed class DeferredCreateTests
         return Convert.ToHexString(SHA256.HashData(span));
     }
 
-    // ── TrySetBit regression (ids outside 0..511) ─────────────────────
+    // ── MaskBuilder.TrySet regression (ids outside 0..511) ────────────
 
     /// <summary>
-    /// <see cref="CommandStream.TrySetBit"/> must NOT accept <c>id >= 512</c>.
-    /// Previously the last branch (<c>id &lt; 448</c>) fell through to
-    /// <c>TrySetBitInLane(ref b7, id - 448)</c> without a 512 guard. Since C#
-    /// masks ulong shift counts to the lower 6 bits, <c>1UL &lt;&lt; (id - 448)</c>
-    /// wraps for <c>id - 448 >= 64</c>, aliasing ids 512..575 into bits 0..63
-    /// of b7 — the same range as 448..511.
+    /// <see cref="MaskBuilder.TrySet"/> (the last-wins "seen" set behind
+    /// DeduplicateBatchChain) must NOT accept <c>id >= 512</c>. C# masks ulong
+    /// shift counts to the lower 6 bits, so an unguarded <c>1UL &lt;&lt; (id - 448)</c>
+    /// would alias ids 512..575 into bits 0..63 of B7, the same range as 448..511.
     /// </summary>
     [Fact]
-    public void TrySetBit_rejects_ids_512_and_above()
+    public void MaskBuilder_TrySet_rejects_ids_512_and_above()
     {
-        ulong b0 = 0, b1 = 0, b2 = 0, b3 = 0;
-        ulong b4 = 0, b5 = 0, b6 = 0, b7 = 0;
+        var seen = new MaskBuilder();
 
-        // id 512: first value past the 512-bit boundary
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 512));
-        Assert.Equal(0UL, b7);  // must not alias to bit 0 of b7
-
-        // id 513: verify it doesn't alias to bit 1 of b7 either
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 513));
-        Assert.Equal(0UL, b7);
-
-        // id 575: last value before id - 448 = 127, still wraps
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 575));
-        Assert.Equal(0UL, b7);
-
-        // id 576: id - 448 = 128 => 1UL << 128 => 1UL << 0 (wraps 64-bit)
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 576));
-        Assert.Equal(0UL, b7);
-
-        // id 1024: far outside, should also be rejected
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 1024));
-        Assert.Equal(0UL, b7);
+        foreach (var id in new[] { 512, 513, 575, 576, 1024 })
+        {
+            Assert.False(seen.TrySet(id));
+            Assert.Equal(0UL, seen.B7); // must not alias into bits of B7
+        }
+        Assert.Equal(default(ComponentMask), seen.ToMask());
     }
 
     /// <summary>
-    /// Ensures that valid ids in the 448..511 range (the lane that was
-    /// vulnerable to aliasing) still work correctly after the fix.
+    /// Valid ids in the 448..511 lane (the one exposed to aliasing) still set
+    /// their bits, and a later id 512 leaves them untouched.
     /// </summary>
     [Fact]
-    public void TrySetBit_accepts_ids_448_to_511()
+    public void MaskBuilder_TrySet_accepts_ids_448_to_511()
     {
-        ulong b0 = 0, b1 = 0, b2 = 0, b3 = 0;
-        ulong b4 = 0, b5 = 0, b6 = 0, b7 = 0;
+        var seen = new MaskBuilder();
 
-        // Set bit 448 (bit 0 of b7)
-        Assert.True(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 448));
-        Assert.Equal(1UL << 0, b7);
+        Assert.True(seen.TrySet(448));
+        Assert.Equal(1UL << 0, seen.B7);
 
-        // Set bit 511 (bit 63 of b7)
-        Assert.True(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 511));
-        Assert.Equal((1UL << 0) | (1UL << 63), b7);
+        Assert.True(seen.TrySet(511));
+        Assert.Equal((1UL << 0) | (1UL << 63), seen.B7);
 
-        // Set bit 480 (bit 32 of b7) — middle of the lane
-        Assert.True(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 480));
-        Assert.Equal((1UL << 0) | (1UL << 32) | (1UL << 63), b7);
+        Assert.True(seen.TrySet(480));
+        Assert.Equal((1UL << 0) | (1UL << 32) | (1UL << 63), seen.B7);
 
-        // id 512 again after valid bits are set — must NOT touch b7
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 512));
-        Assert.Equal((1UL << 0) | (1UL << 32) | (1UL << 63), b7);
+        Assert.False(seen.TrySet(512));
+        Assert.Equal((1UL << 0) | (1UL << 32) | (1UL << 63), seen.B7);
     }
 
     /// <summary>
-    /// Verifies that TrySetBit correctly returns false (already set)
-    /// for duplicate calls, including the boundary at 511.
+    /// TrySet returns false for an id that is already set, including at the
+    /// lane boundaries.
     /// </summary>
     [Fact]
-    public void TrySetBit_detects_already_set_at_boundaries()
+    public void MaskBuilder_TrySet_detects_already_set_at_boundaries()
     {
-        ulong b0 = 0, b1 = 0, b2 = 0, b3 = 0;
-        ulong b4 = 0, b5 = 0, b6 = 0, b7 = 0;
+        var seen = new MaskBuilder();
 
-        // Set id 0 (first bit in b0)
-        Assert.True(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 0));
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 0));
+        foreach (var id in new[] { 0, 63, 447, 511 })
+        {
+            Assert.True(seen.TrySet(id));
+            Assert.False(seen.TrySet(id));
+        }
 
-        // Set id 63 (last bit in b0)
-        Assert.True(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 63));
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 63));
-
-        // Set id 447 (last bit in b6)
-        Assert.True(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 447));
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 447));
-
-        // Set id 511 (last valid bit in b7)
-        Assert.True(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 511));
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 511));
-
-        // Verify all expected bits are set
-        Assert.Equal((1UL << 0) | (1UL << 63), b0);
-        Assert.Equal(1UL << 63, b6);
-        Assert.Equal(1UL << 63, b7);
+        Assert.Equal((1UL << 0) | (1UL << 63), seen.B0);
+        Assert.Equal(1UL << 63, seen.B6);
+        Assert.Equal(1UL << 63, seen.B7);
     }
 
     /// <summary>
-    /// Regression: mask corruption for ComponentType.Value >= 512 simulated
-    /// through the MaskBuilder + ComponentMask APIs. This mirrors what
-    /// MaterializeFromBatchBuffer does with TrySetBit, and verifies that
-    /// setting a high id does not alias into the 448..511 range.
+    /// Regression: mask corruption for ComponentType.Value >= 512 through
+    /// <see cref="MaskBuilder.SetBit"/> (what MaterializeFromBatchBuffer uses to
+    /// build the archetype mask): a high id must not alias into the 448..511 range.
     /// </summary>
     [Fact]
     public void MaskBuilder_setting_high_id_does_not_alias_into_b7()
@@ -4249,17 +3984,14 @@ public sealed class DeferredCreateTests
         // Set a bit well past 511 — must not touch any b7 bits.
         builder.SetBit(512);
         Assert.Equal(0UL, builder.B7);
-        Assert.Equal(0, builder.BitsSet); // BitsSet tracks only 0..511
 
         // Set a real bit in b7 (id 448) to confirm the lane still works.
         builder.SetBit(448);
         Assert.Equal(1UL << 0, builder.B7);
-        Assert.Equal(1, builder.BitsSet);
 
-        // Set id 512 again — must not affect b7 or BitsSet.
+        // Set id 512 again — must not affect b7.
         builder.SetBit(512);
         Assert.Equal(1UL << 0, builder.B7);
-        Assert.Equal(1, builder.BitsSet);
     }
 
     [Fact]
@@ -4304,7 +4036,7 @@ public sealed class DeferredCreateTests
             }
         }
         Assert.True(verified);
-        Assert.True(delta.DeltaCount >= 2); // Reserve(a) + Reserve(b) + ...
+        Assert.True(delta.OperationCount >= 2); // Reserve(a) + Reserve(b) + ...
     }
 
     // ── P0: Clone raw archetype import bypasses the embedded-placeholder/layout guard ──
@@ -4387,18 +4119,6 @@ public sealed class HighComponentIdCommandStreamTests
     private readonly record struct HighIdLink(Entity Target);
     private readonly record struct HighIdValue(int Value);
 
-    private readonly struct HighIdCreateManyWriter : ICreateManyWriter<HighIdValue>
-    {
-        public void Write(int index, Entity entity, out HighIdValue component) =>
-            component = new HighIdValue(index + 1);
-    }
-
-    private readonly struct DuplicateHighIdCreateManyWriter : ICreateManyWriter<HighIdValue, HighIdValue>
-    {
-        public void Write(int index, Entity entity, out HighIdValue first, out HighIdValue second) =>
-            first = second = new HighIdValue(index + 1);
-    }
-
     [Fact]
     public void BUG_high_component_id_placeholder_scan_preserves_last_wins()
     {
@@ -4410,7 +4130,7 @@ public sealed class HighComponentIdCommandStreamTests
     }
 
     [Fact]
-    public void BUG_CreateMany_accepts_component_id_above_511()
+    public void Pending_create_accepts_component_id_above_511()
     {
         EnsureSharedRegistryHasAtLeast(512);
         Assert.True(ComponentRegistry.Shared.GetOrCreate<HighIdValue>().Value >= 512);
@@ -4418,33 +4138,22 @@ public sealed class HighComponentIdCommandStreamTests
         using var world = new World();
         var stream = new CommandStream(world);
         var entities = new Entity[3];
-        stream.CreateMany<HighIdValue, HighIdCreateManyWriter>(entities, new HighIdCreateManyWriter());
+        for (var i = 0; i < entities.Length; i++)
+        {
+            entities[i] = stream.Create();
+            stream.Add(entities[i], new HighIdValue(i + 1));
+        }
 
         Assert.True(stream.Submit());
         for (var i = 0; i < entities.Length; i++)
             Assert.Equal(i + 1, world.Get<HighIdValue>(entities[i]).Value);
     }
 
-    [Fact]
-    public void CreateMany_rejects_duplicate_high_component_id()
-    {
-        EnsureSharedRegistryHasAtLeast(512);
-        Assert.True(ComponentRegistry.Shared.GetOrCreate<HighIdValue>().Value >= 512);
-
-        using var world = new World();
-        var stream = new CommandStream(world);
-        var entities = new Entity[2];
-        stream.CreateMany<HighIdValue, HighIdValue, DuplicateHighIdCreateManyWriter>(
-            entities, new DuplicateHighIdCreateManyWriter());
-
-        Assert.Throws<InvalidOperationException>(() => stream.Submit());
-    }
-
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void RunLastWinsScenario()
     {
         using var world = new World();
-        var stream = new CommandStream(world) { DeferredEntities = true };
+        var stream = new CommandStream(world, deferredEntities: true);
         var owner = stream.Create();
         var supersededReference = stream.Create();
 

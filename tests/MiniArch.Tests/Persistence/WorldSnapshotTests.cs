@@ -124,7 +124,7 @@ public sealed class WorldSnapshotTests
             "Q1JBTQUAAAAIAAAAAgAAAAAAAAABAAAAAAAAAAIAAAABAAAAAAAAAAIAAAAAAAAAAQAAAAAAAAAZ/hEo");
         using var world = new World(chunkCapacity: 8);
 
-        new CommandStream(world).Replay(FrameDelta.FromWire(wire));
+        new CommandStream(world).Replay(TestDelta.FromWire(wire));
 
         Assert.Equal(expected, SaveToBytes(world));
         Assert.Equal(new Entity(2, 1), world.CreateEmpty());
@@ -803,7 +803,7 @@ public sealed class WorldSnapshotTests
         var snapshot = world.CaptureState();
 
         // Produce a FrameDelta with a placeholder entity.
-        var stream = new CommandStream(world) { DeferredEntities = true };
+        var stream = new CommandStream(world, deferredEntities: true);
         var placeholder = stream.Create();
         stream.Add(placeholder, new Position(99, 99));
         var delta = stream.Snapshot();
@@ -1309,7 +1309,7 @@ public sealed class WorldSnapshotTests
     public void BUG_Replay_after_RestoreState_reuses_placeholder_map_without_allocation()
     {
         using var source = new World();
-        var recorder = new CommandStream(source) { DeferredEntities = true };
+        var recorder = new CommandStream(source, deferredEntities: true);
         for (var i = 0; i < 4; i++)
             recorder.Add(recorder.Create(), new Position(i, i));
         var delta = recorder.Snapshot();

@@ -4,6 +4,7 @@ using System.IO.Hashing;
 using System.Text;
 using MiniArch;
 using MiniArch.Core;
+using MiniArch.Tests.Core.TestSupport;
 
 namespace MiniArchTests.Core;
 
@@ -81,7 +82,7 @@ public sealed class HardeningEdgeCaseTests
     ///       Entity ID encodes uint.MaxValue → ReadVarint reads -1 → throws.
     /// </summary>
     [Fact]
-    public void FromWire_rejects_entity_id_exceeding_int_maxvalue()
+    public void Deserialize_rejects_entity_id_exceeding_int_maxvalue()
     {
         // LEB128 of 0xFFFFFFFF = FF FF FF FF 0F
         var wire = new byte[]
@@ -91,7 +92,7 @@ public sealed class HardeningEdgeCaseTests
             0x01                            // version = 1
         };
 
-        var ex = Assert.Throws<InvalidOperationException>(() => FrameDelta.FromWire(wire));
+        var ex = Assert.Throws<InvalidOperationException>(() => TestDelta.FromWire(wire));
         Assert.Contains("exceeds int.MaxValue", ex.Message);
     }
 
@@ -105,7 +106,7 @@ public sealed class HardeningEdgeCaseTests
     ///       Entity ID encodes int.MaxValue (2147483647) → passes ≤int.MaxValue check.
     /// </summary>
     [Fact]
-    public void FromWire_accepts_entity_id_at_int_maxvalue_boundary()
+    public void Deserialize_accepts_entity_id_at_int_maxvalue_boundary()
     {
         // LEB128 of 0x7FFFFFFF = FF FF FF FF 07
         var wire = new byte[]
@@ -116,9 +117,9 @@ public sealed class HardeningEdgeCaseTests
         };
 
         // Should not throw — exact boundary value is valid.
-        var delta = FrameDelta.FromWire(wire);
+        var delta = TestDelta.FromWire(wire);
         Assert.False(delta.IsEmpty);
-        Assert.True(delta.DeltaCount >= 1);
+        Assert.True(delta.OperationCount >= 1);
     }
 
     /// <summary>
@@ -128,7 +129,7 @@ public sealed class HardeningEdgeCaseTests
     /// Wire: [Set=0x07] [Entity(0,1)] [type=0x00] [size=uint.MaxValue]
     /// </summary>
     [Fact]
-    public void FromWire_rejects_component_size_exceeding_int_maxvalue()
+    public void Deserialize_rejects_component_size_exceeding_int_maxvalue()
     {
         var wire = new byte[]
         {
@@ -138,23 +139,20 @@ public sealed class HardeningEdgeCaseTests
             0xFF, 0xFF, 0xFF, 0xFF, 0x0F     // size = uint.MaxValue
         };
 
-        var ex = Assert.Throws<InvalidOperationException>(() => FrameDelta.FromWire(wire));
+        var ex = Assert.Throws<InvalidOperationException>(() => TestDelta.FromWire(wire));
         Assert.Contains("exceeds int.MaxValue", ex.Message);
     }
 
     // ══════════════════════════════════════════════════════════════════════
-    // M8.3 — PreScan entity-id clamp prevents OOM from Reserve with huge ID
+    // M8.3 — Replay never pre-grows storage from wire entity ids
     // ══════════════════════════════════════════════════════════════════════
 
     /// <summary>
-    /// Before the fix, Reserve(Entity(100M, 1)) in a delta would cause
-    /// PreScanForCapacity to set maxEntityId = 100M, pre-growing _records
-    /// to 100M entries (~800 MB). The fix caps PreScan growth to
-    /// Math.Max(_records.Length * 2, 65536), avoiding this OOM.
-    ///
-    /// The replay still fails with "out of sync" because a fresh world
-    /// has no free slot at id=100M — but the failure is clean (no crash,
-    /// no OOM, world is still usable).
+    /// Reserve(Entity(100M, 1)) in a delta must not allocate a 100M-slot
+    /// record table. Replay grows the table only for the next fresh slot (by
+    /// doubling), so the reservation fails with "out of sync" because a fresh
+    /// world has no slot at id=100M; the failure is clean (no crash, no OOM,
+    /// world is still usable).
     /// </summary>
     [Fact]
     public void Replay_reserve_with_huge_entity_id_does_not_oom()
@@ -165,11 +163,10 @@ public sealed class HardeningEdgeCaseTests
         buf.AddRange(V(bigId));
         buf.AddRange(V(1));
 
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
 
         var world = new World();
-        // PreScan caps pre-growth to Max(128*2, 65536)=65536 instead of 100M.
-        // The actual Reserve op then fails because no slot at id=100M exists.
+        // The Reserve op fails because no slot at id=100M exists.
         var ex = Assert.Throws<InvalidOperationException>(() => new CommandStream(world).Replay(delta));
         Assert.Contains("out of sync", ex.Message);
 
@@ -181,16 +178,13 @@ public sealed class HardeningEdgeCaseTests
     }
 
     // ══════════════════════════════════════════════════════════════════════
-    // M8.3 (Create path) — PreScan entity-id clamp; Validate catches miss
+    // M8.3 (Create path) — Validate rejects Create without Reserve
     // ══════════════════════════════════════════════════════════════════════
 
     /// <summary>
     /// Create(Entity(huge, 1)) without a preceding Reserve is rejected by
     /// Validate with "without preceding Reserve" — same clean rejection as
     /// for small entity IDs.
-    ///
-    /// The PreScan also clamps Create entity IDs to prevent pre-allocation
-    /// OOM (line 1034-1036 of World.cs), but Validate fires first.
     /// </summary>
     [Fact]
     public void Validate_rejects_create_with_huge_entity_id_without_reserve()
@@ -201,7 +195,7 @@ public sealed class HardeningEdgeCaseTests
         buf.AddRange(V(hugeId));
         buf.AddRange(V(1)); // version
         buf.Add(0x00);      // compCount = 0 (empty entity)
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
 
         var ex = Assert.Throws<InvalidOperationException>(() => delta.Validate());
         Assert.Contains("without preceding Reserve", ex.Message);
@@ -210,11 +204,10 @@ public sealed class HardeningEdgeCaseTests
     /// <summary>
     /// Create(Entity(huge, 1)) without Reserve, replayed WITHOUT Validate.
     ///
-    /// PreScan clamps maxEntityId to Max(128*2, 65536)=65536, so _records
-    /// grows from 128 to 65537 — NOT to 100M (no OOM). But the main pass
-    /// then tries _records[100M] which is out of bounds → IndexOutOfRangeException.
+    /// Replay does not grow _records from wire ids (no OOM), so the Create
+    /// reads _records[100M], which is out of bounds → IndexOutOfRangeException.
     ///
-    /// This documents a gap: for small entity IDs (within the pre-grown
+    /// This documents a gap: for small entity IDs (within the current
     /// _records), Replay without Validate creates a ghost entity; for huge
     /// entity IDs it crashes with IndexOutOfRangeException. Always use
     /// Validate() before Replay() for untrusted deltas.
@@ -228,11 +221,10 @@ public sealed class HardeningEdgeCaseTests
         buf.AddRange(V(hugeId));
         buf.AddRange(V(1));
         buf.Add(0x00); // compCount = 0
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
 
         var world = new World();
-        // PreScan clamped, no OOM. But main pass crashes because _records
-        // was only pre-grown to 65537, not to 100M.
+        // No OOM, but the Create crashes because _records was never grown to 100M.
         Assert.Throws<IndexOutOfRangeException>(() => new CommandStream(world).Replay(delta));
 
         // World is in an inconsistent state after the crash (documented gap).
@@ -248,7 +240,7 @@ public sealed class HardeningEdgeCaseTests
     [Fact]
     public void Replay_create_small_entity_without_validate_creates_ghost()
     {
-        var delta = FrameDelta.FromWire([(byte)DeltaOpKind.Create, 0x01, 0x01, 0x00]);
+        var delta = TestDelta.FromWire([(byte)DeltaOpKind.Create, 0x01, 0x01, 0x00]);
         // Create(Entity(0, 1), compCount = 0) — small ID, fits in _records.
 
         var world = new World();
@@ -262,21 +254,17 @@ public sealed class HardeningEdgeCaseTests
     /// Replay Reserve + Create of a huge entity that IS consistent:
     /// Reserve(Entity(65536, 1)) followed by Create(Entity(65536, 1)).
     ///
-    /// PreScan clamps maxEntityId = Min(65536, Max(128*2, 65536)) = 65536.
-    /// _records grows from 128 to 65537 entries. Then Reserve sees
-    /// entity.Id == _entitySlotCount (0) but Version != 1 — it goes to
-    /// ReserveDeferredEntity which finds slot 0, version 1, but returns
-    /// Entity(0, 1) which doesn't match Entity(65536, 1) → "out of sync".
-    ///
-    /// This shows that even with consistent Reserve+Create, a huge entity
-    /// ID fails cleanly because the world's allocator doesn't match.
+    /// The id is neither a matching free slot nor the next fresh slot (0), so
+    /// the Reserve fails with "out of sync" before any allocator mutation.
+    /// Even a well-formed Reserve+Create fails cleanly when the world's
+    /// allocator doesn't match.
     /// </summary>
     [Fact]
-    public void Replay_reserve_and_create_with_huge_id_at_cap_boundary_fails_clean()
+    public void Replay_reserve_and_create_with_non_adjacent_fresh_id_fails_clean()
     {
         var cap = 65536;
         var buf = new List<byte>();
-        // Reserve(65536, 1) — the PreScan clamp cap for a fresh world
+        // Reserve(65536, 1) — not the next fresh slot of an empty world
         buf.Add((byte)DeltaOpKind.Reserve);
         buf.AddRange(V(cap));
         buf.AddRange(V(1));
@@ -287,7 +275,7 @@ public sealed class HardeningEdgeCaseTests
         buf.AddRange(V(1));
         buf.Add(0x00);
 
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
         delta.Validate(); // passes: Reserve+Create is a valid state machine
 
         var world = new World();
@@ -457,20 +445,6 @@ public sealed class HardeningEdgeCaseTests
         // (before creating the Task), so Record.Exception works without async.
         var ex = Record.Exception(() => { stream.SubmitAndSnapshotIntoAsync(null!); });
         Assert.IsType<ArgumentNullException>(ex);
-    }
-
-    [Fact]
-    public void BUG_SnapshotInto_null_target_throws_before_resolving_deferred_entities()
-    {
-        using var world = new World();
-        var stream = new CommandStream(world) { DeferredEntities = true };
-        _ = stream.Create();
-        stream.DeferredEntities = false;
-
-        Assert.Throws<ArgumentNullException>(() => stream.SnapshotInto(null!));
-
-        var next = world.CreateEmpty();
-        Assert.Equal(new Entity(0, 1), next);
     }
 
     // ══════════════════════════════════════════════════════════════════════

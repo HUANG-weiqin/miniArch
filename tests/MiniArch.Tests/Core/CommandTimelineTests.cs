@@ -6,18 +6,6 @@ public sealed class CommandTimelineTests
 {
     private readonly record struct Position(int Value);
 
-    private readonly struct PositionWriter : ICreateManyWriter<Position>
-    {
-        public void Write(int index, Entity entity, out Position component)
-            => component = new Position(index);
-    }
-
-    private readonly struct DuplicatePositionWriter : ICreateManyWriter<Position, Position>
-    {
-        public void Write(int index, Entity entity, out Position first, out Position second)
-            => first = second = new Position(index);
-    }
-
     public enum ConsumeMode
     {
         Submit,
@@ -90,59 +78,11 @@ public sealed class CommandTimelineTests
         Assert.Equal(new Position(3), world.Get<Position>(entity));
     }
 
-    [Theory]
-    [InlineData(ConsumeMode.Snapshot)]
-    [InlineData(ConsumeMode.SnapshotInto)]
-    public void BUG_Deferred_snapshot_rejects_cancelled_immediate_batches(ConsumeMode mode)
-    {
-        using var source = new World();
-        using var replica = new World();
-        var stream = new CommandStream(source);
-        var canceled = stream.Create();
-        stream.Destroy(canceled);
-        stream.DeferredEntities = true;
-
-        var target = new FrameDelta();
-        target.AddDestroy(new Entity(42, 1));
-        var targetBefore = target.AsSpan().ToArray();
-        var sourceBefore = source.CanonicalChecksum();
-        Assert.Throws<InvalidOperationException>(() =>
-        {
-            if (mode == ConsumeMode.Snapshot)
-                _ = stream.Snapshot();
-            else
-                stream.SnapshotInto(target);
-        });
-        Assert.Equal(targetBefore, target.AsSpan().ToArray());
-        Assert.Equal(sourceBefore, source.CanonicalChecksum());
-
-        // Real-id mode must still mirror the allocator events from cancellation.
-        stream.DeferredEntities = false;
-        var cancellation = stream.Snapshot();
-        Assert.Equal(2, cancellation.DeltaCount);
-        cancellation.Validate();
-        stream.Clear();
-        var replicaStream = new CommandStream(replica);
-        replicaStream.Replay(cancellation);
-        Assert.Equal(source.CanonicalChecksum(), replica.CanonicalChecksum());
-
-        stream.DeferredEntities = true;
-        var next = stream.Track(stream.Create());
-        var delta = stream.Snapshot();
-        delta.Validate();
-        stream.Clear();
-        stream.Replay(delta, resolveSlots: true);
-        replicaStream.Replay(delta);
-        Assert.Equal(new Entity(canceled.Id, canceled.Version + 1), next.Value);
-        Assert.Equal(source.CanonicalChecksum(), replica.CanonicalChecksum());
-        Assert.Equal(source.CreateEmpty(), replica.CreateEmpty());
-    }
-
     [Fact]
     public void Deferred_draft_can_be_captured_but_not_consumed_after_restore()
     {
         using var world = new World();
-        var stream = new CommandStream(world) { DeferredEntities = true };
+        var stream = new CommandStream(world, deferredEntities: true);
         stream.Create();
         using var checkpoint = world.CaptureState();
         world.RestoreState(checkpoint);
@@ -192,7 +132,6 @@ public sealed class CommandTimelineTests
         using var checkpoint = world.CaptureState();
         var stream = new CommandStream(world);
         Assert.Throws<InvalidOperationException>(() => stream.Clone(new Entity(99, 0)));
-        stream.CreateMany<Position, PositionWriter>(Array.Empty<Entity>(), new PositionWriter());
 
         world.RestoreState(checkpoint);
         var entity = world.Create(new Position(1));
@@ -223,7 +162,7 @@ public sealed class CommandTimelineTests
     {
         using var world = new World();
         using var checkpoint = world.CaptureState();
-        var stream = new CommandStream(world) { DeferredEntities = true };
+        var stream = new CommandStream(world, deferredEntities: true);
         var placeholder = stream.Create();
         var slot = stream.Track(placeholder);
         stream.Add(placeholder, new Position(7));
@@ -283,7 +222,7 @@ public sealed class CommandTimelineTests
         var sourceEntity = source.Create(new Position(1));
         var replicaEntity = replica.Create(new Position(1));
         Assert.Equal(sourceEntity, replicaEntity);
-        var stream = new CommandStream(source) { DeferredEntities = deferred };
+        var stream = new CommandStream(source, deferredEntities: deferred);
         var canceled = stream.Create();
         stream.Destroy(canceled);
         var live = stream.Create();
@@ -315,52 +254,6 @@ public sealed class CommandTimelineTests
         new CommandStream(replica).Replay(delta);
         Assert.Equal(source.CanonicalChecksum(), replica.CanonicalChecksum());
         Assert.Equal(source.CreateEmpty(), replica.CreateEmpty());
-    }
-
-    [Theory]
-    [InlineData(ConsumeMode.Submit, false)]
-    [InlineData(ConsumeMode.Snapshot, false)]
-    [InlineData(ConsumeMode.SnapshotInto, false)]
-    [InlineData(ConsumeMode.Async, false)]
-    [InlineData(ConsumeMode.AsyncInto, false)]
-    [InlineData(ConsumeMode.Submit, true)]
-    [InlineData(ConsumeMode.Snapshot, true)]
-    [InlineData(ConsumeMode.SnapshotInto, true)]
-    [InlineData(ConsumeMode.Async, true)]
-    [InlineData(ConsumeMode.AsyncInto, true)]
-    public void BUG_CreateMany_group_contract_is_consistent_across_consumers(
-        ConsumeMode mode, bool duplicateTypes)
-    {
-        using var world = new World();
-        var stream = new CommandStream(world);
-        var entities = new Entity[2];
-        if (duplicateTypes)
-            stream.CreateMany<Position, Position, DuplicatePositionWriter>(entities, new DuplicatePositionWriter());
-        else
-        {
-            stream.CreateMany<Position, PositionWriter>(entities, new PositionWriter());
-            stream.Remove<Position>(entities[1]);
-        }
-
-        var target = new FrameDelta();
-        target.AddDestroy(new Entity(42, 1));
-        var targetBefore = target.AsSpan().ToArray();
-        void Consume()
-        {
-            switch (mode)
-            {
-                case ConsumeMode.Submit: _ = stream.Submit(); break;
-                case ConsumeMode.Snapshot: _ = stream.Snapshot(); break;
-                case ConsumeMode.SnapshotInto: stream.SnapshotInto(target); break;
-                case ConsumeMode.Async: _ = stream.SubmitAndSnapshotAsync(); break;
-                case ConsumeMode.AsyncInto: _ = stream.SubmitAndSnapshotIntoAsync(target); break;
-            }
-        }
-
-        Assert.Throws<InvalidOperationException>(Consume);
-        Assert.Equal(0, world.EntityCount);
-        Assert.Equal(targetBefore, target.AsSpan().ToArray());
-        stream.Clear();
     }
 
     [Theory]
@@ -396,19 +289,5 @@ public sealed class CommandTimelineTests
             Assert.True(stream.Submit());
             Assert.Equal(new Position(99), world.Get<Position>(entities[2]));
         }
-    }
-
-    [Fact]
-    public void Fully_cancelled_CreateMany_group_does_not_require_a_live_archetype()
-    {
-        using var world = new World();
-        var stream = new CommandStream(world);
-        var entities = new Entity[2];
-        stream.CreateMany<Position, Position, DuplicatePositionWriter>(entities, new DuplicatePositionWriter());
-        foreach (var entity in entities)
-            stream.Destroy(entity);
-
-        Assert.True(stream.Submit());
-        Assert.Equal(0, world.EntityCount);
     }
 }

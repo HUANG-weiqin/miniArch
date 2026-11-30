@@ -56,12 +56,6 @@ public sealed partial class World : IDisposable
     // collisions are rare but handled via full SequenceEqual.
     private readonly Dictionary<int, List<Archetype>> _archetypeByHash = new();
 
-    // Reused scratch for the Replay pre-scan pass (counts Creates per archetype
-    // so we can pre-size archetype storage and avoid per-Create doubling
-    // allocations). Cleared at the start of every Replay call; never allocated
-    // per-call in steady state.
-    private readonly Dictionary<Archetype, int> _replayCreateCounts = new();
-
     // Reused scratch for batched destroy grouping. Structural mutation is single-threaded,
     // so the World can own this scratch just like _destroyOrderScratch.
     private int[] _destroyRowMarks = [];
@@ -160,7 +154,6 @@ public sealed partial class World : IDisposable
         _archetypes.Clear();
         _archetypeByMask.Clear();
         _archetypeByHash.Clear();
-        _replayCreateCounts.Clear();
         _destroyRowMarks = [];
         _destroyRowMarkGen = 0;
         _destroyGroupArchetypes = [];
@@ -662,10 +655,6 @@ public sealed partial class World : IDisposable
     {
         AssertNotDisposed();
 
-        // Pre-scan: size archetype storage and the entity record array up-front
-        // so the main pass never hits a doubling resize on the hot Create path.
-        PreScanForCapacity(delta);
-
         var map = _replayPlaceholderMap;
         var mapLen = 0;
 
@@ -711,43 +700,23 @@ public sealed partial class World : IDisposable
                     case DeltaOpKind.Add:
                     case DeltaOpKind.Set:
                     {
-                        var isAdd = decoder.Kind == DeltaOpKind.Add;
                         var entity = ResolveReplayEntity(decoder.Entity, map, mapLen);
                         var comp = decoder.ReadComponentType();
                         var dataSize = decoder.ReadVarint();
-                        var dataStart = decoder.CurrentPosition;
+                        var src = bufPtr + decoder.CurrentPosition;
                         _ = decoder.ReadBytes(dataSize);
-                        var src = bufPtr + dataStart;
 
-                        // Entity references must be resolved in a copy: a FrameDelta can
-                        // be replayed into multiple worlds with different local IDs.
-                        var pooled = EntityFieldResolver.GetOffsets(comp).Length > 0
-                            ? ArrayPool<byte>.Shared.Rent(dataSize)
-                            : null;
-                        try
-                        {
-                            fixed (byte* pScratch = pooled)
-                            {
-                                if (pooled is not null)
-                                {
-                                    Unsafe.CopyBlockUnaligned(pScratch, src, (uint)dataSize);
-                                    EntityFieldResolver.ResolveInPlace(
-                                        new Span<byte>(pScratch, dataSize), comp,
-                                        new ReadOnlySpan<Entity>(map, 0, mapLen));
-                                    src = pScratch;
-                                }
+                        var loc = RequireLocation(entity);
+                        if (decoder.Kind == DeltaOpKind.Add)
+                            ApplyRawAdd(entity, loc, comp, src);
+                        else
+                            ApplyRawSet(entity, loc, comp, src);
 
-                                var loc = RequireLocation(entity);
-                                if (isAdd)
-                                    ApplyRawAdd(entity, loc, comp, src);
-                                else
-                                    ApplyRawSet(entity, loc, comp, src);
-                            }
-                        }
-                        finally
+                        if (!EntityFieldResolver.GetOffsets(comp).IsEmpty)
                         {
-                            if (pooled is not null)
-                                ArrayPool<byte>.Shared.Return(pooled);
+                            // Add moved the entity; read its new location.
+                            ResolveReplayCell(RequireLocation(entity), comp,
+                                new ReadOnlySpan<Entity>(map, 0, mapLen));
                         }
                         break;
                     }
@@ -762,9 +731,7 @@ public sealed partial class World : IDisposable
 
                     case DeltaOpKind.Destroy:
                     {
-                        var entity = ResolveReplayEntity(decoder.Entity, map, mapLen);
-                        if (IsAlive(entity))
-                            Destroy(entity);
+                        DestroyIfAlive(ResolveReplayEntity(decoder.Entity, map, mapLen));
                         break;
                     }
 
@@ -780,6 +747,22 @@ public sealed partial class World : IDisposable
     }
 
     // ── Replay placeholder helpers ─────────────────────────────────────
+
+    /// <summary>
+    /// Resolves the placeholder Entity fields of one component cell after its
+    /// bytes were copied from the delta. The delta buffer is shared by every
+    /// world that replays it, so references are resolved in this world's own
+    /// cell, never in the delta.
+    /// </summary>
+    private static void ResolveReplayCell(
+        EntityRecord location, ComponentType componentType, ReadOnlySpan<Entity> placeholderMap)
+    {
+        var archetype = location.Archetype!;
+        EntityFieldResolver.ResolveInPlace(
+            archetype.GetWritableComponentBytes(
+                archetype.GetComponentIndexFast(componentType), location.RowIndex),
+            componentType, placeholderMap);
+    }
 
     private static void EnsurePlaceholderMap(ref Entity[] map, ref int mapLen, int seq)
     {
@@ -805,97 +788,6 @@ public sealed partial class World : IDisposable
     }
 
     /// <summary>
-    /// Walks the delta once (read-only) to count Creates per existing archetype
-    /// and find the max entity id, then pre-sizes archetype storage and the
-    /// entity record array. This eliminates the cascade of doubling allocations
-    /// that would otherwise happen inside <see cref="Archetype.AddEntity"/> and
-    /// <see cref="EnsureCapacity"/> on the hot Create path.
-    /// </summary>
-    /// <remarks>
-    /// The pre-scan computes a ComponentMask per Create payload to identify the
-    /// target archetype without allocating a Signature. Creates with non-canonical
-    /// masks (any component id &gt;= 512) are skipped here and rely on the
-    /// main pass's natural growth —they are rare and preserve the library's
-    /// support for arbitrary component id ranges.
-    /// </remarks>
-    private void PreScanForCapacity(FrameDelta delta)
-    {
-        _replayCreateCounts.Clear();
-        var maxEntityId = -1;
-
-        var scanner = delta.GetDecoder();
-        while (scanner.MoveNext())
-        {
-            switch (scanner.Kind)
-            {
-                case DeltaOpKind.Reserve:
-                {
-                    // Reserve allocates new entity slots. Track the id so the
-                    // _records array is pre-grown for the coming Create.
-                    // Cap per-PreScan growth to prevent OOM from malicious
-                    // Reserve(Entity(2B, 1)) pre-growing _records to 2B entries.
-                    var id = scanner.Entity.Id;
-                    if (id >= 0 && id > maxEntityId)
-                        maxEntityId = Math.Min(id, Math.Max(_records.Length * 2, 65536));
-                    break;
-                }
-
-                case DeltaOpKind.Create:
-                {
-                    var id = scanner.Entity.Id;
-                    if (id >= 0 && id > maxEntityId)
-                        maxEntityId = Math.Min(id, Math.Max(_records.Length * 2, 65536));
-
-                    var compCount = scanner.ReadVarint();
-                    if (compCount <= 0) break;
-
-                    var builder = new MaskBuilder();
-                    for (var i = 0; i < compCount; i++)
-                    {
-                        builder.SetBit(scanner.ReadComponentType().Value);
-                        var size = scanner.ReadVarint();
-                        scanner.ReadBytes(size);
-                    }
-
-                    if (builder.BitsSet == compCount)
-                    {
-                        var mask = builder.ToMask();
-                        if (_archetypeByMask.TryGetValue(mask, out var arch))
-                        {
-                            _replayCreateCounts[arch] =
-                                _replayCreateCounts.GetValueOrDefault(arch, 0) + 1;
-                        }
-                    }
-                    break;
-                }
-
-                case DeltaOpKind.Add:
-                case DeltaOpKind.Set:
-                    scanner.SkipData();
-                    break;
-
-                case DeltaOpKind.Remove:
-                    scanner.ReadComponentType();
-                    break;
-
-                // Release / Destroy: entity must already exist.
-                // Do NOT track maxEntityId — prevents OOM from malicious
-                // Destroy(Entity(100M,1)) pre-growing _records.
-            }
-        }
-
-        if (maxEntityId >= _records.Length)
-        {
-            EnsureCapacity(maxEntityId + 1);
-        }
-
-        foreach (var (arch, count) in _replayCreateCounts)
-        {
-            arch.EnsureCapacity(arch.EntityCount + count);
-        }
-    }
-
-    /// <summary>
     /// Materializes a single Create op with a pre-resolved entity.
     /// The entity may have been resolved from a placeholder via
     /// <see cref="ResolveReplayEntity"/> in <see cref="ReplayCore"/>.
@@ -911,9 +803,9 @@ public sealed partial class World : IDisposable
             return;
         }
 
-        // ComponentType is a 4-byte struct, so 32 entries cost 128 bytes of
-        // stack per span (256 bytes total) —well within limits. Entities with
-        // more components spill to ArrayPool, which is amortized zero-allocation.
+        // Three 32-entry spans of 4-byte elements cost 3 x 128 bytes of stack,
+        // well within limits. Entities with more components spill to ArrayPool,
+        // which is amortized zero-allocation.
         const int MaxStackComponents = 32;
 
         if (compCount <= MaxStackComponents)
@@ -973,73 +865,22 @@ public sealed partial class World : IDisposable
 
         var archetype = GetOrCreateArchetype(builder.ToMask(), types[..compCount]);
 
-        // Write components into archetype columns, resolving embedded Entity
-        // refs on the fly. We cannot mutate the delta buffer because the same
-        // FrameDelta may be replayed into multiple worlds; instead, component
-        // payloads that contain Entity fields are copied to a stack scratch,
-        // resolved, and written from the scratch.
+        // Copy each component into its column, then resolve its Entity fields
+        // in the cell (the delta buffer is shared and must not be mutated).
         var rowIndex = PlaceEntityInArchetype(entity, archetype);
-
-        // Find the largest component that has Entity fields —that's the scratch
-        // size needed. Hoist stackalloc out of the loop below.
-        int scratchSize = 0;
         for (var i = 0; i < compCount; i++)
         {
-            if (EntityFieldResolver.GetOffsets(types[i]).Length > 0 && sizes[i] > scratchSize)
-                scratchSize = sizes[i];
-        }
-
-        if (scratchSize > 0)
-        {
-            // Use ArrayPool for large component payloads (>256 bytes) to avoid
-            // StackOverflowException when a component is close to the 1 MB stack limit.
-            // Small payloads keep the fast stackalloc path for performance.
-            byte[]? pooledScratch = null;
-            try
+            var colIdx = archetype.GetComponentIndexFast(types[i]);
+            Debug.Assert(archetype._elementSizes[colIdx] == sizes[i],
+                $"Replay component data size mismatch: delta declares {sizes[i]} bytes " +
+                $"but archetype expects {archetype._elementSizes[colIdx]} bytes for " +
+                $"component {types[i].Value}. FrameDelta.Validate() must be called " +
+                $"before Replay() to prevent silent data corruption.");
+            archetype.WriteComponentRaw(colIdx, rowIndex, bufPtr + offsets[i]);
+            if (!EntityFieldResolver.GetOffsets(types[i]).IsEmpty)
             {
-                var scratchSpan = scratchSize > 256
-                    ? (pooledScratch = ArrayPool<byte>.Shared.Rent(scratchSize)).AsSpan(0, scratchSize)
-                    : stackalloc byte[scratchSize];
-
-                fixed (byte* scratch = scratchSpan)
-                {
-                    for (var i = 0; i < compCount; i++)
-                    {
-                        var colIdx = archetype.GetComponentIndexFast(types[i]);
-                        Debug.Assert(archetype._elementSizes[colIdx] == sizes[i],
-                            $"Replay component data size mismatch: delta declares {sizes[i]} bytes " +
-                            $"but archetype expects {archetype._elementSizes[colIdx]} bytes for " +
-                            $"component {types[i].Value}. FrameDelta.Validate() must be called " +
-                            $"before Replay() to prevent silent data corruption.");
-                        var src = bufPtr + offsets[i];
-                        if (EntityFieldResolver.GetOffsets(types[i]).Length > 0)
-                        {
-                            Unsafe.CopyBlockUnaligned(scratch, src, (uint)sizes[i]);
-                            EntityFieldResolver.ResolveInPlace(
-                                new Span<byte>(scratch, sizes[i]), types[i], placeholderMap);
-                            src = scratch;
-                        }
-                        archetype.WriteComponentRaw(colIdx, rowIndex, src);
-                    }
-                }
-            }
-            finally
-            {
-                if (pooledScratch is not null)
-                    ArrayPool<byte>.Shared.Return(pooledScratch);
-            }
-        }
-        else
-        {
-            for (var i = 0; i < compCount; i++)
-            {
-                var colIdx = archetype.GetComponentIndexFast(types[i]);
-                Debug.Assert(archetype._elementSizes[colIdx] == sizes[i],
-                    $"Replay component data size mismatch: delta declares {sizes[i]} bytes " +
-                    $"but archetype expects {archetype._elementSizes[colIdx]} bytes for " +
-                    $"component {types[i].Value}. FrameDelta.Validate() must be called " +
-                    $"before Replay() to prevent silent data corruption.");
-                archetype.WriteComponentRaw(colIdx, rowIndex, bufPtr + offsets[i]);
+                EntityFieldResolver.ResolveInPlace(
+                    archetype.GetWritableComponentBytes(colIdx, rowIndex), types[i], placeholderMap);
             }
         }
     }

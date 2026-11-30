@@ -105,7 +105,7 @@ internal static class Program
     private static bool ReportReplay(string name, int creates)
     {
         using var source = new World();
-        var recorder = new CommandStream(source) { DeferredEntities = true };
+        var recorder = new CommandStream(source, deferredEntities: true);
         for (var i = 0; i < creates; i++)
             recorder.Add(recorder.Create(), new Position(i, i));
         var delta = recorder.Snapshot();

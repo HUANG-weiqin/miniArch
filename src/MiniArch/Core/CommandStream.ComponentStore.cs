@@ -14,22 +14,14 @@ public sealed partial class CommandStream
     }
 
     /// <summary>
-    /// T2.7: per-type verdict cache for embedded-placeholder probing. Generic so
-    /// the component type is known at JIT compile time —the verdict is a static
-    /// field read (no array lookup, no bounds check), and the getter is
-    /// inlineable so JIT can hoist the read out of hot loops. States:
-    /// 0 = uninitialized, 1 = no Entity references (skip), 2 = has Entity
-    /// references (or layout unknown — conservative). Initialization is idempotent
-    /// and deterministic. Genuine layout resolution failures, such as an
-    /// Entity-bearing LayoutKind.Auto type, are surfaced by the consume-time scan,
-    /// not here —probing never throws.
+    /// Record-path probe data for <typeparamref name="T"/>, computed once by the
+    /// static constructor: <c>HasEntityFields</c> (also true when the
+    /// layout cannot be resolved, so the consume-time scan reports the layout
+    /// error) and the Entity field <c>Offsets</c>. Generic so the probe
+    /// reads a static readonly field the JIT can fold; the constructor never throws.
     /// </summary>
     private static class FieldKinds<T> where T : unmanaged
     {
-        // T2.8: readonly fields initialized once by the static ctor. The ctor never
-        // throws —genuine layout failures (for example Entity-bearing
-        // LayoutKind.Auto) are surfaced by the consume-time scan, not here.
-        // readonly lets JIT hoist/fold the single-field read in the probe helper.
         internal static readonly bool HasEntityFields;
         internal static readonly int[] Offsets;
 
@@ -58,8 +50,7 @@ public sealed partial class CommandStream
     private const byte KindRemove = 2;
 
     /// <summary>
-    /// Merges component store overlay entries directly into a flat array during Clone,
-    /// eliminating the intermediate <see cref="List{T}"/> allocation of <c>OverlayCollector</c>.
+    /// Merges component store overlay entries directly into a flat array during Clone.
     /// <para/>
     /// Callbacks from <see cref="ComponentStore.ForEachEntityEntry"/> go straight into
     /// the caller's stackalloc (or pooled) arrays — no lambda closures, no temp lists.

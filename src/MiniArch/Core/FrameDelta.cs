@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -6,22 +7,22 @@ namespace MiniArch.Core;
 /// <summary>
 /// Stores a sequence of world operations in a compact self-contained byte buffer.
 /// Operations are stored in temporal order, making the delta suitable for
-/// deterministic replay, concatenation, and zero-copy serialization.
+/// deterministic replay and zero-copy serialization.
 /// </summary>
 /// <remarks>
 /// <para>
 /// <b>Two entity-id modes:</b> a <c>FrameDelta</c> can carry either
 /// <b>placeholder</b> entities (<c>Entity(-1, seq)</c>) or <b>real</b>
-/// entities. The wire format is identical —entity Id is encoded with a
+/// entities. The wire format is identical: entity Id is encoded with a
 /// +1 bias (placeholder -1 → 0, real n → n+1), Version as a standard
-/// unsigned LEB128 varint —so the consumer must know which mode to
+/// unsigned LEB128 varint, so the consumer must know which mode to
 /// expect.
 /// </para>
 /// <list type="bullet">
 /// <item>
 /// <b>Placeholder delta</b> (multi-host lockstep): produced by
-/// <see cref="CommandStream.Snapshot"/> when
-/// <see cref="CommandStream.DeferredEntities"/> is <c>true</c>. Each
+/// <see cref="CommandStream.Snapshot"/> on a stream constructed with
+/// <c>deferredEntities: true</c>. Each
 /// replaying <see cref="World"/> assigns its own local ids by mapping
 /// <c>seq→local real</c>. Two hosts replaying the same delta will
 /// converge to identical world state even though entity ids may differ.
@@ -29,9 +30,8 @@ namespace MiniArch.Core;
 /// <item>
 /// <b>Real-id delta</b>: produced by
 /// <see cref="CommandStream.SubmitAndSnapshotAsync"/> (always) or by
-/// <see cref="CommandStream.Snapshot"/> when
-/// <see cref="CommandStream.DeferredEntities"/> is <c>false</c>
-/// (default). Ids are already resolved by the producer. Mirror clients
+/// <see cref="CommandStream.Snapshot"/> on a stream constructed with
+/// <c>deferredEntities: false</c> (default). Ids are already resolved by the producer. Mirror clients
 /// must have synchronized id allocators (e.g. by replaying every frame
 /// since frame 0). The replay system enforces this
 /// invariant and throws if the allocator has diverged.
@@ -53,6 +53,24 @@ public sealed class FrameDelta
     /// the decoder loop. Callers may enforce a smaller transport budget.
     /// </summary>
     public static readonly int MaxOpsPerFrame = 1_000_000;
+
+    // Limit violations. Both limits are fixed, so a receiver only states the
+    // violation; a producer also says how to bring its frame back under budget.
+    private static string FrameBytesViolation(long bytes) =>
+        $"FrameDelta exceeds MaxFrameBytes budget ({bytes} > {MaxFrameBytes}).";
+
+    private static string OpsViolation() =>
+        $"FrameDelta exceeds MaxOpsPerFrame budget ({MaxOpsPerFrame} ops).";
+
+    [DoesNotReturn]
+    private static void ThrowProducerFrameBytesExceeded(long bytes) =>
+        throw new InvalidOperationException(
+            FrameBytesViolation(bytes) + " Split commands across frames or reduce component payload.");
+
+    [DoesNotReturn]
+    private static void ThrowProducerOpsExceeded() =>
+        throw new InvalidOperationException(
+            OpsViolation() + " Split commands across frames.");
 
     internal byte[] _buffer = Array.Empty<byte>();
     internal int _length;
@@ -78,9 +96,10 @@ public sealed class FrameDelta
     }
 
     /// <summary>
-    /// Gets the total number of operations in this delta.
+    /// Gets the total number of operations in this delta; bounded by
+    /// <see cref="MaxOpsPerFrame"/>.
     /// </summary>
-    public int DeltaCount => _opCount;
+    public int OperationCount => _opCount;
 
     /// <summary>
     /// Gets whether this delta has no operations.
@@ -128,9 +147,7 @@ public sealed class FrameDelta
     public void Deserialize(ReadOnlySpan<byte> wire)
     {
         if (wire.Length > MaxFrameBytes)
-            throw new ArgumentException(
-                $"FrameDelta exceeds MaxFrameBytes budget ({wire.Length} > {MaxFrameBytes}). " +
-                "Increase MaxFrameBytes or reduce frame payload.");
+            throw new ArgumentException(FrameBytesViolation(wire.Length), nameof(wire));
 
         // Ensure buffer capacity without shrinking.
         if (_buffer.Length < wire.Length)
@@ -173,22 +190,6 @@ public sealed class FrameDelta
         _opCount = computedOpCount;
     }
 
-    /// <summary>
-    /// Creates a new <see cref="FrameDelta"/> from wire bytes.
-    /// Convenience one-shot allocation entry point; prefer reusing a
-    /// <see cref="FrameDelta"/> instance with <see cref="Deserialize"/>
-    /// on hot paths to avoid per-call allocation.
-    /// </summary>
-    /// <remarks>
-    /// The returned delta owns its data independently of <paramref name="wire"/>.
-    /// </remarks>
-    public static FrameDelta FromWire(ReadOnlySpan<byte> wire)
-    {
-        var delta = new FrameDelta();
-        delta.Deserialize(wire);
-        return delta;
-    }
-
     // ── Validation (defense-in-depth for untrusted deltas) ─────────────
 
     /// <summary>
@@ -207,8 +208,10 @@ public sealed class FrameDelta
     /// duplicate component types, unknown type ids, or invalid entity shapes.
     ///
     /// Call before <see cref="CommandStream.Replay(FrameDelta, bool)"/> for deltas
-    /// received over the network. Deltas produced locally by
-    /// <see cref="CommandStream"/> are always valid and can skip this step.
+    /// received from another process. A local snapshot does not run full
+    /// validation, so a delta produced from an illegal command sequence (for
+    /// example one targeting a handle after Destroy) can fail this check; call
+    /// <see cref="CommandStream.Validate"/> before snapshotting to catch that locally.
     /// </summary>
     /// <remarks>
     /// Walks the entire delta once (same cost as deserialization). Uses the
@@ -231,11 +234,7 @@ public sealed class FrameDelta
     public void Validate()
     {
         if (_length < 0 || _length > MaxFrameBytes)
-        {
-            throw new InvalidOperationException(
-                $"FrameDelta exceeds MaxFrameBytes budget ({_length} > {MaxFrameBytes}). " +
-                "Increase MaxFrameBytes or reduce frame payload.");
-        }
+            throw new InvalidOperationException(FrameBytesViolation(_length));
 
         var decoder = GetDecoder();
         // Per-entity state machine: state is implied by which set the entity
@@ -370,9 +369,6 @@ public sealed class FrameDelta
         HashSet<Entity> terminal)
     {
         var compCount = decoder.ReadVarint();
-        if (compCount < 0)
-            throw new InvalidOperationException("Negative component count in Create op.");
-
         if (compCount == 0) return;
 
         var seenTypes = new HashSet<int>();
@@ -384,10 +380,6 @@ public sealed class FrameDelta
                     $"Duplicate component type id {typeId} in Create op.");
 
             var dataSize = decoder.ReadVarint();
-            if (dataSize < 0)
-                throw new InvalidOperationException(
-                    $"Negative data size for component type id {typeId}.");
-
             ValidateComponentSize(typeId, dataSize);
             var data = decoder.ReadBytes(dataSize);
             ValidateEmbeddedPlaceholders(new ComponentType(typeId), data, reserved, terminal);
@@ -461,8 +453,6 @@ public sealed class FrameDelta
         internal int ByteCount => (int)_byteCount;
         internal int OpCount => _opCount;
 
-        internal void AddReserve(Entity entity) => AddOperation(GetEntityOperationWireSize(entity));
-
         internal void AddReserve(Entity entity, bool useMaxEntityWireSize) =>
             AddOperation(1 + GetBudgetEntityWireSize(entity, useMaxEntityWireSize));
 
@@ -473,9 +463,6 @@ public sealed class FrameDelta
 
         internal void AddComponentData(Entity entity, ComponentType componentType, int dataSize) =>
             AddOperation(GetComponentDataOperationWireSize(entity, componentType, dataSize));
-
-        internal void AddCreate(Entity entity, ReadOnlySpan<RawComponentValue> components) =>
-            AddOperation(GetCreateOperationWireSize(entity, components));
 
         internal void AddCreate(
             Entity entity, ReadOnlySpan<RawComponentValue> components, bool useMaxEntityWireSize)
@@ -493,18 +480,10 @@ public sealed class FrameDelta
         private void AddOperation(long operationBytes)
         {
             if (_opCount >= MaxOpsPerFrame)
-            {
-                throw new InvalidOperationException(
-                    $"FrameDelta exceeds MaxOpsPerFrame budget ({MaxOpsPerFrame} ops). " +
-                    "Increase MaxOpsPerFrame or reduce frame complexity.");
-            }
+                ThrowProducerOpsExceeded();
 
             if (operationBytes < 0 || operationBytes > MaxFrameBytes - _byteCount)
-            {
-                throw new InvalidOperationException(
-                    $"FrameDelta exceeds MaxFrameBytes budget ({_byteCount + operationBytes} > {MaxFrameBytes}). " +
-                    "Increase MaxFrameBytes or reduce frame payload.");
-            }
+                ThrowProducerFrameBytesExceeded(_byteCount + operationBytes);
 
             _byteCount += operationBytes;
             _opCount++;
@@ -514,19 +493,11 @@ public sealed class FrameDelta
     private void EnsureOperationCapacity(long operationBytes)
     {
         if (_opCount >= MaxOpsPerFrame)
-        {
-            throw new InvalidOperationException(
-                $"FrameDelta exceeds MaxOpsPerFrame budget ({MaxOpsPerFrame} ops). " +
-                "Increase MaxOpsPerFrame or reduce frame complexity.");
-        }
+            ThrowProducerOpsExceeded();
 
         if (operationBytes < 0 || _length < 0 || _length > MaxFrameBytes ||
             operationBytes > MaxFrameBytes - _length)
-        {
-            throw new InvalidOperationException(
-                $"FrameDelta exceeds MaxFrameBytes budget ({_length + operationBytes} > {MaxFrameBytes}). " +
-                "Increase MaxFrameBytes or reduce frame payload.");
-        }
+            ThrowProducerFrameBytesExceeded(_length + operationBytes);
 
         Grow((int)operationBytes);
     }
@@ -534,11 +505,7 @@ public sealed class FrameDelta
     private void Grow(int additionalBytes)
     {
         if (additionalBytes < 0 || _length < 0 || _length > MaxFrameBytes - additionalBytes)
-        {
-            throw new InvalidOperationException(
-                $"FrameDelta exceeds MaxFrameBytes budget ({(long)_length + additionalBytes} > {MaxFrameBytes}). " +
-                "Increase MaxFrameBytes or reduce frame payload.");
-        }
+            ThrowProducerFrameBytesExceeded((long)_length + additionalBytes);
 
         var needed = _length + additionalBytes;
         if (needed <= _buffer.Length) return;
@@ -708,9 +675,9 @@ public sealed class FrameDelta
         _length = pos + size;
     }
 
-    // ── Decoder API (used by ReplayCore, HasEntity) ────────────────────
+    // ── Decoder API ────────────────────────────────────────────────────
 
-    internal OpDecoder GetDecoder() => new(_buffer, _length, 0);
+    internal OpDecoder GetDecoder() => new(_buffer, _length);
 
     /// <summary>
     /// Cursor-based decoder that reads operations from the packed buffer.
@@ -729,11 +696,11 @@ public sealed class FrameDelta
         public DeltaOpKind Kind { get; private set; }
         public Entity Entity { get; private set; }
 
-        internal OpDecoder(byte[] buffer, int length, int startPos = 0)
+        internal OpDecoder(byte[] buffer, int length)
         {
             _buffer = buffer;
             _end = length;
-            _pos = startPos;
+            _pos = 0;
             _opCount = 0;
             Kind = default;
             Entity = default;
@@ -743,9 +710,7 @@ public sealed class FrameDelta
         {
             if (_pos >= _end) return false;
             if (++_opCount > MaxOpsPerFrame)
-                throw new InvalidOperationException(
-                    $"FrameDelta exceeds MaxOpsPerFrame budget ({MaxOpsPerFrame} ops). " +
-                    "Increase MaxOpsPerFrame or reduce frame complexity.");
+                throw new InvalidOperationException(OpsViolation());
             var opByte = _buffer[_pos++];
             // Reject unknown op kinds loudly. For lockstep/multiplayer, a peer
             // that silently skips an op it does not understand will desync.
@@ -767,8 +732,10 @@ public sealed class FrameDelta
 
         /// <summary>
         /// Reads a varint from the buffer at the current position and advances.
-        /// Throws if the varint is truncated (extends past end of buffer) or
-        /// malformed (exceeds 5 bytes / 32-bit range).
+        /// Returns a value in [0, int.MaxValue]; throws if the varint is truncated
+        /// (extends past end of buffer) or malformed (exceeds 5 bytes, or
+        /// encodes a value above int.MaxValue). Every count, size and length
+        /// the decoder reads therefore needs no separate negative check.
         /// </summary>
         public int ReadVarint()
         {
@@ -814,12 +781,11 @@ public sealed class FrameDelta
 
         /// <summary>
         /// Reads length bytes from the buffer without a length prefix.
+        /// Callers pass a <see cref="ReadVarint"/> result; any length beyond the
+        /// remaining bytes (a negative one included) throws as truncated.
         /// </summary>
         public ReadOnlySpan<byte> ReadBytes(int length)
         {
-            if (length < 0)
-                throw new InvalidOperationException(
-                    $"Invalid FrameDelta: negative byte length ({length}) at offset {_pos}.");
             if (length == 0) return ReadOnlySpan<byte>.Empty;
             if ((uint)length > (uint)(_end - _pos))
                 throw new InvalidOperationException(
@@ -837,9 +803,6 @@ public sealed class FrameDelta
         {
             ReadVarint(); // ComponentType
             var size = ReadVarint();
-            if (size < 0)
-                throw new InvalidOperationException(
-                    $"Invalid FrameDelta: negative data size ({size}) at offset {_pos}.");
             if ((uint)size > (uint)(_end - _pos))
                 throw new InvalidOperationException(
                     $"Truncated FrameDelta in SkipData at offset {_pos} " +
@@ -853,16 +816,10 @@ public sealed class FrameDelta
         public void SkipCreatePayload()
         {
             var count = ReadVarint();
-            if (count < 0)
-                throw new InvalidOperationException(
-                    $"Invalid FrameDelta: negative component count ({count}) at offset {_pos}.");
             for (var i = 0; i < count; i++)
             {
                 ReadVarint(); // type
                 var size = ReadVarint();
-                if (size < 0)
-                    throw new InvalidOperationException(
-                        $"Invalid FrameDelta: negative data size ({size}) in Create component at offset {_pos}.");
                 if ((uint)size > (uint)(_end - _pos))
                     throw new InvalidOperationException(
                         $"Truncated FrameDelta in SkipCreatePayload at offset {_pos} " +
@@ -872,46 +829,6 @@ public sealed class FrameDelta
         }
 
         public int CurrentPosition => _pos;
-    }
-
-    // ── Entity scan ────────────────────────────────────────────────────
-
-    /// <summary>
-    /// Checks whether <paramref name="entity"/> appears as an operation endpoint.
-    /// Component payload Entity fields are not scanned.
-    /// O(n) linear scan over every operation.
-    /// </summary>
-    public bool HasEntity(Entity entity)
-    {
-        var decoder = GetDecoder();
-        while (decoder.MoveNext())
-        {
-            if (decoder.Entity.Equals(entity)) return true;
-            switch (decoder.Kind)
-            {
-                case DeltaOpKind.Add:
-                case DeltaOpKind.Set:
-                    decoder.SkipData();
-                    break;
-                case DeltaOpKind.Remove:
-                    decoder.ReadComponentType();
-                    break;
-                case DeltaOpKind.Create:
-                    decoder.SkipCreatePayload();
-                    break;
-                case DeltaOpKind.Reserve:
-                case DeltaOpKind.Release:
-                case DeltaOpKind.Destroy:
-                    // No extra payload beyond the entity read by MoveNext.
-                    break;
-                default:
-                    // MoveNext already rejects unknown op kinds, so reaching here
-                    // would indicate a logic bug rather than a corrupt stream.
-                    throw new InvalidOperationException(
-                        $"Unhandled DeltaOpKind {decoder.Kind} in HasEntity scan.");
-            }
-        }
-        return false;
     }
 
     // ── Varint helpers ─────────────────────────────────────────────────
@@ -959,7 +876,7 @@ internal enum DeltaOpKind : byte
     Destroy = 0x09,
 }
 
-// ── Retained record struct (used by CommandStream) ───────────────────
+// ── Raw component value (CommandStream Create payloads) ──────────────
 
 internal readonly record struct RawComponentValue(
     ComponentType ComponentType,
