@@ -400,9 +400,9 @@ public sealed partial class World : IDisposable
     /// <summary>
     /// Creates a cached <see cref="EntityAccessor"/> for multiple component
     /// reads/writes on the same entity. The entity's (archetype,row) lookup
-    /// is performed once; subsequent <see cref="EntityAccessor.Get{T}"/>,
-    /// <see cref="EntityAccessor.Set{T}"/>, and <see cref="EntityAccessor.Has{T}"/>
-    /// calls on the returned accessor skip the entity lookup entirely.
+    /// is performed once; subsequent <see cref="EntityAccessor.Get{T}"/> (a writable
+    /// reference) and <see cref="EntityAccessor.Has{T}"/> calls on the returned
+    /// accessor skip the entity lookup entirely.
     /// </summary>
     /// <remarks>
     /// The returned accessor is an unchecked borrow. Discard it and any refs obtained
@@ -1322,12 +1322,6 @@ public sealed partial class World : IDisposable
     {
         ValidateSnapshotEntitySlot(entityId);
         _records[entityId].Version = version;
-    }
-
-    internal int GetEntityVersion(int entityId)
-    {
-        ValidateSnapshotEntitySlot(entityId);
-        return _records[entityId].Version;
     }
 
     internal void SetSnapshotLocation(Entity entity, Archetype archetype, int rowIndex)

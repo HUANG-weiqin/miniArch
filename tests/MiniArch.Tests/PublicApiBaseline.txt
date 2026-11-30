@@ -57,7 +57,6 @@ class: MiniArch.Core.CommandStream
 struct: MiniArch.Core.EntityAccessor
   Method: Get() -> T& where T : struct, System.ValueType
   Method: Has() -> System.Boolean where T : struct, System.ValueType
-  Method: Set(in T& value) -> System.Void where T : struct, System.ValueType
 struct: MiniArch.Core.EntitySlot
   Property: HasValue -> System.Boolean [get; ]
   Property: Value -> MiniArch.Entity [get; ]

@@ -24,19 +24,10 @@ internal sealed partial class Archetype
     }
 
     /// <summary>
-    /// Returns a managed reference to a single cell in any archetype (flat or chunked).
-    /// Collapses dual-mode knowledge (IsChunked check) to a single point.
-    /// Must be inlined — hot path across archetype migration (CopyComponent).
+    /// Returns a managed reference to one component cell of a flat or chunked
+    /// archetype. Used by CopyComponent (archetype migration hot path, so it
+    /// must inline) and CopyComponentRaw.
     /// </summary>
-    [Conditional("DEBUG")]
-    private void AssertSegIdx(int segIdx)
-    {
-        Debug.Assert((uint)segIdx < (uint)_segmentCount,
-            $"segIdx={segIdx} >= _segmentCount={_segmentCount}. " +
-            $"GetSegmentAndLocal produced an out-of-range segment index. " +
-            $"This invariant broke: row must be < _count to guarantee segIdx < _segmentCount.");
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ref byte GetColumnRef(Archetype arch, int columnIndex, int row, int elementSize)
     {
@@ -525,17 +516,6 @@ internal sealed partial class Archetype
     }
 
     /// <summary>
-    /// Write-only variant used by no-track hot paths. No version bump, no field load.
-    /// </summary>
-    [SkipLocalsInit]
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void SetComponentAtTypedNoTrack<T>(int columnIndex, int row, in T value) where T : unmanaged
-    {
-        ref var target = ref GetComponentRefAt<T>(columnIndex, row);
-        target = value;
-    }
-
-    /// <summary>
     /// Returns the byte offset of the component column at the given column index.
     /// Used by callers that cache the offset outside a hot loop to avoid
     /// per-iteration array lookups.
@@ -544,12 +524,14 @@ internal sealed partial class Archetype
     internal int GetColumnByteOffset(int columnIndex) => _columnByteOffsets[columnIndex];
 
     /// <summary>
-    /// Flat write-only variant used by no-track hot paths. No version bump, no field load.
+    /// Flat-storage write at a caller-cached column byte offset
+    /// (<see cref="GetColumnByteOffset"/>). Flat archetypes only.
     /// </summary>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void SetComponentAtFlatNoTrack<T>(int columnIndex, int byteOffset, int row, in T value) where T : unmanaged
+    internal void SetComponentAtFlat<T>(int byteOffset, int row, in T value) where T : unmanaged
     {
+        Debug.Assert(!IsChunked, "SetComponentAtFlat requires non-chunked archetype.");
         Unsafe.As<byte, T>(ref Unsafe.Add(
             ref MemoryMarshal.GetArrayDataReference(_data),
             byteOffset + row * Unsafe.SizeOf<T>())) = value;
@@ -598,11 +580,6 @@ internal sealed partial class Archetype
     /// same capacity.
     /// </summary>
     internal int SegmentCapacity => _segmentCapacity;
-
-    /// <summary>
-    /// Returns the per-entity byte size of the component at the given column index.
-    /// </summary>
-    internal int ComponentElementSize(int columnIndex) => _elementSizes[columnIndex];
 
     /// <summary>
     /// Live rows in one segment, derived from <see cref="EntityCount"/>: rows
@@ -753,14 +730,6 @@ internal sealed partial class Archetype
 
         for (var columnIndex = 0; columnIndex < componentCount; columnIndex++)
             CopyColumnFrom(source, columnIndex, count);
-    }
-
-    internal Span<Entity> GetFlatReservedEntities(int startRow, int count)
-    {
-        Debug.Assert(!IsChunked, "GetFlatReservedEntities requires non-chunked archetype.");
-        if (startRow < 0 || count < 0 || startRow + count > _count)
-            throw new ArgumentOutOfRangeException(nameof(startRow));
-        return _entities.AsSpan(startRow, count);
     }
 
     // ──────────────────────────────────────────────

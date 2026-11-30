@@ -31,7 +31,7 @@ public sealed class QueryTests
 
         Assert.Equal(2, matched.Count);
         var positionId = ComponentRegistry.Shared.GetOrCreate<Position>();
-        Assert.All(matched, archetype => Assert.Contains(positionId, archetype.Signature));
+        Assert.All(matched, archetype => Assert.Contains(positionId, archetype.Signature.AsSpan().ToArray()));
     }
 
     [Fact]

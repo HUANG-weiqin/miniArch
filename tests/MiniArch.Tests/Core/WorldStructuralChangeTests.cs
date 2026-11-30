@@ -18,8 +18,8 @@ public sealed class WorldStructuralChangeTests
         world.Add(entity, new Position(1, 2));
 
         Assert.True(world.TryGetLocation(entity, out var info));
-        Assert.Single(info.Archetype!.Signature);
-        Assert.Contains(ComponentRegistry.Shared.GetOrCreate<Position>(), info.Archetype.Signature);
+        Assert.Equal(1, info.Archetype!.Signature.Count);
+        Assert.Contains(ComponentRegistry.Shared.GetOrCreate<Position>(), info.Archetype.Signature.AsSpan().ToArray());
     }
 
     [Fact]
@@ -77,9 +77,9 @@ public sealed class WorldStructuralChangeTests
 
         Assert.True(world.TryGetLocation(entity, out var after));
         Assert.NotSame(before.Archetype, after.Archetype);
-        Assert.Single(after.Archetype!.Signature);
-        Assert.Contains(ComponentRegistry.Shared.GetOrCreate<Position>(), after.Archetype.Signature);
-        Assert.DoesNotContain(ComponentRegistry.Shared.GetOrCreate<Velocity>(), after.Archetype.Signature);
+        Assert.Equal(1, after.Archetype!.Signature.Count);
+        Assert.Contains(ComponentRegistry.Shared.GetOrCreate<Position>(), after.Archetype.Signature.AsSpan().ToArray());
+        Assert.DoesNotContain(ComponentRegistry.Shared.GetOrCreate<Velocity>(), after.Archetype.Signature.AsSpan().ToArray());
     }
 
     [Fact]
@@ -96,13 +96,13 @@ public sealed class WorldStructuralChangeTests
             entities.Add(entity);
 
             Assert.True(world.TryGetLocation(entities[0], out var firstLocation));
-            Assert.Contains(positionId, firstLocation.Archetype!.Signature);
+            Assert.Contains(positionId, firstLocation.Archetype!.Signature.AsSpan().ToArray());
         }
 
         foreach (var entity in entities)
         {
             Assert.True(world.TryGetLocation(entity, out var before));
-            Assert.Contains(positionId, before.Archetype!.Signature);
+            Assert.Contains(positionId, before.Archetype!.Signature.AsSpan().ToArray());
             try
             {
                 world.Set(entity, new Position(42, 42));
