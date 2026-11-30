@@ -691,10 +691,13 @@ public sealed partial class CommandStream
         if (_deferredSeq == 0)
             return;
 
+        // The pooled map keeps its peak length; only this frame's prefix is
+        // reset and read, so a past spawn wave does not cost every later frame.
+        var mapLength = _deferredSeq;
         var resolveMap = _resolveMapPool ?? [];
         _resolveMapPool = null;
-        ArrayGrowth.EnsureLength(ref resolveMap, _deferredSeq, 64);
-        Array.Fill(resolveMap, new Entity(-1, -1)); // IsUnmappedSentinel —fill entire array to wipe stale pool data
+        ArrayGrowth.EnsureLength(ref resolveMap, mapLength, 64);
+        resolveMap.AsSpan(0, mapLength).Fill(new Entity(-1, -1)); // IsUnmappedSentinel
 
         for (var seq = 0; seq < _deferredSeq; seq++)
         {
@@ -721,13 +724,13 @@ public sealed partial class CommandStream
         _pendingBatchDeferredEpoch = [];
 #endif
 
+        var resolveSpan = new ReadOnlySpan<Entity>(resolveMap, 0, mapLength);
         foreach (var store in _frozen.Stores)
-            store?.ReplacePlaceholders(resolveMap);
+            store?.ReplacePlaceholders(resolveSpan);
 
         // Resolve embedded Entity refs only in each pending entity's effective
         // last-wins component values. Superseded values are dead batch data and
         // must not make an otherwise valid frame fail resolution.
-        var resolveSpan = new ReadOnlySpan<Entity>(resolveMap);
         var maxRawCount = MaxLiveBatchComponentCount();
 
         int[]? pooledIndices = null;
@@ -760,9 +763,8 @@ public sealed partial class CommandStream
 
         _resolveMapPool = resolveMap;
 
-        // Resolve tracked EntitySlots using this resolve map.
-        // _deferredSeq was reset to 0 above, so use resolveMap.Length as the bound.
-        ResolveTrackedSlots(resolveMap, resolveMap.Length);
+        // Resolve tracked EntitySlots using this frame's prefix of the map.
+        ResolveTrackedSlots(resolveMap, mapLength);
     }
 
     // ── Helpers ───────────────────────────────────────────────────────

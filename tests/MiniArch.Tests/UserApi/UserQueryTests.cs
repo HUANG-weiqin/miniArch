@@ -211,6 +211,39 @@ public sealed class UserQueryTests
         Assert.Equal(expected, OrderedIdsByKey(loaded, description));
     }
 
+    // BUG: the "every matched archetype has T" check also looked at empty
+    // archetypes. A host that once had an entity without SortKey threw, while a
+    // loaded world or a lockstep replica without that empty archetype did not.
+    [Fact]
+    public void BUG_OrderByComponent_ignores_empty_archetypes_without_the_key()
+    {
+        var description = new QueryDescription().With<Position>();
+        using var source = new World();
+        var keyed = source.Create(new Position(1, 1), new SortKey(5));
+        var unkeyed = source.Create(new Position(2, 2));
+        source.Destroy(unkeyed); // leaves an empty {Position} archetype
+
+        using var buffer = new MemoryStream();
+        MiniArch.Core.WorldSnapshot.Save(buffer, source);
+        buffer.Position = 0;
+        using var loaded = MiniArch.Core.WorldSnapshot.Load(buffer);
+
+        foreach (var world in new[] { source, loaded })
+        {
+            var ids = new List<int>();
+            foreach (var entity in world.Query(in description).OrderByComponent<SortKey>((a, b) => a.Value.CompareTo(b.Value)))
+                ids.Add(entity.Id);
+            Assert.Equal(new[] { keyed.Id }, ids);
+        }
+
+        // A live entity without the key still fails fast.
+        source.Create(new Position(3, 3));
+        Assert.Throws<InvalidOperationException>(() =>
+        {
+            foreach (var _ in source.Query(in description).OrderByComponent<SortKey>((a, b) => a.Value.CompareTo(b.Value))) { }
+        });
+    }
+
     [Fact]
     public void Reenumerating_an_ordered_component_query_does_not_allocate()
     {

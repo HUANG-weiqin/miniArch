@@ -73,8 +73,10 @@ public readonly struct Query
     /// Returns entities sorted by component <typeparamref name="T"/> with
     /// <paramref name="comparison"/>; entities with equal keys are ordered by
     /// <see cref="Entity.Id"/>. For descending keys reverse the comparison,
-    /// <c>(a, b) =&gt; comparison(b, a)</c>. Each enumeration reads the values
-    /// into a pooled buffer and sorts it.
+    /// <c>(a, b) =&gt; comparison(b, a)</c>. Each call allocates one small
+    /// comparison delegate (keep the returned query to avoid it); each
+    /// enumeration reads the values into a pooled buffer and sorts it without
+    /// allocating.
     /// </summary>
     public OrderedComponentQuery<T> OrderByComponent<T>(Comparison<T> comparison)
         where T : unmanaged
@@ -309,7 +311,9 @@ public struct QueryEnumerator
 }
 
 /// <summary>
-/// Entity-only ordered query facade that materializes and sorts results by <see cref="Entity.Id"/> per enumeration.
+/// Entity-only ordered query facade over results sorted by <see cref="Entity.Id"/>. The sorted array
+/// is cached on the query and rebuilt only when the matched entity set changes; see
+/// <see cref="Query.OrderByEntityId"/>.
 /// </summary>
 public readonly struct OrderedEntityQuery
 {
@@ -544,10 +548,14 @@ public struct OrderedComponentEnumerator<T> : IDisposable where T : unmanaged
 
         var componentType = Core.Component<T>.ComponentType;
 
-        // Fail-fast: all matched archetypes must contain component T.
+        // Fail-fast: every matched archetype that holds rows must contain T.
+        // Empty archetypes are skipped: they are allocation history, not world
+        // state (Load and a lockstep replica may not have them), so they must
+        // not decide whether the call throws.
         for (var i = 0; i < archetypeCount; i++)
         {
-            if (!archetypes[i].TryGetComponentIndex(componentType, out _))
+            if (archetypes[i].EntityCount != 0 &&
+                !archetypes[i].TryGetComponentIndex(componentType, out _))
             {
                 throw new InvalidOperationException(
                     $"Cannot sort by '{typeof(T).Name}': archetype {i} lacks this component. " +
@@ -563,6 +571,8 @@ public struct OrderedComponentEnumerator<T> : IDisposable where T : unmanaged
         for (var i = 0; i < archetypeCount; i++)
         {
             var archetype = archetypes[i];
+            if (archetype.EntityCount == 0)
+                continue;
             var columnIndex = archetype.GetComponentIndexFast(componentType);
             for (var chunk = 0; chunk < archetype.ChunkCount; chunk++)
             {

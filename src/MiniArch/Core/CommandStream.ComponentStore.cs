@@ -198,7 +198,7 @@ public sealed partial class CommandStream
         public abstract void EmitToDelta(FrameDelta delta);
         public abstract bool PrepareForConsume(World world, bool buildSetLocationCache);
         public abstract void Clear();
-        public abstract void ReplacePlaceholders(Entity[] resolveMap);
+        public abstract void ReplacePlaceholders(ReadOnlySpan<Entity> resolveMap);
         protected internal abstract void ForEachEntityEntry(Entity entity, ref ComponentMerger merger);
 
 #if DEBUG
@@ -796,14 +796,13 @@ public sealed partial class CommandStream
 
 
 
-        public override void ReplacePlaceholders(Entity[] resolveMap)
+        public override void ReplacePlaceholders(ReadOnlySpan<Entity> resolveMap)
         {
             // Entry handles are never placeholders: CommandStream records only
             // real entities into stores. Only Entity fields inside payloads
             // can reference this frame's placeholders.
             var typeId = Component<T>.ComponentType;
             var offsetsResolved = false;
-            var dataSpan = new ReadOnlySpan<Entity>(resolveMap);
 
             for (var i = 0; i < _count; i++)
             {
@@ -822,7 +821,7 @@ public sealed partial class CommandStream
 
                 EntityFieldResolver.ResolveInPlace(
                     MemoryMarshal.AsBytes(new Span<T>(ref entry.Value)),
-                    typeId, dataSpan);
+                    typeId, resolveMap);
             }
         }
 

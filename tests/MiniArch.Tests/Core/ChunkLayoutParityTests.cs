@@ -3,11 +3,13 @@ using MiniArch.Core;
 namespace MiniArchTests.Core;
 
 // Non-empty chunk layout (the row counts of the ChunkViews that hold rows) is
-// observable through GetChunks/ForEachChunk. For a given peak row count it must
-// not depend on how the rows were allocated, so a lockstep replica that Replays
-// a frame sees the same non-empty chunks as the host that Submitted it, and
-// Clone/Load reproduce the source's non-empty chunks. Empty trailing views are
-// history (segments are never released after a shrink) and are not compared;
+// observable through GetChunks/ForEachChunk. It is a function of the current
+// row count only (full segments, then the remainder), never of how the rows
+// were allocated or how high the count once peaked, so a lockstep replica that
+// Replays a frame sees the same non-empty chunks as the host that Submitted
+// it, and Clone/Load/RestoreState reproduce the source's non-empty chunks.
+// Only the number of views follows history: segments are never released after
+// a shrink, so empty trailing views may remain. They are not compared;
 // parallel partitioning skips them.
 public sealed class ChunkLayoutParityTests
 {
@@ -73,6 +75,34 @@ public sealed class ChunkLayoutParityTests
         buffer.Position = 0;
         using var loaded = WorldSnapshot.Load(buffer);
         Assert.Equal(expected, Layout(loaded));
+    }
+
+    [Fact]
+    public void Shrunk_source_and_its_clone_load_and_rollback_share_one_non_empty_layout()
+    {
+        using var source = new World(initialArchetypeCapacity: InitialCapacity);
+        var entities = new Entity[600];
+        for (var i = 0; i < entities.Length; i++)
+            entities[i] = source.Create(new Blob8K { Value = i });
+        var state = source.CaptureState();
+        source.Destroy(entities.AsSpan(300)); // peak 600, now 300
+
+        var expected = new[] { 256, 44 };
+        Assert.Equal(expected, Layout(source));
+        Assert.Equal(3, source.Query(new QueryDescription().With<Blob8K>()).GetChunks().Length);
+
+        using var clone = source.Clone();
+        Assert.Equal(expected, Layout(clone));
+
+        using var buffer = new MemoryStream();
+        WorldSnapshot.Save(buffer, source);
+        buffer.Position = 0;
+        using var loaded = WorldSnapshot.Load(buffer);
+        Assert.Equal(expected, Layout(loaded));
+
+        // Rolling the shrunk world back to its 600-row state restores 600 rows.
+        source.RestoreState(state);
+        Assert.Equal(new[] { 256, 256, 88 }, Layout(source));
     }
 
     private static int[] Layout(World world)

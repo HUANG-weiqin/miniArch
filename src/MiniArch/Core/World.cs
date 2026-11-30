@@ -751,11 +751,12 @@ public sealed partial class World : IDisposable
     private static void EnsurePlaceholderMap(ref Entity[] map, ref int mapLen, int seq)
     {
         if (seq < mapLen) return;
-        // The map is reused across replays: take the rest of the array before growing it.
+        // The map is reused across replays and keeps its peak length; only the
+        // prefix this replay reaches is reset, so a past spawn wave does not
+        // cost every later replay. Lookups are bounded by mapLen.
         ArrayGrowth.EnsureLength(ref map, seq + 1, 64);
-        for (var i = mapLen; i < map.Length; i++)
-            map[i] = new Entity(-1, -1); // IsUnmappedSentinel: not yet mapped
-        mapLen = map.Length;
+        map.AsSpan(mapLen, seq + 1 - mapLen).Fill(new Entity(-1, -1)); // IsUnmappedSentinel: not yet mapped
+        mapLen = seq + 1;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
