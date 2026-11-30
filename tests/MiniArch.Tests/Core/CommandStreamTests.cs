@@ -180,6 +180,7 @@ public sealed class CommandStreamTests
     {
         var world = new World();
         var existing = world.Create(new Position(0, 0));
+        var replica = WorldClone.Clone(world);
         var stream = new CommandStream(world);
 
         var created = stream.Create();
@@ -192,29 +193,50 @@ public sealed class CommandStreamTests
         Assert.True(world.TryGet(existing, out Position position));
         Assert.Equal(new Position(0, 0), position);
 
-        new CommandStream(world).Replay(delta);
-        Assert.True(world.IsAlive(created));
-        Assert.True(world.TryGet(created, out position));
+        new CommandStream(replica).Replay(delta);
+        Assert.True(replica.IsAlive(created));
+        Assert.True(replica.TryGet(created, out position));
         Assert.Equal(new Position(1, 2), position);
-        Assert.True(world.TryGet(existing, out position));
+        Assert.True(replica.TryGet(existing, out position));
         Assert.Equal(new Position(3, 4), position);
     }
 
-    [Fact]
-    public void BUG_Replay_existing_reservation_does_not_double_count_reserved_entity()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Contract_real_id_self_replay_is_rejected_before_any_mutation(
+        bool cancelFirst, bool liveCreateBeforeCancel)
     {
-        var world = new World();
+        // A real-id producer applies its own frame with Submit. Replaying its
+        // own delta would apply the allocator history twice, so Replay accepts
+        // a Reserve only for a matching free slot or the next fresh slot.
+        using var world = new World();
         var producer = new CommandStream(world);
+        var earlier = default(Entity);
+        if (liveCreateBeforeCancel)
+        {
+            earlier = producer.Create();
+            producer.Add(earlier, new Position(5, 6));
+        }
+        if (cancelFirst)
+            producer.Destroy(producer.Create());
         var created = producer.Create();
         producer.Add(created, new Position(1, 2));
         var delta = producer.Snapshot();
 
+        var ex = Assert.Throws<InvalidOperationException>(() => new CommandStream(world).Replay(delta));
+        Assert.Contains("outstanding reservation", ex.Message);
         Assert.Equal(0, world.EntityCount);
+        Assert.False(world.IsAlive(created));
 
-        new CommandStream(world).Replay(delta);
-
+        // The reservations are untouched, so the producer still applies its frame.
+        Assert.True(producer.Submit());
         Assert.True(world.IsAlive(created));
-        Assert.Equal(1, world.EntityCount);
+        Assert.Equal(new Position(1, 2), world.Get<Position>(created));
+        Assert.Equal(liveCreateBeforeCancel ? 2 : 1, world.EntityCount);
+        if (liveCreateBeforeCancel)
+            Assert.Equal(new Position(5, 6), world.Get<Position>(earlier));
     }
 
     [Fact]

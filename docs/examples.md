@@ -736,7 +736,7 @@ readonly record struct Position(float X, float Y);
 readonly record struct Velocity(float X, float Y);
 ```
 
-> This pattern is essential for **relay servers** or **GGPO** where the source host must not diverge from peers by taking a different execution path. The source produces a delta, hands it off, then replays it back alongside all other deltas — everyone sees the same ops in the same order.
+> This pattern is essential for **relay servers** or **GGPO** where the source host must not diverge from peers by taking a different execution path. The source produces a delta, hands it off, then replays it back alongside all other deltas — everyone sees the same ops in the same order. Self-replay needs a `deferredEntities: true` stream: a real-id delta carries the source's own reservations, so a real-id producer applies its frame with `Submit()` (or `SubmitAndSnapshotAsync()`), and `Replay` rejects its own real-id delta.
 
 ---
 

@@ -124,8 +124,8 @@ public sealed class NetworkSyncTests
         serverCs.Destroy(E(0));
         var serverDelta = serverCs.Snapshot();
 
-        // Server must replay its own delta to materialize reserved entities
-        new CommandStream(server).Replay(serverDelta);
+        // A real-id producer applies its own frame with Submit.
+        Assert.True(serverCs.Submit());
 
         // Client starts from same initial state, predicts, then rolls back
         var client = WorldClone.Clone(CreateInitialWorld());
@@ -155,8 +155,8 @@ public sealed class NetworkSyncTests
         cs1.Add(e1, new Velocity(52, 53));
         cs1.Add(E(2), new Health(10));
         var delta1 = cs1.Snapshot();
-        // Source must replay its own delta to materialize
-        new CommandStream(a).Replay(delta1);
+        // The source applies its own frame with Submit; the peer replays.
+        Assert.True(cs1.Submit());
         new CommandStream(b).Replay(delta1);
         Assert.Equal(a.Checksum(), b.Checksum());
 
@@ -167,8 +167,7 @@ public sealed class NetworkSyncTests
         cs2.Add(e2, new Health(20));
         cs2.Destroy(E(0));
         var delta2 = cs2.Snapshot();
-        // Source must replay its own delta first
-        new CommandStream(b).Replay(delta2);
+        Assert.True(cs2.Submit());
         new CommandStream(a).Replay(delta2);
         Assert.Equal(a.Checksum(), b.Checksum());
     }
