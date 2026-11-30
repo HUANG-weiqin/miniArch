@@ -3,7 +3,6 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.IO.Hashing;
 using System.Reflection;
-using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
@@ -658,7 +657,7 @@ public static class WorldSnapshot
         EnsurePlanType(type, rootType);
         var nativeSize = ComponentSizeCache.GetSize(type);
         if (nativeSize <= 0)
-            throw new NotSupportedException($"WorldSnapshot type '{GetTypeDisplayName(rootType)}' has invalid CLR size {nativeSize}.");
+            throw new NotSupportedException($"WorldSnapshot type '{ComponentSchemaCodec.GetDisplayName(rootType)}' has invalid CLR size {nativeSize}.");
 
         if (TryGetPrimitiveKind(type, out var primitiveKind))
         {
@@ -680,7 +679,7 @@ public static class WorldSnapshot
         {
             var underlying = Enum.GetUnderlyingType(type);
             if (!TryGetPrimitiveKind(underlying, out var underlyingKind) || underlyingKind == PrimitiveKind.Boolean)
-                throw new NotSupportedException($"WorldSnapshot enum '{GetTypeDisplayName(type)}' has an unsupported underlying type.");
+                throw new NotSupportedException($"WorldSnapshot enum '{ComponentSchemaCodec.GetDisplayName(type)}' has an unsupported underlying type.");
             var shape = EncodeRecord(payload =>
             {
                 payload.WriteByte((byte)ShapeKind.Enum);
@@ -696,13 +695,13 @@ public static class WorldSnapshot
         }
 
         if (!recursionStack.Add(type))
-            throw new NotSupportedException($"WorldSnapshot type '{GetTypeDisplayName(rootType)}' has a recursive value shape through '{GetTypeDisplayName(type)}'.");
+            throw new NotSupportedException($"WorldSnapshot type '{ComponentSchemaCodec.GetDisplayName(rootType)}' has a recursive value shape through '{ComponentSchemaCodec.GetDisplayName(type)}'.");
         try
         {
             if (type.StructLayoutAttribute?.Value == LayoutKind.Auto)
-                throw new NotSupportedException($"WorldSnapshot type '{GetTypeDisplayName(type)}' uses LayoutKind.Auto.");
+                throw new NotSupportedException($"WorldSnapshot type '{ComponentSchemaCodec.GetDisplayName(type)}' uses LayoutKind.Auto.");
 
-            var fields = GetInstanceFields(type);
+            var fields = ComponentLayout.GetInstanceFields(type);
             var physicalFields = ValidatePhysicalFields(type, fields, nativeSize, rootType);
             var inline = type.GetCustomAttribute<InlineArrayAttribute>(inherit: false);
             TypeDefinition definition;
@@ -749,7 +748,7 @@ public static class WorldSnapshot
         Dictionary<Type, TypeDefinition> definitions)
     {
         if (inline.Length <= 0 || fields.Length != 1)
-            throw new NotSupportedException($"InlineArray type '{GetTypeDisplayName(type)}' must have a positive length and exactly one instance field.");
+            throw new NotSupportedException($"InlineArray type '{ComponentSchemaCodec.GetDisplayName(type)}' must have a positive length and exactly one instance field.");
 
         var field = fields[0];
         var physical = physicalFields[field];
@@ -760,7 +759,7 @@ public static class WorldSnapshot
             definitions);
         var elementsEnd = checked((long)physical.Offset + (long)inline.Length * element.NativeSize);
         if (elementsEnd > nativeSize)
-            throw new NotSupportedException($"InlineArray type '{GetTypeDisplayName(type)}' has elements outside its CLR layout bounds.");
+            throw new NotSupportedException($"InlineArray type '{ComponentSchemaCodec.GetDisplayName(type)}' has elements outside its CLR layout bounds.");
 
         var leaves = RepeatLeaves(element.Leaves, physical.Offset, inline.Length, element.NativeSize);
         var wireWidth = checked(element.WireWidth * inline.Length);
@@ -797,7 +796,7 @@ public static class WorldSnapshot
             if (fixedBuffer is not null)
             {
                 if (fixedBuffer.Length <= 0)
-                    throw new NotSupportedException($"Fixed buffer field '{GetTypeDisplayName(type)}.{field.Name}' has a non-positive length.");
+                    throw new NotSupportedException($"Fixed buffer field '{ComponentSchemaCodec.GetDisplayName(type)}.{field.Name}' has a non-positive length.");
                 var element = BuildTypeDefinition(
                     fixedBuffer.ElementType,
                     rootType,
@@ -805,7 +804,7 @@ public static class WorldSnapshot
                     definitions);
                 var expandedSize = checked((long)fixedBuffer.Length * element.NativeSize);
                 if (expandedSize > physical.Size || (long)physical.Offset + expandedSize > nativeSize)
-                    throw new NotSupportedException($"Fixed buffer field '{GetTypeDisplayName(type)}.{field.Name}' exceeds its CLR layout bounds.");
+                    throw new NotSupportedException($"Fixed buffer field '{ComponentSchemaCodec.GetDisplayName(type)}.{field.Name}' exceeds its CLR layout bounds.");
                 leaves.AddRange(RepeatLeaves(element.Leaves, physical.Offset, fixedBuffer.Length, element.NativeSize));
                 wireWidth = checked(wireWidth + fixedBuffer.Length * element.WireWidth);
                 fieldShapes[index] = EncodeRecord(payload =>
@@ -865,12 +864,12 @@ public static class WorldSnapshot
             EnsurePlanType(
                 field.FieldType,
                 rootType,
-                $"{GetTypeDisplayName(ownerType)}.{field.Name}");
+                $"{ComponentSchemaCodec.GetDisplayName(ownerType)}.{field.Name}");
             var offset = GetManagedFieldOffset(ownerType, field, rootType);
             var size = ComponentSizeCache.GetSize(field.FieldType);
             var end = checked((long)offset + size);
             if (size <= 0 || end > ownerSize)
-                throw new NotSupportedException($"Field '{GetTypeDisplayName(ownerType)}.{field.Name}' is outside its CLR layout bounds.");
+                throw new NotSupportedException($"Field '{ComponentSchemaCodec.GetDisplayName(ownerType)}.{field.Name}' is outside its CLR layout bounds.");
             var physical = new PhysicalField(field, offset, size);
             ranges[index] = physical;
             byField.Add(field, physical);
@@ -886,15 +885,12 @@ public static class WorldSnapshot
             if (ranges[index].Offset < checked((long)ranges[index - 1].Offset + ranges[index - 1].Size))
             {
                 throw new NotSupportedException(
-                    $"WorldSnapshot type '{GetTypeDisplayName(ownerType)}' has overlapping physical fields " +
+                    $"WorldSnapshot type '{ComponentSchemaCodec.GetDisplayName(ownerType)}' has overlapping physical fields " +
                     $"'{ranges[index - 1].Field.Name}' and '{ranges[index].Field.Name}'.");
             }
         }
         return byField;
     }
-
-    private static FieldInfo[] GetInstanceFields(Type type) =>
-        type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
 
     private static LeafOp[] RepeatLeaves(LeafOp[] elementLeaves, int firstOffset, int length, int stride)
     {
@@ -916,50 +912,34 @@ public static class WorldSnapshot
     private static void EnsurePlanType(Type type, Type rootType, string? fieldPath = null)
     {
         var location = fieldPath is null
-            ? $"WorldSnapshot type '{GetTypeDisplayName(rootType)}'"
-            : $"WorldSnapshot type '{GetTypeDisplayName(rootType)}' at field '{fieldPath}'";
+            ? $"WorldSnapshot type '{ComponentSchemaCodec.GetDisplayName(rootType)}'"
+            : $"WorldSnapshot type '{ComponentSchemaCodec.GetDisplayName(rootType)}' at field '{fieldPath}'";
         if (type.IsPointer || type.IsFunctionPointer || type == typeof(IntPtr) || type == typeof(UIntPtr))
-            throw new NotSupportedException($"{location} contains unsupported pointer-sized type '{GetTypeDisplayName(type)}'.");
+            throw new NotSupportedException($"{location} contains unsupported pointer-sized type '{ComponentSchemaCodec.GetDisplayName(type)}'.");
         if (type.ContainsGenericParameters || type.IsByRef || type.IsByRefLike || !type.IsValueType)
-            throw new NotSupportedException($"{location} contains unsupported type '{GetTypeDisplayName(type)}'.");
+            throw new NotSupportedException($"{location} contains unsupported type '{ComponentSchemaCodec.GetDisplayName(type)}'.");
         if (Nullable.GetUnderlyingType(type) is not null)
-            throw new NotSupportedException($"{location} contains unsupported Nullable type '{GetTypeDisplayName(type)}'.");
+            throw new NotSupportedException($"{location} contains unsupported Nullable type '{ComponentSchemaCodec.GetDisplayName(type)}'.");
     }
 
     private static int GetManagedFieldOffset(Type ownerType, FieldInfo field, Type rootType)
     {
+        long offset;
         try
         {
-            var method = new DynamicMethod(
-                $"WorldSnapshotOffset_{ownerType.Name}_{field.Name}",
-                typeof(IntPtr),
-                Type.EmptyTypes,
-                typeof(WorldSnapshot).Module,
-                skipVisibility: true)
-            {
-                InitLocals = true
-            };
-            var il = method.GetILGenerator();
-            var owner = il.DeclareLocal(ownerType);
-            il.Emit(OpCodes.Ldloca_S, owner);
-            il.Emit(OpCodes.Ldflda, field);
-            il.Emit(OpCodes.Conv_I);
-            il.Emit(OpCodes.Ldloca_S, owner);
-            il.Emit(OpCodes.Conv_I);
-            il.Emit(OpCodes.Sub);
-            il.Emit(OpCodes.Ret);
-            var offset = ((Func<IntPtr>)method.CreateDelegate(typeof(Func<IntPtr>)))().ToInt64();
-            if (offset < 0 || offset > int.MaxValue)
-                throw new NotSupportedException($"Field '{GetTypeDisplayName(ownerType)}.{field.Name}' has invalid CLR offset {offset}.");
-            return (int)offset;
+            offset = ComponentLayout.GetFieldOffset(ownerType, field);
         }
-        catch (Exception ex) when (ex is not NotSupportedException && ex is ArgumentException or InvalidOperationException or InvalidProgramException or MemberAccessException or TypeLoadException or System.Security.SecurityException)
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or InvalidProgramException or MemberAccessException or TypeLoadException or System.Security.SecurityException)
         {
             throw new NotSupportedException(
-                $"Could not obtain the actual CLR offset of field '{GetTypeDisplayName(ownerType)}.{field.Name}' " +
-                $"for WorldSnapshot component '{GetTypeDisplayName(rootType)}'.",
+                $"Could not obtain the actual CLR offset of field '{ComponentSchemaCodec.GetDisplayName(ownerType)}.{field.Name}' " +
+                $"for WorldSnapshot component '{ComponentSchemaCodec.GetDisplayName(rootType)}'.",
                 ex);
         }
+
+        if (offset < 0 || offset > int.MaxValue)
+            throw new NotSupportedException($"Field '{ComponentSchemaCodec.GetDisplayName(ownerType)}.{field.Name}' has invalid CLR offset {offset}.");
+        return (int)offset;
     }
 
     private static byte[] EncodePrimitiveShape(PrimitiveKind kind) => EncodeRecord(payload =>
@@ -1012,10 +992,8 @@ public static class WorldSnapshot
     private static string GetStableIdentity(Type type)
     {
         return type.AssemblyQualifiedName
-            ?? throw new NotSupportedException($"WorldSnapshot type '{GetTypeDisplayName(type)}' has no exact AssemblyQualifiedName.");
+            ?? throw new NotSupportedException($"WorldSnapshot type '{ComponentSchemaCodec.GetDisplayName(type)}' has no exact AssemblyQualifiedName.");
     }
-
-    private static string GetTypeDisplayName(Type type) => type.FullName ?? type.Name;
 
     private static byte[] GetStrictUtf8Bytes(string value)
     {

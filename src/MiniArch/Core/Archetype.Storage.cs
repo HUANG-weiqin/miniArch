@@ -1120,34 +1120,32 @@ internal sealed partial class Archetype
 
     private static void ThrowIfManagedComponent(Type type)
     {
-        if (!ManagedReferenceCheck.IsManaged(type))
+        if (ComponentLayout.IsManaged(type))
         {
-            // Enum layout is fixed by its primitive underlying type. Reflection
-            // reports LayoutKind.Auto, but there are no fields to reorder.
-            if (type.IsEnum)
-                return;
-
-            // LayoutKind.Auto lets the CLR reorder fields for optimal alignment.
-            // Archetype and command/delta paths store and copy native component
-            // cells, so host-specific field positions could assign different
-            // logical values after a raw cell transfer. WorldSnapshot v5 uses a
-            // field codec, but the shared storage boundary must remain safe for
-            // every raw-cell path. Reject Auto layout to enforce determinism.
-            var layout = type.StructLayoutAttribute;
-            if (layout is not null && layout.Value == LayoutKind.Auto)
-            {
-                throw new NotSupportedException(
-                    $"Component {type.FullName ?? type.Name} uses LayoutKind.Auto, " +
-                    "which allows the CLR to reorder fields. This breaks cross-host " +
-                    "determinism because different hosts may produce different byte " +
-                    "layouts. Apply [StructLayout(LayoutKind.Sequential)] to the type.");
-            }
-            return;
+            throw new NotSupportedException(
+                $"Component {ComponentSchemaCodec.GetDisplayName(type)} contains managed references " +
+                "and cannot be stored in flat byte chunks.");
         }
 
-        throw new NotSupportedException(
-            $"Component {type.FullName ?? type.Name} contains managed references " +
-            "and cannot be stored in flat byte chunks.");
+        // LayoutKind.Auto lets the CLR reorder fields for optimal alignment.
+        // Archetype and command/delta paths store and copy native component
+        // cells, so host-specific field positions could assign different
+        // logical values after a raw cell transfer. An Auto field nested in a
+        // Sequential struct (DateTime, DateTimeOffset, ValueTuple, a user Auto
+        // struct) carries its host-specific layout too, so the whole field
+        // graph must be free of Auto layout.
+        if (ComponentLayout.FindAutoLayout(type) is { } autoType)
+        {
+            var location = autoType == type
+                ? ""
+                : $" through field type {ComponentSchemaCodec.GetDisplayName(autoType)}";
+            throw new NotSupportedException(
+                $"Component {ComponentSchemaCodec.GetDisplayName(type)} uses LayoutKind.Auto{location}, " +
+                "which allows the CLR to reorder fields. This breaks cross-host " +
+                "determinism because different hosts may produce different byte " +
+                "layouts. Apply [StructLayout(LayoutKind.Sequential)] to the type " +
+                "or replace the field.");
+        }
     }
 
     private static void AssertPositiveElementSize(int elementSize, Type componentType)

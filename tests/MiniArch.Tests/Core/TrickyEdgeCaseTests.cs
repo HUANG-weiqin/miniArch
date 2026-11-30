@@ -1088,6 +1088,52 @@ public sealed class TrickyEdgeCaseTests
         Assert.Equal(TestEnum.Beta, value);
     }
 
+    /// <summary>
+    /// A Sequential struct with an Auto-layout field (a user Auto struct,
+    /// DateTime, ValueTuple, an InlineArray of Auto elements) stores that
+    /// field's host-specific layout in its raw cells, exactly like a top-level
+    /// Auto component. Storage must reject it the same way.
+    /// </summary>
+    [Fact]
+    public void BUG_nested_auto_layout_field_is_rejected_at_storage_like_a_top_level_one()
+    {
+        using var world = new World();
+
+        var nested = Assert.Throws<NotSupportedException>(
+            () => world.Create(new SequentialWithAutoField { Before = 1, Inner = default, After = 2 }));
+        Assert.Contains(nameof(AutoLayoutMixed), nested.Message);
+        Assert.Throws<NotSupportedException>(
+            () => world.Create(new SequentialWithDateTime { Value = 1, When = DateTime.UnixEpoch }));
+        Assert.Throws<NotSupportedException>(
+            () => world.Create(new SequentialWithTuple { Cell = (1, 2) }));
+        Assert.Throws<NotSupportedException>(
+            () => world.Create(new AutoElementInlineArray()));
+        Assert.Throws<NotSupportedException>(
+            () => world.Create(new ComponentWithUnrelatedAutoLayout()));
+        var entity = world.CreateEmpty();
+        Assert.Throws<NotSupportedException>(
+            () => world.Add(entity, new SequentialWithAutoField()));
+
+        Assert.Equal(1, world.EntityCount);
+    }
+
+    [Fact]
+    public void Enum_and_primitive_fields_are_accepted_at_any_depth()
+    {
+        using var world = new World();
+
+        var entity = world.Create(new SequentialWithEnumFields
+        {
+            Mode = TestEnum.Beta,
+            Nested = new EnumHolder { Mode = TestEnum.Alpha, Count = 3 },
+        });
+
+        var stored = world.Get<SequentialWithEnumFields>(entity);
+        Assert.Equal(TestEnum.Beta, stored.Mode);
+        Assert.Equal(TestEnum.Alpha, stored.Nested.Mode);
+        Assert.Equal(3, stored.Nested.Count);
+    }
+
     // ── Test types for LayoutKind.Auto vulnerability ──
 
     private enum TestEnum
@@ -1120,6 +1166,42 @@ public sealed class TrickyEdgeCaseTests
         public int B;
         public short C;
         public SequentialLayoutMixed(byte a, int b, short c) { A = a; B = b; C = c; }
+    }
+
+    private struct SequentialWithAutoField
+    {
+        public byte Before;
+        public AutoLayoutMixed Inner;
+        public int After;
+    }
+
+    private struct SequentialWithDateTime
+    {
+        public int Value;
+        public DateTime When;
+    }
+
+    private struct SequentialWithTuple
+    {
+        public (int, int) Cell;
+    }
+
+    [System.Runtime.CompilerServices.InlineArray(2)]
+    private struct AutoElementInlineArray
+    {
+        public AutoLayoutMixed Element;
+    }
+
+    private struct EnumHolder
+    {
+        public TestEnum Mode;
+        public int Count;
+    }
+
+    private struct SequentialWithEnumFields
+    {
+        public TestEnum Mode;
+        public EnumHolder Nested;
     }
 }
 
