@@ -503,27 +503,23 @@ public sealed partial class World
         return _destroyRowMarkGen;
     }
 
-    // Bulk callers reserve the full free-list capacity before mutating storage.
+    // Ends the slot's current life: resets the record to unoccupied, advances
+    // the version and pushes the id on the free list. Callers reserve the
+    // free-list capacity (EnsureFreeIdCapacity) before they mutate storage, so
+    // nothing allocates after the first mutation.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void KillEntityRecord(Entity entity)
+    {
+        ref var record = ref _records[entity.Id];
+        record = default;
+        record.Version = NextEntityVersion(entity);
+        _freeIds[_freeIdCount++] = entity.Id;
+    }
+
     private void KillEntityRecords(ReadOnlySpan<Entity> entities)
     {
         for (var i = 0; i < entities.Length; i++)
-        {
-            var entity = entities[i];
-            var nextVersion = NextEntityVersion(entity);
-            ref var record = ref _records[entity.Id];
-            record = default;
-            record.Version = nextVersion;
-            _freeIds[_freeIdCount++] = entity.Id;
-        }
-    }
-
-    private void KillEntityRecord(Entity entity)
-    {
-        var nextVersion = NextEntityVersion(entity);
-        ref var record = ref _records[entity.Id];
-        record = default;
-        record.Version = nextVersion;
-        PushFreeIdUnsafe(entity.Id);
+            KillEntityRecord(entities[i]);
     }
 
     private Entity CreateInArchetype(Archetype archetype, out int rowIndex)
@@ -537,7 +533,7 @@ public sealed partial class World
         try
         {
 #endif
-        var id = AcquireEntityIdUnsafe(out var version);
+        var id = AcquireEntityId(out var version);
         entity = new Entity(id, version);
         rowIndex = archetype.AddEntity(entity);
         ref var record = ref _records[id];
@@ -555,13 +551,12 @@ public sealed partial class World
         return entity;
     }
 
-    private readonly object _entityIdLock = new();
-
-    private int AcquireEntityIdUnsafe(out int version)
+    // Takes the most recently freed id (LIFO) or appends a fresh slot.
+    private int AcquireEntityId(out int version)
     {
         if (_freeIdCount > 0)
         {
-            var recycledId = PopFreeIdUnsafe();
+            var recycledId = _freeIds[--_freeIdCount];
             version = _records[recycledId].Version;
             return recycledId;
         }
@@ -572,19 +567,6 @@ public sealed partial class World
         _entitySlotCount++;
         version = 1;
         return id;
-    }
-
-    private void PushFreeIdUnsafe(int id)
-    {
-        if (_freeIdCount == _freeIds.Length)
-        {
-            const int maxArray = 0x7FFFFFC7;
-            var newCapacity = Math.Min(
-                _freeIds.Length == 0 ? 4 : _freeIds.Length * 2, maxArray);
-            Array.Resize(ref _freeIds, newCapacity);
-        }
-
-        _freeIds[_freeIdCount++] = id;
     }
 
     private void EnsureFreeIdCapacity(int required)
@@ -604,60 +586,31 @@ public sealed partial class World
         Array.Resize(ref _freeIds, newCapacity);
     }
 
-    private int PopFreeIdUnsafe()
-    {
-        return _freeIds[--_freeIdCount];
-    }
-
     /// <summary>
-    /// Moves the free-list entry for <c>id</c> to the end, preserving the
-    /// relative order of other entries. Only moves the expected generation;
-    /// if the slot was reused or is absent from the free list, this is a no-op.
+    /// Moves the free-list entry of slot <c>id</c> at <paramref name="expectedVersion"/>
+    /// to the end, keeping the order of the other entries. A no-op when that slot
+    /// generation is not on the free list (for example, the slot was reused).
     /// </summary>
     /// <remarks>
-    /// Used by <see cref="CommandStream.Submit"/> to align the free-list order
-    /// of cancelled pending entities with the batch-order Release ops emitted in
-    /// the wire. See B6 in <c>kb-code-review-findings.md</c>.
-    /// <para/>
-    /// <b>Performance note:</b> O(N) scan + O(N) shift. Same rationale as
-    /// <see cref="TryRemoveFromFreeList"/> —a Dictionary index was evaluated but
-    /// rejected. Realistic cancel batch size per frame is &lt;1000; beyond that
-    /// the frame itself is already too heavy. Keep as-is.
+    /// <see cref="CommandStream.Submit"/> uses it to align the free-list order of
+    /// cancelled pending entities with the batch-order Release ops emitted in the
+    /// wire (B6 in <c>kb-code-review-findings.md</c>). Cost: see
+    /// <see cref="TryRemoveFromFreeList"/>.
     /// </remarks>
     internal void RepushFreeEntry(int id, int expectedVersion)
     {
-        if ((uint)id >= (uint)_entitySlotCount || _records[id].Version != expectedVersion)
-            return;
-
-        for (var i = 0; i < _freeIdCount; i++)
-        {
-            if (_freeIds[i] == id)
-            {
-                // Remove from current position (shift survivors left).
-                _freeIdCount--;
-                Array.Copy(_freeIds, i + 1, _freeIds, i, _freeIdCount - i);
-                // Re-append at end.
-                PushFreeIdUnsafe(id);
-                return;
-            }
-        }
-    }
-
-    internal Entity ReserveDeferredEntity()
-    {
-        lock (_entityIdLock)
-        {
-            return ReserveDeferredEntityUnsafe();
-        }
+        if (TryRemoveFromFreeList(new Entity(id, expectedVersion)))
+            _freeIds[_freeIdCount++] = id; // the removal left room
     }
 
     /// <summary>
-    /// Reserves an entity id without taking the world-level allocator lock.
-    /// The caller must guarantee no other thread is reserving or mutating this world.
+    /// Reserves an entity id for a <see cref="CommandStream"/> create or a replayed
+    /// placeholder: takes the next id from the allocator and counts it as reserved
+    /// until it is materialized or released. Single-threaded like every World write.
     /// </summary>
-    internal Entity ReserveDeferredEntityUnsafe()
+    internal Entity ReserveEntity()
     {
-        var id = AcquireEntityIdUnsafe(out var version);
+        var id = AcquireEntityId(out var version);
         _reservedCount++;
         return new Entity(id, version);
     }
@@ -678,20 +631,25 @@ public sealed partial class World
     }
 
     /// <summary>
-    /// Releases the reserved id if (and only if) <paramref name="entity"/> is still
-    /// in the reserved (not yet materialized, not yet released) state. Returns false
-    /// for alive/free/destroyed entities without throwing —use this on cleanup paths
-    /// where the entity state is not known a priori.
+    /// Releases a reservation: when <paramref name="entity"/> matches an unoccupied
+    /// slot at its current version, the slot goes back to the free list with the
+    /// next version. Returns false otherwise (alive, already released, or stale),
+    /// so cleanup paths can call it without knowing the entity's state.
     /// </summary>
+    /// <remarks>
+    /// A reserved record is always unoccupied with the reserved version, so the
+    /// release is exactly <see cref="KillEntityRecord"/>. The check cannot tell a
+    /// reservation from a free slot addressed at its next, not yet issued version;
+    /// callers pass only handles that were reserved.
+    /// </remarks>
     internal bool TryReleaseReserved(Entity entity)
     {
-        if ((uint)entity.Id >= (uint)_entitySlotCount) return false;
-        ref var record = ref _records[entity.Id];
-        if (record.IsOccupied || record.Version != entity.Version) return false;
+        if (!IsSlotReserved(entity))
+            return false;
 
-        var nextVersion = NextEntityVersion(entity);
-        record.Version = nextVersion;
-        PushFreeIdUnsafe(entity.Id);
+        if (_freeIdCount == _freeIds.Length)
+            EnsureFreeIdCapacity(_freeIdCount + 1);
+        KillEntityRecord(entity);
         _reservedCount--;
         ReservedReleaseEpoch++;
         return true;
@@ -762,37 +720,36 @@ public sealed partial class World
         _entitySlotCount = entity.Id + 1;
     }
 
+    /// <summary>
+    /// Removes the free-list entry of <paramref name="entity"/>'s slot when that
+    /// slot is free at exactly the handle's version; returns whether it did.
+    /// </summary>
     /// <remarks>
-    /// Scans from the tail because the common case is removing the most
-    /// recently pushed entry (stack-top, the entity just reserved).
-    /// Reverse scan makes that a single iteration.
+    /// Survivors are shifted left (not swap-removed) to keep free-list order:
+    /// <see cref="AcquireEntityId"/> pops from the end (LIFO), so a swap-remove
+    /// would reorder survivors and make Replay's free list diverge from Submit's
+    /// when Reserve and Release interleave within one frame (cancelled pending
+    /// entities). The scan starts at the tail because the usual target is the
+    /// entry pushed last.
     /// <para/>
-    /// Survivors are shifted left (not swap-removed) to preserve free-list
-    /// order. This is essential: Submit's Create pops from the end via
-    /// <see cref="PopFreeIdUnsafe"/> (LIFO), so a swap-remove here would
-    /// reorder survivors and diverge from Submit's free-list state when
-    /// Reserve+Release are interleaved within one frame (cancelled pending
-    /// entities). Shift keeps Replay's free-list order identical to Submit's.
-    /// <para/>
-    /// <b>Performance note:</b> O(N) scan + O(N) Array.Copy shift. This is
-    /// intentionally NOT optimized with a Dictionary index —the callers
-    /// (Replay Reserve ops, Submit cancel) are batch operations where
-    /// realistic batch size is &lt;1000 per frame. At 100K entries the shift
-    /// is ~0.5ms (memmove), but 100K Reserve ops in one frame is itself
-    /// impractical. A Dictionary index would add O(1) overhead to the hot
-    /// Push/Pop paths for marginal benefit. Keep as-is.
+    /// <b>Cost:</b> O(free count) scan plus shift, paid once per replayed Reserve
+    /// op or realigned cancel; realistic per-frame counts stay below 1000. A
+    /// Dictionary index was rejected because it would tax every push and pop.
     /// See .knowledge/kb-hardening-roadmap.md §M2.3.
     /// </remarks>
     private bool TryRemoveFromFreeList(Entity entity)
     {
+        if ((uint)entity.Id >= (uint)_entitySlotCount || _records[entity.Id].Version != entity.Version)
+            return false;
+
         for (var i = _freeIdCount - 1; i >= 0; i--)
         {
-            if (_freeIds[i] == entity.Id && _records[entity.Id].Version == entity.Version)
-            {
-                _freeIdCount--;
-                Array.Copy(_freeIds, i + 1, _freeIds, i, _freeIdCount - i);
-                return true;
-            }
+            if (_freeIds[i] != entity.Id)
+                continue;
+
+            _freeIdCount--;
+            Array.Copy(_freeIds, i + 1, _freeIds, i, _freeIdCount - i);
+            return true;
         }
 
         return false;

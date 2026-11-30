@@ -30,10 +30,10 @@ namespace MiniArch;
 /// <see cref="RestoreState"/>, and <see cref="WorldStateSnapshot.Dispose"/> are
 /// single-threaded lease operations and must not overlap any other access to
 /// the same World.</item>
-    /// <item><c>ReserveDeferredEntity</c> takes a lock and is safe to call from
-    /// background threads (e.g. async snapshot building); this is the only
-    /// write path that is internally synchronized. Multiple <c>CommandStream</c>
-    /// instances must not concurrently reserve ids against the same world.</item>
+/// <item><b>Id reservation</b> — recording a create on a <c>CommandStream</c>
+/// reserves World ids on the calling thread, and the async submit methods
+/// resolve deferred ids before their worker starts. Record and submit every
+/// stream of a World from that World's single writer thread.</item>
 /// </list>
 /// </remarks>
 public sealed partial class World : IDisposable
@@ -77,9 +77,10 @@ public sealed partial class World : IDisposable
     private bool[] _destroyFullGroups = [];
 
     /// <summary>
-    /// Incremented on every <see cref="ReleaseReservedEntity"/> and
-    /// <see cref="TryReleaseReserved"/> call. Used by <see cref="CommandStream"/>
-    /// as an epoch guard to avoid scanning pending batches on the normal Submit path.
+    /// Incremented whenever a reservation is released (<see cref="TryReleaseReserved"/>,
+    /// which <see cref="ReleaseReservedEntity"/> also goes through). Used by
+    /// <see cref="CommandStream"/> as an epoch guard to avoid scanning pending
+    /// batches on the normal Submit path.
     /// </summary>
     internal int ReservedReleaseEpoch;
 
@@ -694,7 +695,7 @@ public sealed partial class World : IDisposable
                         if (raw.IsPlaceholder)
                         {
                             // Placeholder: allocate a fresh local id.
-                            var real = ReserveDeferredEntityUnsafe();
+                            var real = ReserveEntity();
                             EnsurePlaceholderMap(ref map, ref mapLen, raw.Version);
                             map[raw.Version] = real;
                         }
@@ -1073,7 +1074,7 @@ public sealed partial class World : IDisposable
 
     /// <summary>
     /// Materializes a previously-reserved entity with no components. The entity
-    /// must already have been reserved via <see cref="ReserveDeferredEntityUnsafe"/>
+    /// must already have been reserved via <see cref="ReserveEntity"/>
     /// or a Replay Reserve op —this method does not re-check reservation.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

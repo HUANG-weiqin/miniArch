@@ -184,7 +184,7 @@ public sealed partial class CommandStream
     private Entity CreateImpl()
     {
         ThrowIfStaleFrame();
-        var entity = _world.ReserveDeferredEntityUnsafe();
+        var entity = _world.ReserveEntity();
         GrowPendingBatchFor(entity.Id);
         var batchIdx = AllocBatchSlot(entity);
         _frozen.PendingBatch[entity.Id] = batchIdx;
@@ -711,7 +711,7 @@ public sealed partial class CommandStream
             if ((uint)batchIdx < (uint)_frozen.BatchCanceled.Length && _frozen.BatchCanceled[batchIdx])
                 continue;
 
-            var real = _world.ReserveDeferredEntityUnsafe();
+            var real = _world.ReserveEntity();
             resolveMap[seq] = real;
 
             _frozen.BatchEntities[batchIdx] = real;
