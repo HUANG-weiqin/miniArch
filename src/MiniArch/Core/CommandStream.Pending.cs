@@ -158,7 +158,7 @@ public sealed partial class CommandStream
     /// <summary>
     /// Shared pending-batch materialization loop used by both
     /// <see cref="Submit"/> (via <see cref="ApplyPrepared"/>) and
-    /// <see cref="SubmitAndSnapshotAsync"/> (via <see cref="SubmitFromFrozen"/>).
+    /// <see cref="SubmitAndSnapshotAsync"/> (via <see cref="SubmitFrozenWhileWorkerOwnsState"/>).
     /// Walks batches in order. Homogeneous simple runs share their
     /// materialization plan; remaining batches use <see cref="MaterializePending"/>.
     /// </summary>

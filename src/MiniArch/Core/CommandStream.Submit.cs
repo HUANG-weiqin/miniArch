@@ -122,8 +122,6 @@ public sealed partial class CommandStream
             PreflightEntityReferences();
             AlignCancelledBatchFreeListOrder();
             ResolveDeferredCreates();
-            PreValidatePendingSlots();
-            _submitEpoch = _world.ReservedReleaseEpoch;
             ApplyPrepared(_frozen);
             submitted = true;
         }
@@ -196,23 +194,26 @@ public sealed partial class CommandStream
     /// This is defense-in-depth. In normal use, reserved slots stay reserved until
     /// materialized. The check guards against external corruption or internal
     /// inconsistency (e.g. a slot released by mistake between recording and submit).
-    /// Cancelled batches are intentionally skipped —their reservations may have
+    /// Cancelled batches are intentionally skipped; their reservations may have
     /// been released by design.
+    /// <para>
+    /// Each consume entry runs it once, first: between this check and
+    /// materialization the stream only realigns the free list and reserves
+    /// fresh ids for placeholders, neither of which can release a pending slot.
+    /// </para>
     /// </remarks>
-    private void PreValidatePendingSlots() => PreValidatePendingSlots(_frozen);
-
-    private void PreValidatePendingSlots(FrozenState frozen)
+    private void PreValidatePendingSlots()
     {
         // Fast path: no release has happened since our last epoch sync,
         // so all pending slots are still guaranteed to be reserved.
         if (_world.ReservedReleaseEpoch == _submitEpoch)
             return;
 
-        for (var i = 0; i < frozen.PendingBatchCount; i++)
+        for (var i = 0; i < _frozen.PendingBatchCount; i++)
         {
-            if (frozen.BatchCanceled[i]) continue;
-            var entity = frozen.BatchEntities[i];
-            if (entity.Id < 0) continue; // deferred placeholder —not yet resolved
+            if (_frozen.BatchCanceled[i]) continue;
+            var entity = _frozen.BatchEntities[i];
+            if (entity.Id < 0) continue; // deferred placeholder, not yet resolved
             if (!_world.IsSlotReserved(entity))
             {
                 throw new InvalidOperationException(
@@ -220,6 +221,8 @@ public sealed partial class CommandStream
                     "Cannot materialize a slot that is not reserved.");
             }
         }
+
+        _submitEpoch = _world.ReservedReleaseEpoch;
     }
 
     private void PreflightComponentStores(FrozenState frozen)
@@ -836,7 +839,6 @@ public sealed partial class CommandStream
             // placeholders are resolved into authoritative real ids.
             AlignCancelledBatchFreeListOrder();
             ResolveDeferredCreates();
-            PreValidatePendingSlots();
         }
         catch
         {
@@ -849,7 +851,7 @@ public sealed partial class CommandStream
     {
         try
         {
-            SubmitFromFrozen(frozen);
+            ApplyPrepared(frozen);
         }
         catch
         {
@@ -1082,20 +1084,13 @@ public sealed partial class CommandStream
         _frameTimeline = 0;
 
 #if DEBUG
-        // The swapped-out state is now read-only — neither SubmitFromFrozen
-        // nor the background BuildFromFrozen task should mutate it.
+        // The swapped-out state is now read-only: neither the local apply
+        // nor the background BuildFromFrozen task may mutate it.
         foreach (var store in frozen.Stores)
             if (store is not null) store._isReadOnly = true;
 #endif
 
         return frozen;
-    }
-
-    private void SubmitFromFrozen(FrozenState frozen)
-    {
-        PreValidatePendingSlots(frozen);
-        _submitEpoch = _world.ReservedReleaseEpoch;
-        ApplyPrepared(frozen);
     }
 
     private void ApplyPrepared(FrozenState frozen)
