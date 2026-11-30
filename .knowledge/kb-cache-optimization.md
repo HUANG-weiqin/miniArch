@@ -91,6 +91,8 @@ struct EntityRecord {
 
 ### SubmitAndSnapshotAsync 双缓冲池化（2026-06-22）
 
+> **2026-11-30 起本节仅为历史**：`SubmitAndSnapshotAsync`/`SubmitAndSnapshotIntoAsync`、`FrozenState` 双缓冲与后台 worker 已删除，帧状态直接是 `CommandStream` 字段；权威 host 改用 `SnapshotInto` + `Submit`。删除理由与稳态对照见 `kb-command-stream.md`。
+
 `SwapOutState()` 每帧分配 Dictionary/HashSet/数组的问题，通过**整体 FrozenState 双缓冲**解决：
 - 后台 Task 完成后，整个 FrozenState（对象 + 所有内部数组 + Dictionary + HashSet）回收到 `_spareFrozen`
 - 下一次 `SwapOutState` 直接交换 `_frozen` / `_spareFrozen` 两个 `FrozenState` 对象引用，旧 `_frozen` 作为只读快照交给 submit/build，spare 成为新的 recording state
@@ -150,4 +152,3 @@ Hero perf 瓶颈继续推进时，保留了 4 个核心库内的低层微优化�
 - **看迁移拷贝**：`Archetype.Storage.cs` 的 `CopySharedComponentsFrom()`、`CopySmall()`
 - **看 Create cache**：`World.Create.cs` 的 `CreateArchetypeCache<T...>.Id` / `GetCachedCreateArchetype()`；交替 World 零分配回归见 `MultiWorldCreateArchetypeCacheTests`
 - **看 edge cache**：`Archetype.cs` 的 `_addDestinationCache` / `_removeDestinationCache`
-- **看 FrozenState 池化**：`CommandStream.cs` 的 `SwapOutState()` / `TryReclaimPending()`

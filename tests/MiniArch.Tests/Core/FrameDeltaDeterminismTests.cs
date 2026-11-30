@@ -1,8 +1,6 @@
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using MiniArch.Core;
 using MiniArch.Tests.Core.TestSupport;
@@ -571,58 +569,6 @@ public sealed class FrameDeltaDeterminismTests
         var ex = Assert.Throws<InvalidOperationException>(delta.Validate);
 
         Assert.Contains("MaxFrameBytes", ex.Message);
-    }
-
-    [Fact]
-    public void Real_id_budget_uses_max_wire_width_for_unresolved_placeholder_endpoints()
-    {
-        var placeholder = new Entity(-1, 0);
-        var budget = new FrameDelta.Budget();
-
-        budget.AddReserve(placeholder, useMaxEntityWireSize: true);       // 1 + 10
-        budget.AddCreate(
-            placeholder, ReadOnlySpan<RawComponentValue>.Empty,
-            useMaxEntityWireSize: true);                                 // 1 + 10 + 1
-        Assert.Equal(2, budget.OpCount);
-        Assert.Equal(23, budget.ByteCount);
-    }
-
-    [Fact]
-    public unsafe void Budget_matches_writer_for_every_operation_shape()
-    {
-        var first = new Entity(0, 1);
-        var second = new Entity(128, 2);
-        var componentType = Component<Position>.ComponentType;
-        var componentBytes = new byte[Unsafe.SizeOf<Position>()];
-        MemoryMarshal.Write(componentBytes, new Position(3, 4));
-        var components = new[]
-        {
-            new RawComponentValue(componentType, componentBytes, 0, componentBytes.Length),
-        };
-
-        var budget = new FrameDelta.Budget();
-        budget.AddReserve(first, useMaxEntityWireSize: false);
-        budget.AddRelease(first);
-        budget.AddCreate(first, components, useMaxEntityWireSize: false);
-        budget.AddComponentData(first, componentType, componentBytes.Length);
-        budget.AddComponentData(second, componentType, componentBytes.Length);
-        budget.AddRemove(second, componentType);
-        budget.AddDestroy(second);
-
-        var delta = new FrameDelta();
-        delta.AddReserve(first);
-        delta.AddRelease(first);
-        delta.AddCreate(first, components);
-        fixed (byte* data = componentBytes)
-        {
-            delta.AddAddUnsafe(first, componentType, data, componentBytes.Length);
-            delta.AddSetUnsafe(second, componentType, data, componentBytes.Length);
-        }
-        delta.AddRemove(second, componentType);
-        delta.AddDestroy(second);
-
-        Assert.Equal(budget.OpCount, delta.OperationCount);
-        Assert.Equal(budget.ByteCount, delta.AsSpan().Length);
     }
 
     // ══════════════════════════════════════════════════════════—

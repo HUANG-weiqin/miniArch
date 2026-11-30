@@ -29,7 +29,6 @@ namespace MiniArch.Core;
 /// </item>
 /// <item>
 /// <b>Real-id delta</b>: produced by
-/// <see cref="CommandStream.SubmitAndSnapshotAsync"/> (always) or by
 /// <see cref="CommandStream.Snapshot"/> on a stream constructed with
 /// <c>deferredEntities: false</c> (default). Ids are already resolved by the producer. Mirror clients
 /// must have synchronized id allocators (e.g. by replaying every frame
@@ -438,56 +437,6 @@ public sealed class FrameDelta
 
     // ── Writer API (used by CommandStream) ─────────────────────────────
 
-    internal struct Budget
-    {
-        // A real Entity endpoint contains two 5-byte varints at most (biased id
-        // and version). Real-id producers budget unresolved placeholders before
-        // touching the World allocator, so those endpoints use this width.
-        private const int MaxEntityWireSize = 10;
-
-        private long _byteCount;
-        private int _opCount;
-
-        internal int ByteCount => (int)_byteCount;
-        internal int OpCount => _opCount;
-
-        internal void AddReserve(Entity entity, bool useMaxEntityWireSize) =>
-            AddOperation(1 + GetBudgetEntityWireSize(entity, useMaxEntityWireSize));
-
-        internal void AddRelease(Entity entity) => AddOperation(GetEntityOperationWireSize(entity));
-        internal void AddDestroy(Entity entity) => AddOperation(GetEntityOperationWireSize(entity));
-        internal void AddRemove(Entity entity, ComponentType componentType) =>
-            AddOperation(GetRemoveOperationWireSize(entity, componentType));
-
-        internal void AddComponentData(Entity entity, ComponentType componentType, int dataSize) =>
-            AddOperation(GetComponentDataOperationWireSize(entity, componentType, dataSize));
-
-        internal void AddCreate(
-            Entity entity, ReadOnlySpan<RawComponentValue> components, bool useMaxEntityWireSize)
-        {
-            var operationBytes = GetCreateOperationWireSize(entity, components);
-            if (useMaxEntityWireSize)
-                operationBytes += MaxEntityWireSize - GetEntityWireSize(entity);
-            AddOperation(operationBytes);
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static int GetBudgetEntityWireSize(Entity entity, bool useMaxEntityWireSize) =>
-            useMaxEntityWireSize ? MaxEntityWireSize : GetEntityWireSize(entity);
-
-        private void AddOperation(long operationBytes)
-        {
-            if (_opCount >= MaxOpsPerFrame)
-                ThrowProducerOpsExceeded();
-
-            if (operationBytes < 0 || operationBytes > MaxFrameBytes - _byteCount)
-                ThrowProducerFrameBytesExceeded(_byteCount + operationBytes);
-
-            _byteCount += operationBytes;
-            _opCount++;
-        }
-    }
-
     private void EnsureOperationCapacity(long operationBytes)
     {
         if (_opCount >= MaxOpsPerFrame)
@@ -523,15 +472,6 @@ public sealed class FrameDelta
         var grown = new byte[newSize];
         _buffer.AsSpan(0, _length).CopyTo(grown);
         _buffer = grown;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void WriteTag(DeltaOpKind kind)
-    {
-        var pos = _length;
-        Grow(1);
-        _buffer[pos] = (byte)kind;
-        _length = pos + 1;
     }
 
     // ── Entity Id encoding ──────────────────────────────────────────
@@ -581,107 +521,92 @@ public sealed class FrameDelta
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int DecodeEntityId(uint raw) => raw == 0 ? -1 : (int)(raw - 1);
 
+    // Every Add* sizes its whole operation first, checks it once against the
+    // frame budget and the buffer capacity (BeginOperation), then writes the
+    // fields from that position. Varint writes are bounds-checked array stores
+    // and payloads are copied through spans, so a sizing mistake throws instead
+    // of writing past the buffer.
+
+    private int BeginOperation(long operationBytes)
+    {
+        EnsureOperationCapacity(operationBytes);
+        return _length;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void EndOperation(int end)
+    {
+        _length = end;
+        _opCount++;
+    }
+
     /// <summary>
     /// Writes an entity handle with Id bias +1 encoding.
     /// </summary>
-    private void WriteEntity(Entity e)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void WriteEntityAt(ref int pos, Entity e)
     {
-        var pos = _length;
-        var encId = EncodeEntityId(e.Id);
-        var size = VarintSize((int)encId) + VarintSize(e.Version);
-        Grow(size);
-        WriteVarintAt(ref pos, (int)encId);
+        WriteVarintAt(ref pos, (int)EncodeEntityId(e.Id));
         WriteVarintAt(ref pos, e.Version);
-        _length = pos;
     }
 
-    private void WriteComponentType(ComponentType t)
-    {
-        var pos = _length;
-        Grow(VarintSize(t.Value));
-        WriteVarintAt(ref pos, t.Value);
-        _length = pos;
-    }
+    internal void AddReserve(Entity e) => AddEntityOperation(DeltaOpKind.Reserve, e);
 
-    internal void AddReserve(Entity e)
-    {
-        EnsureOperationCapacity(GetEntityOperationWireSize(e));
-        WriteTag(DeltaOpKind.Reserve);
-        WriteEntity(e);
-        _opCount++;
-    }
+    internal void AddRelease(Entity e) => AddEntityOperation(DeltaOpKind.Release, e);
 
-    internal void AddRelease(Entity e)
+    internal void AddDestroy(Entity e) => AddEntityOperation(DeltaOpKind.Destroy, e);
+
+    private void AddEntityOperation(DeltaOpKind kind, Entity e)
     {
-        EnsureOperationCapacity(GetEntityOperationWireSize(e));
-        WriteTag(DeltaOpKind.Release);
-        WriteEntity(e);
-        _opCount++;
+        var pos = BeginOperation(GetEntityOperationWireSize(e));
+        _buffer[pos++] = (byte)kind;
+        WriteEntityAt(ref pos, e);
+        EndOperation(pos);
     }
 
     internal void AddCreate(Entity e, ReadOnlySpan<RawComponentValue> components)
     {
-        EnsureOperationCapacity(GetCreateOperationWireSize(e, components));
-
-        WriteTag(DeltaOpKind.Create);
-        WriteEntity(e);
-        var pos = _length;
-        var compCount = components.Length;
-        WriteVarintAt(ref pos, compCount);
-        for (var i = 0; i < compCount; i++)
+        var pos = BeginOperation(GetCreateOperationWireSize(e, components));
+        _buffer[pos++] = (byte)DeltaOpKind.Create;
+        WriteEntityAt(ref pos, e);
+        WriteVarintAt(ref pos, components.Length);
+        foreach (ref readonly var c in components)
         {
-            ref readonly var c = ref components[i];
             WriteVarintAt(ref pos, c.ComponentType.Value);
             WriteVarintAt(ref pos, c.DataSize);
             if (c.DataSize > 0)
-                Buffer.BlockCopy(c.Data, c.DataOffset, _buffer, pos, c.DataSize);
-            pos += c.DataSize;
+            {
+                c.Data.AsSpan(c.DataOffset, c.DataSize).CopyTo(_buffer.AsSpan(pos, c.DataSize));
+                pos += c.DataSize;
+            }
         }
-        _length = pos;
-        _opCount++;
-    }
-
-    internal void AddDestroy(Entity e)
-    {
-        EnsureOperationCapacity(GetEntityOperationWireSize(e));
-        WriteTag(DeltaOpKind.Destroy);
-        WriteEntity(e);
-        _opCount++;
+        EndOperation(pos);
     }
 
     internal void AddRemove(Entity e, ComponentType t)
     {
-        EnsureOperationCapacity(GetRemoveOperationWireSize(e, t));
-        WriteTag(DeltaOpKind.Remove);
-        WriteEntity(e);
-        WriteComponentType(t);
-        _opCount++;
+        var pos = BeginOperation(GetRemoveOperationWireSize(e, t));
+        _buffer[pos++] = (byte)DeltaOpKind.Remove;
+        WriteEntityAt(ref pos, e);
+        WriteVarintAt(ref pos, t.Value);
+        EndOperation(pos);
     }
 
-    internal unsafe void AddAddUnsafe(Entity e, ComponentType t, void* data, int size)
-        => AddComponentDataUnsafe(DeltaOpKind.Add, e, t, data, size);
+    internal void AddAdd(Entity e, ComponentType t, ReadOnlySpan<byte> data)
+        => AddComponentData(DeltaOpKind.Add, e, t, data);
 
-    internal unsafe void AddSetUnsafe(Entity e, ComponentType t, void* data, int size)
-        => AddComponentDataUnsafe(DeltaOpKind.Set, e, t, data, size);
+    internal void AddSet(Entity e, ComponentType t, ReadOnlySpan<byte> data)
+        => AddComponentData(DeltaOpKind.Set, e, t, data);
 
-    private unsafe void AddComponentDataUnsafe(DeltaOpKind kind, Entity e, ComponentType t, void* data, int size)
+    private void AddComponentData(DeltaOpKind kind, Entity e, ComponentType t, ReadOnlySpan<byte> data)
     {
-        EnsureOperationCapacity(GetComponentDataOperationWireSize(e, t, size));
-        WriteTag(kind);
-        WriteEntity(e);
-        WriteComponentType(t);
-        WriteDataUnsafe(data, size);
-        _opCount++;
-    }
-
-    private unsafe void WriteDataUnsafe(void* data, int size)
-    {
-        var pos = _length;
-        Grow(VarintSize(size) + size);
-        WriteVarintAt(ref pos, size);
-        if (size > 0)
-            Unsafe.CopyBlockUnaligned(ref _buffer[pos], ref *(byte*)data, (uint)size);
-        _length = pos + size;
+        var pos = BeginOperation(GetComponentDataOperationWireSize(e, t, data.Length));
+        _buffer[pos++] = (byte)kind;
+        WriteEntityAt(ref pos, e);
+        WriteVarintAt(ref pos, t.Value);
+        WriteVarintAt(ref pos, data.Length);
+        data.CopyTo(_buffer.AsSpan(pos, data.Length));
+        EndOperation(pos + data.Length);
     }
 
     // ── Decoder API ────────────────────────────────────────────────────

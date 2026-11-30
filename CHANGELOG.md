@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Breaking: `CommandStream.SubmitAndSnapshotAsync` and `SubmitAndSnapshotIntoAsync` removed.** An authoritative host that applies a frame and forwards it to mirrors calls `stream.SnapshotInto(delta)` and then `stream.Submit()` on a real-id stream (`new CommandStream(world)`); the delta bytes are the same as the async API produced. A `deferredEntities: true` stream can no longer produce a real-id delta. When awaited right away, the async API was not faster than the synchronous calls, and it allocated a `Task` per call.
+- **Breaking (tooling): async modes removed from the harnesses.** `MiniArch.Soak --async` and the `throughput-cb` engine "Mini Async+Snp" are gone; BulletLockstep slice 8 uses `SnapshotInto` + `Submit`.
+- **Changed: `SnapshotInto` on a frame over `FrameDelta.MaxFrameBytes` or `MaxOpsPerFrame` leaves the target empty.** It used to leave the target unchanged. Every other rejection still leaves the target unchanged, the World is not modified, and the frame can still be submitted.
+- **Performance: CommandStream recording, Submit and Snapshot are faster.** A pending entity's components are now merged when they are recorded, and FrameDelta writes check each operation once. `Snapshot` output is byte-identical for the same recorded frame.
+
 ## 8.0.0 (2026-11-30)
 
 - **Breaking: `World.Clear(in QueryDescription)` removed.** It ran the same code as `World.Destroy(in QueryDescription)`; call `Destroy(in query)` instead. Which entities are destroyed, how their versions advance and the order IDs are recycled are all unchanged.

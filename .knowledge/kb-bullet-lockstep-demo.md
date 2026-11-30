@@ -23,7 +23,7 @@ updated: 2026-11-30
 | 拓扑 | Slice | 库能力 |
 |---|---|---|
 | **P2P placeholder lockstep** | 2-7, 9 | `new CommandStream(world, deferredEntities: true)`，每 host 独立 World + 独立 id allocator，placeholder delta 交换 |
-| **Authority + Mirror** | 8 | 默认 real-id 模式（`deferredEntities: false`），1 个权威 host 用 `SubmitAndSnapshotAsync`，M 个 mirror replay real-id delta |
+| **Authority + Mirror** | 8 | 默认 real-id 模式（`deferredEntities: false`），1 个权威 host 每帧 `SnapshotInto(复用 delta)` + `Submit()`，M 个 mirror replay real-id delta（2026-11-30 前用已删除的 async API，见 `kb-command-stream.md`） |
 
 ### 每帧时序（P2P 模式）
 
@@ -116,6 +116,6 @@ hits 按 `(bulletFiredBy, bulletSpawnFrame, playerHostId)` 排序后应用 damag
 | 5 | +Boss +hierarchy +homing | 0.6 ms | 13/0/0 | |
 | 6 | +collision 空间网格 | 0.5 ms | 408/1/0 | GC 升高因 grid 重建 |
 | 7 scale | 600 子弹/帧 × 200 帧 | 7.6 ms | 327/239/145 | 触发 chunked storage |
-| 8 | Authority + Mirror | 0.5 ms | 10/1/0 | SubmitAndSnapshotAsync 路径 |
+| 8 | Authority + Mirror | 0.5 ms | 10/1/0 | 当时走 SubmitAndSnapshotAsync 路径（2026-11-30 已删除；现为 SnapshotInto + Submit，未重测） |
 
 GC budget 优化（推到 0/0/0）的下一步：FrameDelta[] 完全栈分配 + checksum byte[] 用 ArrayPool。

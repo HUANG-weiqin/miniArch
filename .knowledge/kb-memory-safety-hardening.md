@@ -106,7 +106,7 @@ updated: 2026-11-30
 | 入口 | 旧行为 | 新行为 | 测试 |
 |------|--------|--------|------|
 | `CommandStream.Replay(null)` | `NullReferenceException` | `ArgumentNullException.ThrowIfNull` | ✅ `Replay_null_delta_throws_ArgumentNullException` |
-| `CommandStream.SubmitAndSnapshotIntoAsync(null)` | `NullReferenceException` | 同上 | ✅ `SubmitAndSnapshotIntoAsync_null_target_throws_ArgumentNullException` |
+| `CommandStream.SubmitAndSnapshotIntoAsync(null)`（API 2026-11-30 删除；回归改测 `SnapshotInto(null)`） | `NullReferenceException` | 同上 | ✅ `SnapshotInto_null_target_throws_ArgumentNullException`（原 async 版改名） |
 | `WorldSnapshot.Load(null)` | `NullReferenceException` | 同上 | ✅ `SnapshotLoad_null_stream_throws_ArgumentNullException` |
 
 ### 截断/Malformed 输入

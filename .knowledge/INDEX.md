@@ -18,7 +18,7 @@ updated: 2026-11-30
 | **入门 / 导航** | `kb-design-rationale.md`（**新人必读**：为什么是这样而不是那样）、`kb-glossary.md`（术语表）、`kb-perf-harnesses.md`（perf harness 消歧）、`kb-lockstep-playbook.md`（帧同步端到端 spine）、`kb-code-review-findings.md`（**审阅前必读**：已修复 bug 索引 + 按模块分段的已排除非 bug 猜想） |
 | Workspace（仓库导航/脚本/流程） | `kb-repo-overview.md`、`kb-profiling-workflow.md`、`kb-throughput-workflow.md` |
 | MiniArch.Core（ECS 运行时） | `kb-core-ecs.md`、`kb-architecture-review.md`、`kb-chunk-storage.md`（一种 chunk 表示：flat 存储即 chunk 0，零拷贝晋升）、`kb-cache-optimization.md`、`kb-partition-prototype-report.md` |
-| MiniArch.Core CommandStream | `kb-command-stream.md`（typed/wire 共用规则、回滚时间线、异步冻结所有权）、`kb-deferred-create-design.md` |
+| MiniArch.Core CommandStream | `kb-command-stream.md`（typed/wire 共用规则、录制期折叠、写出期预算、回滚时间线）、`kb-deferred-create-design.md` |
 | MiniArch.Core Query | `kb-query-invalidation.md`、`kb-parallel-query.md` |
 | 声明式查询层价值验证（非语言实现） | `kb-query-language-value.md`（QueryPlan.ValueLab 正反例 + GodBrave 实际查询、既有规则 IR 与编译摊销；区分优化层价值与 SQL 文本必要性） |
 | MiniArch.Core ChangeTracking | `kb-change-tracking.md`（World.Watch pull-event 模型：唯一值 watch `ChangeWatch<TComponent,TValue,THandler>` + TransitionWatch，Snapshot+Diff，共用 EntityVersionSet；为什么不是 push event） |

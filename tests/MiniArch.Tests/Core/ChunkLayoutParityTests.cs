@@ -28,7 +28,7 @@ public sealed class ChunkLayoutParityTests
     // that Submitted 300 creates (row by row) saw chunks [256, 45] while the
     // replica that Replayed the same delta saw one flat chunk [301].
     [Fact]
-    public async Task BUG_replayed_frame_reproduces_submitted_chunk_layout()
+    public void BUG_replayed_frame_reproduces_submitted_chunk_layout()
     {
         using var host = new World(initialArchetypeCapacity: InitialCapacity);
         host.Create(new Blob8K { Value = -1 });
@@ -38,7 +38,8 @@ public sealed class ChunkLayoutParityTests
             var e = stream.Create();
             stream.Add(e, new Blob8K { Value = i });
         }
-        var delta = await stream.SubmitAndSnapshotAsync();
+        var delta = stream.Snapshot();
+        Assert.True(stream.Submit());
 
         using var replica = new World(initialArchetypeCapacity: InitialCapacity);
         replica.Create(new Blob8K { Value = -1 });

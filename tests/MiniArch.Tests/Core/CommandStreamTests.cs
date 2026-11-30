@@ -331,65 +331,6 @@ public sealed class CommandStreamTests
     }
 
     [Fact]
-    public async Task SubmitAndSnapshotAsync_submits_and_returns_delta()
-    {
-        var world = new World();
-        var existing = world.Create(new Position(0, 0));
-        var stream = new CommandStream(world);
-
-        var created = stream.Create();
-        stream.Add(created, new Position(1, 2));
-        stream.Set(existing, new Position(3, 4));
-
-        var delta = await stream.SubmitAndSnapshotAsync();
-
-        // Changes applied to world
-        Assert.True(world.IsAlive(created));
-        Assert.True(world.TryGet(created, out Position p1));
-        Assert.Equal(new Position(1, 2), p1);
-        Assert.True(world.TryGet(existing, out Position p2));
-        Assert.Equal(new Position(3, 4), p2);
-
-        // Delta is replayable
-        var replica = new World();
-        var replicaExisting = replica.Create(new Position(0, 0));
-        new CommandStream(replica).Replay(delta);
-
-        Assert.True(replica.IsAlive(created));
-        Assert.True(replica.TryGet(existing, out Position rp));
-        Assert.Equal(new Position(3, 4), rp);
-    }
-
-    [Fact]
-    public async Task SubmitAndSnapshotAsync_returns_empty_for_empty_stream()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-
-        var delta = await stream.SubmitAndSnapshotAsync();
-        Assert.True(delta.IsEmpty);
-    }
-
-    [Fact]
-    public async Task SubmitAndSnapshotAsync_stream_reusable_after_call()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-
-        stream.Create();
-        await stream.SubmitAndSnapshotAsync();
-
-        // Should be able to use stream again
-        var e = stream.Create();
-        stream.Add(e, new Position(5, 6));
-        await stream.SubmitAndSnapshotAsync();
-
-        Assert.True(world.IsAlive(e));
-        Assert.True(world.TryGet(e, out Position p));
-        Assert.Equal(new Position(5, 6), p);
-    }
-
-    [Fact]
     public void Snapshot_excludes_created_destroyed_entity_from_delta()
     {
         var world = new World();
@@ -407,24 +348,6 @@ public sealed class CommandStreamTests
         Assert.Contains((DeltaOpKind.Release, created), ops);
         Assert.DoesNotContain((DeltaOpKind.Create, created), ops);
         // Should NOT be destroyed (it was never alive)
-        Assert.DoesNotContain((DeltaOpKind.Destroy, created), ops);
-    }
-
-    [Fact]
-    public async Task SubmitAndSnapshotAsync_excludes_created_destroyed_from_delta()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-
-        var created = stream.Create();
-        stream.Add(created, new Position(1, 2));
-        stream.Destroy(created);
-
-        var delta = await stream.SubmitAndSnapshotAsync();
-
-        var ops = delta.Ops();
-        Assert.Contains((DeltaOpKind.Reserve, created), ops);
-        Assert.Contains((DeltaOpKind.Release, created), ops);
         Assert.DoesNotContain((DeltaOpKind.Destroy, created), ops);
     }
 
@@ -565,7 +488,7 @@ public sealed class CommandStreamTests
     }
 
     [Fact]
-    public void BUG_snapshot_paths_reject_MaxFrameBytes_before_target_or_world_mutation()
+    public void BUG_snapshot_paths_reject_MaxFrameBytes_without_world_mutation_and_leave_target_empty()
     {
         Assert.Equal(8192, Unsafe.SizeOf<FrameBlob8K>());
 
@@ -578,84 +501,25 @@ public sealed class CommandStreamTests
 
         var target = new FrameDelta();
         target.AddDestroy(new Entity(42, 1));
-        var originalTarget = target.AsSpan().ToArray();
+        Assert.False(target.IsEmpty);
 
         var snapshotEx = Assert.Throws<InvalidOperationException>(stream.Snapshot);
         Assert.Contains("MaxFrameBytes", snapshotEx.Message);
         Assert.Equal(new Entity(1, 1), world.CreateEmpty());
         Assert.Equal(-1, world.Get<FrameBlob8K>(entity).Marker);
 
+        // The budget is enforced during emission, so an over-budget frame
+        // leaves the target empty rather than unchanged.
         snapshotEx = Assert.Throws<InvalidOperationException>(() => stream.SnapshotInto(target));
         Assert.Contains("MaxFrameBytes", snapshotEx.Message);
-        Assert.Equal(originalTarget, target.AsSpan().ToArray());
+        Assert.True(target.IsEmpty);
+        Assert.Equal(0, target.AsSpan().Length);
         Assert.Equal(new Entity(2, 1), world.CreateEmpty());
-        Assert.Equal(-1, world.Get<FrameBlob8K>(entity).Marker);
-
-        void SubmitOversizedFrame() => _ = stream.SubmitAndSnapshotIntoAsync(target);
-        var asyncEx = Assert.Throws<InvalidOperationException>(SubmitOversizedFrame);
-        Assert.Contains("MaxFrameBytes", asyncEx.Message);
-        Assert.Equal(originalTarget, target.AsSpan().ToArray());
-        Assert.Equal(new Entity(3, 1), world.CreateEmpty());
         Assert.Equal(-1, world.Get<FrameBlob8K>(entity).Marker);
 
         stream.Set(entity, new FrameBlob8K { Marker = 7 });
         Assert.True(stream.Submit());
         Assert.Equal(7, world.Get<FrameBlob8K>(entity).Marker);
-    }
-
-    [Fact]
-    public async Task BUG_real_id_budget_rejects_before_deferred_resolution()
-    {
-        Assert.Equal(8192, Unsafe.SizeOf<FrameBlob8K>());
-
-        static int VarintSize(int value)
-        {
-            if (value < 0) return 5;
-            if (value < 128) return 1;
-            if (value < 16384) return 2;
-            if (value < 2097152) return 3;
-            if (value < 268435456) return 4;
-            return 5;
-        }
-
-        // Real ids at and above 16,383 need a 3-byte encoded id. Deferred
-        // placeholders in this frame use only 1-2 bytes for their sequence.
-        // Fill the remaining budget with exact-size Set operations so the
-        // placeholder estimate fits but the resolved real-id wire does not.
-        const int realIdPadding = 16_383;
-        const int deferredCount = 5_000;
-        var placeholderBytes = 0;
-        for (var seq = 0; seq < deferredCount; seq++)
-            placeholderBytes += 5 + 2 * VarintSize(seq); // Reserve + empty Create
-
-        var componentType = Component<FrameBlob8K>.ComponentType;
-        var setWireBytes = 1 + 4 + VarintSize(componentType.Value) +
-            VarintSize(Unsafe.SizeOf<FrameBlob8K>()) + Unsafe.SizeOf<FrameBlob8K>();
-        var fillerCount = (FrameDelta.MaxFrameBytes - placeholderBytes) / setWireBytes;
-
-        using var world = new World();
-        for (var i = 0; i < realIdPadding; i++)
-            world.CreateEmpty();
-
-        var value = new FrameBlob8K { Marker = 7 };
-        var stream = new CommandStream(world, deferredEntities: true);
-        for (var i = 0; i < fillerCount; i++)
-        {
-            var entity = world.Create(value);
-            stream.Set(entity, value);
-        }
-        for (var i = 0; i < deferredCount; i++)
-            _ = stream.Create();
-
-        var countBefore = world.EntityCount;
-        var checksumBefore = world.CanonicalChecksum();
-        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
-            async () => await stream.SubmitAndSnapshotAsync());
-
-        Assert.Contains("MaxFrameBytes", ex.Message);
-        Assert.Equal(countBefore, world.EntityCount);
-        Assert.Equal(checksumBefore, world.CanonicalChecksum());
-        Assert.Equal(new Entity(countBefore, 1), world.CreateEmpty());
     }
 
     // ══════════════════════════════════════════════════════════—
@@ -1162,11 +1026,12 @@ public sealed class CommandStreamTests
     }
 
     // ══════════════════════════════════════════════════════════—
-    // SubmitAndSnapshotAsync deep scenarios
+    // Snapshot then Submit deep scenarios (authoritative host: emit the
+    // real-id frame, then apply it locally)
     // ══════════════════════════════════════════════════════════—
 
     [Fact]
-    public async Task SubmitAndSnapshotAsync_with_existing_entity_ops()
+    public void Snapshot_then_Submit_with_existing_entity_ops()
     {
         var world = new World();
         var e = world.Create(new Position(10, 20), new Velocity(5, 6));
@@ -1175,32 +1040,33 @@ public sealed class CommandStreamTests
         stream.Set(e, new Position(30, 40));
         stream.Remove<Velocity>(e);
 
-        var task = stream.SubmitAndSnapshotAsync();
+        var delta = stream.Snapshot();
+        Assert.True(stream.Submit());
         Assert.True(world.TryGet(e, out Position p));
         Assert.Equal(new Position(30, 40), p);
         Assert.False(world.TryGet<Velocity>(e, out _));
 
-        var delta = await task;
         Assert.Contains((DeltaOpKind.Set, e), delta.Ops());
         Assert.Contains((DeltaOpKind.Remove, e), delta.Ops());
     }
 
     [Fact]
-    public async Task SubmitAndSnapshotAsync_with_destroy()
+    public void Snapshot_then_Submit_with_destroy()
     {
         var world = new World();
         var e = world.Create(new Position(1, 2));
         var stream = new CommandStream(world);
 
         stream.Destroy(e);
-        var delta = await stream.SubmitAndSnapshotAsync();
+        var delta = stream.Snapshot();
+        Assert.True(stream.Submit());
 
         Assert.False(world.IsAlive(e));
         Assert.Equal(e, Assert.Single(delta.Ops(), op => op.Kind == DeltaOpKind.Destroy).Entity);
     }
 
     [Fact]
-    public async Task SubmitAndSnapshotAsync_delta_can_be_replayed_in_another_world()
+    public void Snapshot_then_Submit_delta_can_be_replayed_in_another_world()
     {
         var world = new World();
         var existing = world.Create(new Position(0, 0));
@@ -1211,7 +1077,8 @@ public sealed class CommandStreamTests
         stream.Add(created, new Velocity(3, 4));
         stream.Set(existing, new Position(99, 99));
 
-        var delta = await stream.SubmitAndSnapshotAsync();
+        var delta = stream.Snapshot();
+        Assert.True(stream.Submit());
 
         var replica = new World();
         var rExisting = replica.Create(new Position(0, 0));
@@ -1227,42 +1094,15 @@ public sealed class CommandStreamTests
     }
 
     [Fact]
-    public async Task SubmitAndSnapshotAsync_skips_existing_entity_commands_that_become_stale_before_consume()
-    {
-        var source = new World();
-        var replica = new World();
-
-        var sourceVictim = source.Create(new Position(1, 1));
-        var replicaVictim = replica.Create(new Position(1, 1));
-
-        var stream = new CommandStream(source);
-        stream.Set(sourceVictim, new Position(9, 9));
-
-        source.Destroy(sourceVictim);
-        var sourceRecycled = source.Create(new Position(2, 2));
-
-        replica.Destroy(replicaVictim);
-        var replicaRecycled = replica.Create(new Position(2, 2));
-
-        var delta = await stream.SubmitAndSnapshotAsync();
-        new CommandStream(replica).Replay(delta);
-
-        Assert.True(source.TryGet(sourceRecycled, out Position srcPosition));
-        Assert.True(replica.TryGet(replicaRecycled, out Position replicaPosition));
-        Assert.Equal(new Position(2, 2), srcPosition);
-        Assert.Equal(new Position(2, 2), replicaPosition);
-        AssertIdenticalWorlds(source, replica, "SubmitAndSnapshotAsync delayed stale existing Set should be skipped");
-    }
-
-    [Fact]
-    public async Task SubmitAndSnapshotAsync_with_clone_includes_clone_in_delta()
+    public void Snapshot_then_Submit_with_clone_includes_clone_in_delta()
     {
         var world = new World();
         var source = world.Create(new Position(1, 2), new Velocity(3, 4));
         var stream = new CommandStream(world);
 
         var clone = stream.Clone(source);
-        var delta = await stream.SubmitAndSnapshotAsync();
+        var delta = stream.Snapshot();
+        Assert.True(stream.Submit());
 
         Assert.True(world.IsAlive(clone));
         Assert.True(world.TryGet(clone, out Position cp));
@@ -1273,7 +1113,7 @@ public sealed class CommandStreamTests
     }
 
     [Fact]
-    public async Task SubmitAndSnapshotAsync_mixed_crud_scenario()
+    public void Snapshot_then_Submit_mixed_crud_scenario()
     {
         var world = new World();
         var entities = new Entity[50];
@@ -1295,7 +1135,8 @@ public sealed class CommandStreamTests
                 if ((i & 3) == 1) stream.Remove<Position>(e);
             }
         }
-        var delta = await stream.SubmitAndSnapshotAsync();
+        var delta = stream.Snapshot();
+        Assert.True(stream.Submit());
 
         Assert.False(world.IsAlive(entities[0])); // i=0 destroyed
         Assert.Equal(new Position(12, 22), world.TryGet(entities[2], out Position p2) ? p2 : default);
@@ -1303,26 +1144,7 @@ public sealed class CommandStreamTests
     }
 
     [Fact]
-    public async Task SubmitAndSnapshotAsync_stream_reusable_multiple_cycles()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-
-        for (var cycle = 0; cycle < 5; cycle++)
-        {
-            var e = stream.Create();
-            stream.Add(e, new Position(cycle, cycle + 1));
-            var delta = await stream.SubmitAndSnapshotAsync();
-
-            Assert.True(world.IsAlive(e));
-            Assert.True(world.TryGet(e, out Position p));
-            Assert.Equal(new Position(cycle, cycle + 1), p);
-            Assert.True(delta.HasEntity(e));
-        }
-    }
-
-    [Fact]
-    public async Task BUG_async_submit_preflights_invalid_component_before_worker_handoff()
+    public void BUG_Snapshot_then_Submit_invalid_component_frame_applies_partially_and_stream_recovers()
     {
         var world = new World();
         var existing = world.Create(new Position(1, 2));
@@ -1339,10 +1161,11 @@ public sealed class CommandStreamTests
         Assert.False(world.IsAlive(pending));
         Assert.False(world.TryGet<Velocity>(existing, out _));
 
-        // Zero-validation async submit throws synchronously at apply time, after
-        // materializing the pending entity (partial application).
-        void SubmitInvalidFrame() => _ = stream.SubmitAndSnapshotAsync();
-        var submitEx = Assert.Throws<InvalidOperationException>(SubmitInvalidFrame);
+        // Snapshot does not check component presence, so the frame is emitted;
+        // zero-validation Submit then throws at apply time, after materializing
+        // the pending entity (partial application).
+        _ = stream.Snapshot();
+        var submitEx = Assert.Throws<InvalidOperationException>(() => stream.Submit());
         Assert.Contains("does not have component", submitEx.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(2, world.EntityCount);
         Assert.True(world.IsAlive(pending));
@@ -1351,293 +1174,12 @@ public sealed class CommandStreamTests
 
         var replacement = stream.Create();
         stream.Add(replacement, new Velocity(7, 8));
-        var delta = await stream.SubmitAndSnapshotAsync();
+        var delta = stream.Snapshot();
+        Assert.True(stream.Submit());
 
         Assert.True(world.IsAlive(replacement));
         Assert.Equal(new Velocity(7, 8), world.Get<Velocity>(replacement));
         Assert.True(delta.HasEntity(replacement));
-    }
-
-    // ══════════════════════════════════════════════════════════—
-    // SubmitAndSnapshotIntoAsync — async submit+snapshot into existing target
-    // ══════════════════════════════════════════════════════════—
-
-    [Fact]
-    public async Task SubmitAndSnapshotIntoAsync_submits_and_writes_to_target()
-    {
-        var world = new World();
-        var existing = world.Create(new Position(0, 0));
-        var stream = new CommandStream(world);
-        var target = new FrameDelta();
-
-        var created = stream.Create();
-        stream.Add(created, new Position(1, 2));
-        stream.Set(existing, new Position(3, 4));
-
-        await stream.SubmitAndSnapshotIntoAsync(target);
-
-        // Changes applied to world
-        Assert.True(world.IsAlive(created));
-        Assert.True(world.TryGet(created, out Position p1));
-        Assert.Equal(new Position(1, 2), p1);
-        Assert.True(world.TryGet(existing, out Position p2));
-        Assert.Equal(new Position(3, 4), p2);
-
-        // Target contains the delta
-        Assert.True(target.OperationCount > 0);
-        Assert.True(target.HasEntity(created));
-
-        // Target is replayable
-        var replica = new World();
-        var replicaExisting = replica.Create(new Position(0, 0));
-        new CommandStream(replica).Replay(target);
-        Assert.True(replica.IsAlive(created));
-        Assert.True(replica.TryGet(existing, out Position rp));
-        Assert.Equal(new Position(3, 4), rp);
-    }
-
-    [Fact]
-    public async Task SubmitAndSnapshotIntoAsync_clears_target_for_empty_stream()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-        var target = new FrameDelta();
-
-        // Prime target with some data
-        var dummy = stream.Create();
-        stream.Add(dummy, new Position(1, 2));
-        await stream.SubmitAndSnapshotIntoAsync(target);
-        Assert.True(target.OperationCount > 0);
-        Assert.True(target.HasEntity(dummy));
-
-        // Clear stream and call again — target should be cleared
-        var stream2 = new CommandStream(world);
-        await stream2.SubmitAndSnapshotIntoAsync(target);
-        Assert.True(target.IsEmpty);
-    }
-
-    [Fact]
-    public async Task SubmitAndSnapshotIntoAsync_stream_reusable_after_call()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-        var target = new FrameDelta();
-
-        stream.Create();
-        await stream.SubmitAndSnapshotIntoAsync(target);
-
-        // Should be able to use stream again
-        var e = stream.Create();
-        stream.Add(e, new Position(5, 6));
-        await stream.SubmitAndSnapshotIntoAsync(target);
-
-        Assert.True(world.IsAlive(e));
-        Assert.True(world.TryGet(e, out Position p));
-        Assert.Equal(new Position(5, 6), p);
-    }
-
-    [Fact]
-    public async Task SubmitAndSnapshotIntoAsync_with_existing_entity_ops()
-    {
-        var world = new World();
-        var e = world.Create(new Position(10, 20), new Velocity(5, 6));
-        var stream = new CommandStream(world);
-        var target = new FrameDelta();
-
-        stream.Set(e, new Position(30, 40));
-        stream.Remove<Velocity>(e);
-
-        var task = stream.SubmitAndSnapshotIntoAsync(target);
-        Assert.True(world.TryGet(e, out Position p));
-        Assert.Equal(new Position(30, 40), p);
-        Assert.False(world.TryGet<Velocity>(e, out _));
-
-        await task;
-        Assert.Contains((DeltaOpKind.Set, e), target.Ops());
-        Assert.Contains((DeltaOpKind.Remove, e), target.Ops());
-    }
-
-    [Fact]
-    public async Task SubmitAndSnapshotIntoAsync_with_destroy()
-    {
-        var world = new World();
-        var e = world.Create(new Position(1, 2));
-        var stream = new CommandStream(world);
-        var target = new FrameDelta();
-
-        stream.Destroy(e);
-        await stream.SubmitAndSnapshotIntoAsync(target);
-
-        Assert.False(world.IsAlive(e));
-        Assert.Equal(e, Assert.Single(target.Ops(), op => op.Kind == DeltaOpKind.Destroy).Entity);
-    }
-
-    [Fact]
-    public async Task SubmitAndSnapshotIntoAsync_delta_can_be_replayed()
-    {
-        var world = new World();
-        var existing = world.Create(new Position(0, 0));
-        var stream = new CommandStream(world);
-        var target = new FrameDelta();
-
-        var created = stream.Create();
-        stream.Add(created, new Position(1, 2));
-        stream.Add(created, new Velocity(3, 4));
-        stream.Set(existing, new Position(99, 99));
-
-        await stream.SubmitAndSnapshotIntoAsync(target);
-
-        var replica = new World();
-        var rExisting = replica.Create(new Position(0, 0));
-        new CommandStream(replica).Replay(target);
-
-        Assert.True(replica.IsAlive(created));
-        Assert.True(replica.TryGet(created, out Position cp));
-        Assert.Equal(new Position(1, 2), cp);
-        Assert.True(replica.TryGet(created, out Velocity cv));
-        Assert.Equal(new Velocity(3, 4), cv);
-        Assert.True(replica.TryGet(rExisting, out Position ep));
-        Assert.Equal(new Position(99, 99), ep);
-    }
-
-    [Fact]
-    public async Task SubmitAndSnapshotIntoAsync_mixed_crud_scenario()
-    {
-        var world = new World();
-        var entities = new Entity[30];
-        for (var i = 0; i < 30; i++)
-            entities[i] = world.Create(new Position(i, i + 1));
-        var stream = new CommandStream(world);
-        var target = new FrameDelta();
-
-        for (var i = 0; i < 30; i++)
-        {
-            if ((i & 1) == 0)
-            {
-                stream.Set(entities[i], new Position(i + 10, i + 20));
-                if ((i & 7) == 0) stream.Destroy(entities[i]);
-            }
-            else
-            {
-                var e = stream.Create();
-                stream.Add(e, new Position(i + 30, i + 40));
-                if ((i & 3) == 1) stream.Remove<Position>(e);
-            }
-        }
-
-        await stream.SubmitAndSnapshotIntoAsync(target);
-        Assert.False(world.IsAlive(entities[0])); // i=0 destroyed
-        Assert.Equal(new Position(12, 22), world.TryGet(entities[2], out Position p2) ? p2 : default);
-        Assert.True(target.OperationCount > 0);
-    }
-
-    [Fact]
-    public async Task SubmitAndSnapshotIntoAsync_multiple_cycles_reuses_target()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-        var target = new FrameDelta();
-
-        for (var cycle = 0; cycle < 5; cycle++)
-        {
-            var e = stream.Create();
-            stream.Add(e, new Position(cycle, cycle + 1));
-            await stream.SubmitAndSnapshotIntoAsync(target);
-
-            Assert.True(world.IsAlive(e));
-            Assert.True(world.TryGet(e, out Position p));
-            Assert.Equal(new Position(cycle, cycle + 1), p);
-            Assert.True(target.HasEntity(e));
-        }
-    }
-
-    [Fact]
-    public async Task BUG_async_into_preflights_invalid_component_before_worker_handoff()
-    {
-        var world = new World();
-        var existing = world.Create(new Position(1, 2));
-        var stream = new CommandStream(world);
-        var target = new FrameDelta();
-
-        var seed = stream.Create();
-        stream.Add(seed, new Position(3, 4));
-        await stream.SubmitAndSnapshotIntoAsync(target);
-        var originalWire = target.AsSpan().ToArray();
-
-        var pending = stream.Create();
-        stream.Add(pending, new Velocity(5, 6));
-        stream.Set(existing, new Velocity(7, 8));
-
-        // Validate rejects atomically and leaves the target untouched.
-        var validateEx = Assert.Throws<InvalidOperationException>(() => stream.Validate());
-        Assert.Contains("does not have component", validateEx.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(originalWire, target.AsSpan().ToArray());
-        Assert.Equal(2, world.EntityCount);
-        Assert.False(world.IsAlive(pending));
-        Assert.False(world.TryGet<Velocity>(existing, out _));
-
-        // Zero-validation async submit throws at apply time. The worker has already
-        // overwritten the target with the invalid frame's delta (no longer guaranteed
-        // unchanged on failure), and the pending entity is materialized.
-        void SubmitInvalidFrame() => _ = stream.SubmitAndSnapshotIntoAsync(target);
-        var submitEx = Assert.Throws<InvalidOperationException>(SubmitInvalidFrame);
-        Assert.Contains("does not have component", submitEx.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.NotEqual(originalWire, target.AsSpan().ToArray());
-        Assert.Equal(3, world.EntityCount);
-        Assert.True(world.IsAlive(pending));
-        Assert.False(world.TryGet<Velocity>(existing, out _));
-        Assert.True(WorldValidator.Validate(world).IsValid);
-
-        var replacement = stream.Create();
-        stream.Add(replacement, new Velocity(9, 10));
-        await stream.SubmitAndSnapshotIntoAsync(target);
-
-        Assert.True(world.IsAlive(replacement));
-        Assert.Equal(new Velocity(9, 10), world.Get<Velocity>(replacement));
-        Assert.True(target.HasEntity(replacement));
-    }
-
-    [Fact]
-    public async Task SubmitAndSnapshotIntoAsync_with_clone_includes_clone_in_delta()
-    {
-        var world = new World();
-        var source = world.Create(new Position(1, 2), new Velocity(3, 4));
-        var stream = new CommandStream(world);
-        var target = new FrameDelta();
-
-        var clone = stream.Clone(source);
-        await stream.SubmitAndSnapshotIntoAsync(target);
-
-        Assert.True(world.IsAlive(clone));
-        Assert.True(world.TryGet(clone, out Position cp));
-        Assert.Equal(new Position(1, 2), cp);
-        Assert.True(target.HasEntity(clone));
-    }
-
-    [Fact]
-    public async Task SubmitAndSnapshotIntoAsync_overlapping_tasks_stay_correct()
-    {
-        // Caller does NOT await between frames: previous task may still be running
-        // when the next SubmitAndSnapshotIntoAsync fires. Must not corrupt state.
-        var world = new World();
-        var stream = new CommandStream(world);
-        var targets = new FrameDelta[5];
-
-        var tasks = new List<Task>();
-        for (var i = 0; i < 5; i++)
-        {
-            var e = world.CreateEmpty();
-            stream.Add(e, new Position(i, i));
-            stream.Destroy(e);
-            targets[i] = new FrameDelta();
-            tasks.Add(stream.SubmitAndSnapshotIntoAsync(targets[i]));
-        }
-
-        for (var i = 0; i < tasks.Count; i++)
-        {
-            await tasks[i];
-            Assert.True(targets[i].OperationCount > 0);
-        }
     }
 
     // ══════════════════════════════════════════════════════════—
@@ -2389,130 +1931,6 @@ public sealed class CommandStreamTests
         Assert.Equal(expected.TryGet(entity, out Health sh), actual.TryGet(entity, out Health rh));
         if (expected.TryGet(entity, out sh)) Assert.Equal(sh, rh);
 
-    }
-
-    [Fact]
-    public async Task SubmitAndSnapshotAsync_reuses_frozen_state_in_steady_state()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-
-        async Task RunFrameAsync()
-        {
-            var e = world.CreateEmpty();
-            stream.Destroy(e);
-            await stream.SubmitAndSnapshotAsync();
-        }
-
-        // Prime: frame 1 allocates the first FrozenState; frame 2 reclaims it
-        // and starts reusing it as the spare. After frame 2 the active frozen
-        // is the same object that will be recycled for every subsequent frame.
-        await RunFrameAsync();
-        await RunFrameAsync();
-
-        // After steady state the two FrozenState objects alternate roles
-        // every frame. Their Stores arrays also alternate. Verify that no
-        // new Stores array is allocated after frame 2 (count ≤ 2).
-        var field = typeof(CommandStream).GetField("_frozen", BindingFlags.Instance | BindingFlags.NonPublic);
-        var storesField = typeof(CommandStream).GetNestedType("FrozenState", BindingFlags.NonPublic)?.GetField("Stores");
-        var observed = new List<object?>();
-
-        object? GetStores()
-        {
-            var frozenObj = field?.GetValue(stream);
-            return storesField?.GetValue(frozenObj);
-        }
-
-        for (var i = 0; i < 5; i++)
-        {
-            observed.Add(GetStores());
-            await RunFrameAsync();
-        }
-        observed.Add(GetStores());
-
-        var distinct = observed.Distinct().ToList();
-        Assert.True(distinct.Count <= 2,
-            $"Expected ≤ 2 distinct Stores arrays (object swap recycles 2), got {distinct.Count}");
-    }
-
-    [Fact]
-    public async Task SubmitAndSnapshotAsync_overlapping_tasks_stay_correct()
-    {
-        // Caller does NOT await between frames: previous task may still be running
-        // when the next SubmitAndSnapshotAsync fires. We must not corrupt state.
-        var world = new World();
-        var stream = new CommandStream(world);
-
-        var tasks = new List<Task<FrameDelta>>();
-        for (var i = 0; i < 5; i++)
-        {
-            var e = world.CreateEmpty();
-            stream.Add(e, new Position(i, i));
-            stream.Destroy(e);
-            tasks.Add(stream.SubmitAndSnapshotAsync());
-        }
-
-        foreach (var t in tasks)
-        {
-            var delta = await t;
-            Assert.True(delta.OperationCount > 0);
-        }
-    }
-
-    [Fact]
-    public void CommandStream_state_fields_are_explicitly_classified_for_async_handoff()
-    {
-        var allFields = typeof(CommandStream).GetFields(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)
-            .Select(f => f.Name)
-            .ToHashSet();
-
-        var nonSwapped = new HashSet<string>
-        {
-            "_world",
-            "_deferredEntities",
-            "_pendingTask",
-            "_lastCreated",
-            "_lastCreatedBatch",
-            "_deferredSeq",
-            "_pendingBatchDeferredArr",
-            "_pendingBatchDeferredEpoch",
-            "_resolveMapPool",
-            "_pendingBatchMin",
-            "_pendingBatchMax",
-            "_batchCompTotal",
-            "_batchBufLen",
-            "_submitEpoch",
-            "_maskCache",
-            "_maskCacheCount",
-            "_lastMask",
-            "_lastMaskArchetype",
-            "_lastStoreId0",
-            "_lastStore0",
-            "_lastStoreId1",
-            "_lastStore1",
-            "_hasStoreCommands",
-            "_trackedBySeq",
-            "_trackedMaxSeq",
-            "_replayTrackedBySeq",
-            "_replayTrackedMaxSeq",
-            "_pendingReplay",
-            "_preflightGenerations",
-            "_preflightPresence",
-            "_preflightEpoch",
-            "_frameTimeline",
-        };
-
-        // _frozen and _spareFrozen are the two halves of the state-object swap;
-        // _pendingFrozen holds the in-flight task's snapshot.
-        var swapped = new HashSet<string>
-        {
-            "_frozen",
-            "_spareFrozen",
-            "_pendingFrozen",
-        };
-
-        var unclassified = allFields.Where(f => !nonSwapped.Contains(f) && !swapped.Contains(f)).ToList();
-        Assert.Empty(unclassified);
     }
 
     [Fact]
@@ -3491,49 +2909,6 @@ public sealed class DeferredCreateTests
         Assert.Equal(originalWire, target.AsSpan().ToArray());
     }
 
-    [Fact]
-    public void BUG_async_snapshot_rejects_cancelled_embedded_placeholder_before_handoff()
-    {
-        using var world = new World();
-        var stream = MakeStream(world);
-
-        var owner = stream.Create();
-        var referenced = stream.Create();
-        stream.Add(owner, new Linked(0, referenced));
-        stream.Destroy(referenced);
-
-        void SubmitInvalidFrame() => _ = stream.SubmitAndSnapshotAsync();
-        var ex = Assert.Throws<InvalidOperationException>(SubmitInvalidFrame);
-        Assert.Contains("cancelled or unknown placeholder", ex.Message);
-
-        var next = world.CreateEmpty();
-        Assert.Equal(new Entity(0, 1), next);
-    }
-
-    [Fact]
-    public async Task BUG_async_real_id_delta_omits_cancelled_deferred_batches()
-    {
-        using var source = new World();
-        using var replica = new World();
-        var stream = MakeStream(source);
-
-        var cancelled = stream.Create();
-        stream.Destroy(cancelled);
-        var live = stream.Create();
-        stream.Add(live, new Health(42));
-
-        var delta = await stream.SubmitAndSnapshotAsync();
-        delta.Validate();
-
-        // The async API emits a real-id delta. A cancelled placeholder never
-        // reserved a source-world id, so emitting Reserve+Release for it would
-        // advance only the replica allocator and make the following real Reserve fail.
-        Assert.False(delta.HasEntity(cancelled));
-        new CommandStream(replica).Replay(delta);
-
-        Assert.Equal(source.CanonicalChecksum(), replica.CanonicalChecksum());
-        Assert.Equal(source.CreateEmpty(), replica.CreateEmpty());
-    }
     [Fact]
     public void BUG_cancelled_placeholder_in_superseded_pending_value_is_ignored()
     {

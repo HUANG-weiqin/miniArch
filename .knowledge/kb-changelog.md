@@ -34,6 +34,22 @@ updated: 2026-11-30
 
 - 旧条目里的符号、测试数和性能数字是当时的快照，可能已改名、删除或被后来的测量推翻；引用前先到模块页或代码里确认。
 
+## 2026-11-30 CommandStream 第二轮简化（未发版，仍算 8.x Unreleased）
+
+- 范围与状态：分支 `refactor/commandstream-simplify`，基于 `dd3fd74`。所有者要求“删！不过按版本8来算，不升版本”，所以 Breaking 记在 `CHANGELOG.md` 的 `## Unreleased` 下，不改 `VersionPrefix`。
+- 为什么：从设计目的重新审视 CommandStream 后，三段帧表示（pending 链 / typed store / destroy）本身是对的，复杂度来自外挂：async submit+snapshot 及其 `FrozenState` 双缓冲、为 async 存在的整帧预算预检（sink 抽象、上界估算、placeholder 最大宽度计费）、五处各自做的 last-wins 去重。
+- 改了什么（详见 `kb-command-stream.md`）：
+  - 删除 `SubmitAndSnapshotAsync`/`SubmitAndSnapshotIntoAsync`、`FrozenState`；帧状态直接是 `CommandStream` 字段。权威 host 改为 `SnapshotInto` + `Submit`。
+  - 删除 FrameDelta 预算预检，改为每个 `Add*` 写前整条 op 检查一次；超预算 `SnapshotInto` 让 target 变空。
+  - pending 实体的组件在录制时折叠（每类型一个节点），删除 `DeduplicateBatchChain`、`HasNewerEffectiveComponentType`、`SortAndDeduplicateComponents`、`BatchedComponent.Removed`。
+  - 设计取舍记在 `kb-design-rationale.md` §2.12 / §3.14 / §4，测试退役与改名记在 `kb-code-review-findings.md`。
+- 明确跳过：第二步“Replay 复用 Submit 的批量 apply”留待数据决定。“Submit 直接 Replay 自己的 delta”已否决（慢 4–5 倍）。
+- 验证：
+  - 字节 oracle（4800 个随机帧，real-id 与 deferred 两种模式）：Snapshot 字节与重构前逐字节相同，Submit/Replay checksum 0 处不一致。
+  - 全量测试 1060/1060。
+  - soak（seed 111 2 万帧、sweep 20、determinism）、lockstep soak（seed 111 1 万帧、sweep 10、determinism）、BulletLockstep slice 2–9 均通过。
+  - Hero 门禁通过；交错 A/B 无回退，创建帧快 13–53%，编码快 23–41%，数据见 `kb-command-stream.md`“2026-11-30 第二轮简化 A/B”。
+
 ## 2026-11-30 发布 MiniArch 8.0.0
 
 - 审阅分支 `review/core-optimizations-20261130` 以 merge commit `a31f188` 合入 `main`，三轮审阅（wave 1、wave 2/3 及合并后最终审阅）的全部改动作为 **8.0.0** 发布：大量 Breaking（见 `CHANGELOG.md` 8.0.0），所以升主版本。

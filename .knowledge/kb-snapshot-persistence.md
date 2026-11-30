@@ -185,15 +185,15 @@ world.RestoreState(ring[3]);
 ring[4].Dispose();
 ```
 
-`WorldStateSnapshot` 不包含 `CommandStream` pending batch、typed stores、placeholder sequence 或 async frozen state。
+`WorldStateSnapshot` 不包含 `CommandStream` pending batch、typed stores、placeholder sequence。
 
 ### 公开合同：Capture 的 reservation 边界与 Restore 的命令时间线
 
 以 `docs/api.md` 的 [Rollback contract](../docs/api.md#contract-commandstream-frames-across-capturestate-and-restorestate) 为调用方合同。`CaptureState()` 只在 World 仍有 real-id reservation（`_reservedCount != 0`）时抛 `InvalidOperationException`；它在租借 pooled payload 之前拒绝，不回收已有 snapshot。纯 Set、deferred-only、已取消且不占用 reservation 的 draft 可以捕获，但 `WorldStateSnapshot` 不保存它们。
 
-成功的 `RestoreState()` 推进 World 的命令时间线，不把该时间线写入 snapshot/wire。已有录制帧若带旧时间线，`Validate`、`Submit`、`Snapshot`、`SnapshotInto`、两条 async consume 入口，以及继续预留/Clone/取消 pending entity 会拒绝；普通 existing-entity Add/Set/Remove 仍可 append，但不能使旧帧可消费，即使目标实体仍存活也不能重放旧 intent。空 stream 可继续使用；失败或空操作不会把一个空 stream 绑定到旧时间线。`Clear()` 检测旧帧后只丢弃本地 buffers，不再向已恢复 World 释放旧 reservation，因此同一 stream 可清理后重新录制，而不必重新构造。`Snapshot` → `Clear` → own `Replay(delta, resolveSlots: true)` 可在历史兼容时解析本 stream 追踪的 slots。
+成功的 `RestoreState()` 推进 World 的命令时间线，不把该时间线写入 snapshot/wire。已有录制帧若带旧时间线，`Validate`、`Submit`、`Snapshot`、`SnapshotInto`，以及继续预留/Clone/取消 pending entity 会拒绝；普通 existing-entity Add/Set/Remove 仍可 append，但不能使旧帧可消费，即使目标实体仍存活也不能重放旧 intent。空 stream 可继续使用；失败或空操作不会把一个空 stream 绑定到旧时间线。`Clear()` 检测旧帧后只丢弃本地 buffers，不再向已恢复 World 释放旧 reservation，因此同一 stream 可清理后重新录制，而不必重新构造。`Snapshot` → `Clear` → own `Replay(delta, resolveSlots: true)` 可在历史兼容时解析本 stream 追踪的 slots。
 
-异步 API 在返回 task 前同步 apply；编码历史 delta 的 worker 可跨 `RestoreState()` 完成。一个 `_pendingTask` 字段不等于全部在途 worker。显式 Replay 历史 delta 仍允许，是否与当前 World allocator/历史兼容由调用方保证；跨 Restore 保留的 `Entity`、ref、span、`EntitySlot.Value` 不保证安全。
+（async submit+snapshot 已于 2026-11-30 删除，不再有跨 `RestoreState()` 的在途编码 worker。）显式 Replay 历史 delta 仍允许，是否与当前 World allocator/历史兼容由调用方保证；跨 Restore 保留的 `Entity`、ref、span、`EntitySlot.Value` 不保证安全。
 
 旧版 2026-09-27 的外部 probe 曾复现旧 stream 静默重放与 stale `Clear()` 重复释放；那是添加时间线/安全清理之前的历史缺陷，不是当前行为。World 侧仍能恢复 `Checksum()` / `CanonicalChecksum()` / alive 集 / free-list 顺序；restore 留下的空 archetype 不进 canonical 内容。
 

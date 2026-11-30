@@ -15,7 +15,6 @@ public enum CommandBufferEngine
 {
     MiniCommandBuffer,
     MiniSyncSnapshot,
-    MiniAsyncSubmitSnapshot,
     Arch,
 }
 
@@ -139,7 +138,7 @@ public static class CommandBufferThroughputRunner
         output.WriteLine($"DurationSeconds: {duration.TotalSeconds:F0}, Warmup: {warmupCount}, Repeat: {repeatCount}");
         output.WriteLine();
 
-        var engines = new[] { CommandBufferEngine.MiniCommandBuffer, CommandBufferEngine.MiniSyncSnapshot, CommandBufferEngine.MiniAsyncSubmitSnapshot, CommandBufferEngine.Arch };
+        var engines = new[] { CommandBufferEngine.MiniCommandBuffer, CommandBufferEngine.MiniSyncSnapshot, CommandBufferEngine.Arch };
 
         output.WriteLine($"{"Case",-28} {"Engine",-22} {"Median ops/s",14} {"Best ops/s",14}");
         output.WriteLine(new string('-', 80));
@@ -167,7 +166,6 @@ public static class CommandBufferThroughputRunner
 
             var mini = results.FirstOrDefault(r => r.Engine == CommandBufferEngine.MiniCommandBuffer);
             var arch = results.FirstOrDefault(r => r.Engine == CommandBufferEngine.Arch);
-            var miniAsync = results.FirstOrDefault(r => r.Engine == CommandBufferEngine.MiniAsyncSubmitSnapshot);
             var miniSync = results.FirstOrDefault(r => r.Engine == CommandBufferEngine.MiniSyncSnapshot);
 
             if (mini.Detail is not null && arch.Detail is not null)
@@ -180,12 +178,6 @@ public static class CommandBufferThroughputRunner
             {
                 var syncVsMini = ((miniSync.Median - mini.Median) / mini.Median) * 100d;
                 output.WriteLine($"  Sync+Snp vs Mini Submit: {syncVsMini:+0.0;-0.0;0.0}%");
-            }
-
-            if (miniAsync.Detail is not null && miniSync.Detail is not null)
-            {
-                var asyncVsSync = ((miniAsync.Median - miniSync.Median) / miniSync.Median) * 100d;
-                output.WriteLine($"  Async vs Sync+Snp: {asyncVsSync:+0.0;-0.0;0.0}%");
             }
 
             output.WriteLine();
@@ -285,7 +277,6 @@ public static class CommandBufferThroughputRunner
         {
             CommandBufferEngine.MiniCommandBuffer => ExecuteMini(scenario, entityCount, duration, warmupCount, cancellationToken),
             CommandBufferEngine.MiniSyncSnapshot => ExecuteMiniSyncSnapshot(scenario, entityCount, duration, warmupCount, cancellationToken),
-            CommandBufferEngine.MiniAsyncSubmitSnapshot => ExecuteMiniAsync(scenario, entityCount, duration, warmupCount, cancellationToken),
             CommandBufferEngine.Arch => ExecuteArch(scenario, entityCount, duration, warmupCount, cancellationToken),
             _ => throw new ArgumentOutOfRangeException(nameof(engine))
         };
@@ -321,36 +312,6 @@ public static class CommandBufferThroughputRunner
         }
 
         return new CommandBufferRunResult(CommandBufferEngine.MiniSyncSnapshot, iterations, totalElapsed);
-    }
-
-    private static CommandBufferRunResult ExecuteMiniAsync(
-        CommandBufferBenchmarkScenario scenario, int entityCount, TimeSpan duration, int warmupCount, CancellationToken cancellationToken)
-    {
-        for (var w = 0; w < warmupCount; w++)
-        {
-            var warmupState = CommandBufferBenchmarkScenarioFactory.CreateMiniSharedState(scenario, entityCount);
-            var buffer = new CommandStream(warmupState.World);
-            CommandBufferBenchmarkScenarioFactory.RecordMiniSharedScenario(buffer, warmupState, scenario);
-            buffer.SubmitAndSnapshotAsync().Wait();
-        }
-
-        var iterations = 0L;
-        var totalElapsed = TimeSpan.Zero;
-
-        while (totalElapsed < duration)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var state = CommandBufferBenchmarkScenarioFactory.CreateMiniSharedState(scenario, entityCount);
-            var buffer = new CommandStream(state.World);
-            var sw = Stopwatch.StartNew();
-            CommandBufferBenchmarkScenarioFactory.RecordMiniSharedScenario(buffer, state, scenario);
-            buffer.SubmitAndSnapshotAsync().Wait();
-            sw.Stop();
-            totalElapsed += sw.Elapsed;
-            iterations++;
-        }
-
-        return new CommandBufferRunResult(CommandBufferEngine.MiniAsyncSubmitSnapshot, iterations, totalElapsed);
     }
 
     private static CommandBufferRunResult ExecuteArch(
@@ -398,7 +359,6 @@ public static class CommandBufferThroughputRunner
     {
         CommandBufferEngine.MiniCommandBuffer => "Mini Submit",
         CommandBufferEngine.MiniSyncSnapshot => "Mini Sync+Snp",
-        CommandBufferEngine.MiniAsyncSubmitSnapshot => "Mini Async+Snp",
         CommandBufferEngine.Arch => "Arch CommandBuffer",
         _ => engine.ToString()
     };
@@ -494,7 +454,7 @@ public static class CommandBufferThroughputRunner
         const int batchSize = 30;
         var scenarios = new[] { CommandBufferBenchmarkScenario.DenseExisting, CommandBufferBenchmarkScenario.MixedScript };
 
-        output.WriteLine("=== Snapshot Diagnostic: Submit vs Submit+Snapshot vs SubmitAndSnapshotAsync ===");
+        output.WriteLine("=== Snapshot Diagnostic: Submit vs Snapshot+Submit ===");
         output.WriteLine($"EntityCount: {entityCount}, Warmup: {warmupCount}, Batch: {batchSize}");
         output.WriteLine();
 
@@ -515,17 +475,10 @@ public static class CommandBufferThroughputRunner
                 CommandBufferBenchmarkScenarioFactory.RecordMiniSharedScenario(cb, ws, scenario);
                 cb.Snapshot();
                 cb.Submit();
-
-                ws = CommandBufferBenchmarkScenarioFactory.CreateMiniSharedState(scenario, entityCount);
-                cb = new CommandStream(ws.World);
-                CommandBufferBenchmarkScenarioFactory.RecordMiniSharedScenario(cb, ws, scenario);
-                cb.SubmitAndSnapshotAsync().Wait();
             }
 
             double submitOnlyMs = 0;
             double submitSnapshotMs = 0;
-            double asyncSyncMs = 0;
-            double asyncTotalMs = 0;
 
             for (var i = 0; i < batchSize; i++)
             {
@@ -552,27 +505,12 @@ public static class CommandBufferThroughputRunner
                     submitSnapshotMs += sw.Elapsed.TotalMilliseconds;
                 }
 
-                {
-                    var state = CommandBufferBenchmarkScenarioFactory.CreateMiniSharedState(scenario, entityCount);
-                    var buffer = new CommandStream(state.World);
-                    CommandBufferBenchmarkScenarioFactory.RecordMiniSharedScenario(buffer, state, scenario);
-                    var sw = Stopwatch.StartNew();
-                    var task = buffer.SubmitAndSnapshotAsync();
-                    var syncMs = sw.Elapsed.TotalMilliseconds;
-                    task.Wait();
-                    sw.Stop();
-                    asyncSyncMs += syncMs;
-                    asyncTotalMs += sw.Elapsed.TotalMilliseconds;
-                }
             }
 
             var snapshotOverhead = submitSnapshotMs - submitOnlyMs;
-            var asyncOverhead = asyncSyncMs - submitOnlyMs;
 
             output.WriteLine($"  Submit only:        {submitOnlyMs / batchSize:F3} ms avg");
             output.WriteLine($"  Submit + Snapshot:  {submitSnapshotMs / batchSize:F3} ms avg  (snapshot overhead: +{snapshotOverhead / batchSize:F3} ms)");
-            output.WriteLine($"  Async sync path:    {asyncSyncMs / batchSize:F3} ms avg  (async overhead: +{asyncOverhead / batchSize:F3} ms)");
-            output.WriteLine($"  Async total (await):{asyncTotalMs / batchSize:F3} ms avg");
             output.WriteLine();
         }
     }

@@ -585,7 +585,7 @@ M2.3 的注释**已添加**（之前 commit 已更新 `RemoveFromFreeList` 和 `
 - **改法**：加 `ArgumentNullException.ThrowIfNull(delta)`
 - **热路径**：❌ Replay 冷路径
 
-##### M9.5 `CommandStream.SubmitAndSnapshotIntoAsync(FrameDelta)` null 参数
+##### M9.5 `CommandStream.SubmitAndSnapshotIntoAsync(FrameDelta)` null 参数（2026-11-30 起该 API 已删除）
 
 - **位置**：`CommandStream.Submit.cs`
 - **问题**：`target.Clear()` 前无 null 检查

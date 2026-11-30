@@ -38,8 +38,6 @@ class: MiniArch.Core.CommandStream
   Method: Snapshot() -> MiniArch.Core.FrameDelta
   Method: SnapshotInto(MiniArch.Core.FrameDelta target) -> System.Void
   Method: Submit() -> System.Boolean
-  Method: SubmitAndSnapshotAsync() -> System.Threading.Tasks.Task<MiniArch.Core.FrameDelta>
-  Method: SubmitAndSnapshotIntoAsync(MiniArch.Core.FrameDelta target) -> System.Threading.Tasks.Task
   Method: Track(MiniArch.Entity entity) -> MiniArch.Core.EntitySlot
   Method: Validate() -> System.Void
 struct: MiniArch.Core.EntityAccessor

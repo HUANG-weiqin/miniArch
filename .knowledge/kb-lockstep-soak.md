@@ -15,7 +15,7 @@ updated: 2026-11-30
   - 每帧：每 host record 随机 op → Snapshot 出 placeholder delta → Clear（relay 模式不 Submit）→ 所有 host 按固定 hostId 顺序串行 Replay 全部 N 个 delta；checksum 默认每帧比对，长跑可降频且最终帧强制比对
   - 与单 host soak 互补；当前六阶段为 WarmUp (10%)、StableMutate (30%)、MigrationStorm (15%)、ComponentChurn (15%)、AllocatorChurn (20%)、Cooldown (10%)，六种 op 为 Create/Destroy/Add/Set/Remove/单实体 Clone；旧 `HierarchyStress` 与层级 op 已退役（见 `kb-soak-test.md`）
 - 这个测试**负责验证**：
-  - placeholder 模式（`deferredEntities: true`）整条分支（`CreateDeferredImpl` / `VisitPendingEntities` + `WriterSink` 的 placeholder 分支 / `EnsureReplayReservation` / `_replayPlaceholderMap` 生命周期）的长期稳定性
+  - placeholder 模式（`deferredEntities: true`）整条分支（`CreateDeferredImpl` / `EmitPendingEntities` 的 placeholder 分支 / `EnsureReplayReservation` / `_replayPlaceholderMap` 生命周期）的长期稳定性
   - N 个 delta 交错 Replay 时 **id allocator / free-list 跨 host 收敛**（B5/B6 类 cancel+reorder 分歧在多 host 下的表现）
   - 直接 Create 的 `CompRef(Entity Target)` 自引用 placeholder 在 host[0] 上解析为自身 real id；其他 host 由 checksum 收敛覆盖，但这不是任意引用关系的完整 oracle
 - 这个测试**不负责**：
@@ -29,7 +29,7 @@ updated: 2026-11-30
 |------|------|------|
 | **拓扑** | 1 source + 1 shadow | N host（默认 4，可配 2/8） |
 | **id 模式（构造参数）** | `deferredEntities: false`（默认） | `deferredEntities: true` |
-| **源路径** | source 走同步 Submit 或 `SubmitAndSnapshotAsync()` | 所有 host 走 `Snapshot()` + `Clear()`（relay，不 Submit） |
+| **源路径** | source 走 `SnapshotInto` + `Submit()`（`--async` 模式 2026-11-30 随 async API 删除） | 所有 host 走 `Snapshot()` + `Clear()`（relay，不 Submit） |
 | **副本路径** | shadow 走 `Replay()` | 所有 host（含产生者自己）走 `Replay()` |
 | **验证的性质** | 同一 host 两条代码路径收敛 | N host 全 Replay 路径收敛 |
 | **delta 交错** | 单 delta | N delta 每帧按 hostId 顺序串行 replay |
@@ -167,7 +167,7 @@ v1 实现为了让烟跑 PASS 犯了三个错，**让"PASS"变成"测得不够�
 
 - **mutation model 仅 host[0] 的 CompA/CompB 与直接 Create 自引用**：直接 create/单实体 clone 从 intent 建模，只有直接 Create 的 `CompRef.Target` 校验自引用；旧递归 clone child 的观察边界已退役。不能宣称完整独立 Ref/World oracle；它用于补抓所有 host 同步算错的 mutation/presence bug。
 - **real-entity 跨 host 操作未覆盖**：见决策 #2，这是设计选择不是缺陷（合法用法走确定性系统）。
-- **SubmitAndSnapshotAsync / Authority+Mirror 路径未覆盖**：本工具只测 P2P placeholder 模式。Authority 拓扑的 fuzz 是后续工作（BulletLockstep Slice 8 有手工覆盖）。
+- **Authority+Mirror 路径未覆盖**：本工具只测 P2P placeholder 模式。Authority 拓扑的 fuzz 是后续工作（BulletLockstep Slice 8 有手工覆盖）。
 - **EntityFieldResolver 组件字段自动解析**：本工具的 `CompRef(Entity Target)` 覆盖直接 Create 的同帧自引用解析与 host0 定点 oracle；不覆盖任意跨实体/跨 host real target。另有 `NetworkSyncTests.T8_Entity_field_placeholder_resolves_across_hosts` 定点测试。
 
 ## 用法
@@ -216,7 +216,7 @@ dotnet run -c Release --project tools/lockstep-soak/MiniArch.LockstepSoak -- --f
 任何改动下列路径的变更，**发布前必须跑本工具的矩阵**（正确性门禁，区别于 `HeroComing.Perf` 的性能门禁）：
 - `CommandStream`（record / Snapshot / Submit / Clear）
 - `CommandStream.Replay` / internal `World.ReplayCore` / `EnsureReplayReservation`
-- placeholder 模式相关分支（`CreateDeferredImpl` / `VisitPendingEntities` 的 placeholder 写出 / `_replayPlaceholderMap`）
+- placeholder 模式相关分支（`CreateDeferredImpl` / `EmitPendingEntities` 的 placeholder 写出 / `_replayPlaceholderMap`）
 - `EntityFieldResolver`（placeholder 字段自动解析）
 
 最小门禁跑：

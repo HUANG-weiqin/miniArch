@@ -235,10 +235,8 @@ appended to typed stores and consumed as one deterministic batch.
 | `Validate()` | Check placeholder/layout and component-presence contracts without mutating the `World` |
 | `Submit()` | Apply recorded changes synchronously; apply-time contract failures may leave earlier commands applied |
 | `Snapshot()` | Produce a budget-valid `FrameDelta` without applying; semantic validation is opt-in |
-| `SnapshotInto(FrameDelta)` | Produce into a reusable target; mandatory guard/budget failure leaves the target unchanged |
+| `SnapshotInto(FrameDelta)` | Produce into a reusable target; an over-budget frame leaves the target empty, every other rejection leaves it unchanged |
 | `Replay(FrameDelta, Boolean)` | Apply a delta to produce identical state; `true` resolves the `EntitySlot`s this stream tracked in the frame its last `Snapshot()` + `Clear()` produced. Pass `true` only for that own delta: placeholder numbers restart at 0 on every stream, so on a peer's delta it binds your slots to the peer's entities |
-| `SubmitAndSnapshotAsync()` | Submit synchronously and build a real-id delta in a worker; mandatory guards/budget run before handoff |
-| `SubmitAndSnapshotIntoAsync(FrameDelta)` | Reusable-target variant; after worker handoff, target content is undefined on failure |
 | `Clear()` | Discard recorded commands without applying |
 | `new CommandStream(World, Boolean deferredEntities = false)` | Bind a stream to a world; `deferredEntities: true` fixes it to placeholder entity IDs for lockstep mode |
 
@@ -247,17 +245,28 @@ recorded frame. A successful `RestoreState()` invalidates any still-recorded fra
 timeline; consumption and further reservation/Clone/pending cancellation reject it until
 `Clear()` discards it. The same stream can then record a new frame. See [Rollback contract](#contract-commandstream-frames-across-capturestate-and-restorestate).
 
-`Submit`, `Snapshot`, and the async consume APIs do **not** implicitly run
+**Authority + mirrors.** A host that applies a frame and forwards it to mirror worlds records on
+a real-id stream (`new CommandStream(world)`), calls `SnapshotInto(delta)` (or `Snapshot()`) and
+then `Submit()`; each mirror that started from the same empty World replays the delta. The
+producer never replays its own real-id delta: it still holds those reservations, and `Replay`
+rejects it. A `deferredEntities: true` stream produces only placeholder deltas.
+
+`Submit`, `Snapshot`, and `SnapshotInto` do **not** implicitly run
 component-presence validation. Call `Validate()` explicitly before
 consuming when fail-before-mutation semantics are required for that contract.
 `Validate()` does not cover pending-slot invariants or FrameDelta budgets; those remain
-consume-time checks. Failed Submit/async calls still discard the frame and can release real-id
+consume-time checks. Failed Submit calls still discard the frame and can release real-id
 reservations made during recording; this is not a promise of allocator rollback. The resulting typed apply and wire emit
 share the same prepared Create → Component Ops → Destroy ordering. Mandatory
-explicit/embedded Entity-reference, layout, and frame-budget guards still run before
-deferred-id resolution or async worker handoff. These checks do not make Submit transactional:
+explicit/embedded Entity-reference and layout guards still run before
+deferred-id resolution. These checks do not make Submit transactional:
 without explicit presence validation, later apply-time failures may leave earlier commands
-applied, and an async reusable target is undefined once its worker has started.
+applied.
+
+`Snapshot` and `SnapshotInto` reject a frame that exceeds `FrameDelta.MaxFrameBytes` or
+`FrameDelta.MaxOpsPerFrame` while emitting it: each FrameDelta write checks the whole operation
+before writing. No Snapshot rejection mutates the World. `SnapshotInto` leaves its target
+**empty** after an over-budget rejection and **unchanged** after every other rejection.
 
 ### Embedded Entity component contract
 
@@ -338,7 +347,7 @@ are not part of the checkpoint.
 
 A successful `RestoreState()` advances the World's command timeline. A stream with an active
 frame recorded on the old timeline rejects `Validate()`, `Submit()`, `Snapshot()`,
-`SnapshotInto()`, both async consume entries, further reservation/Clone, and cancellation
+`SnapshotInto()`, further reservation/Clone, and cancellation
 of a pending entity with `InvalidOperationException`, even if the original entity is still alive.
 Ordinary `Add`/`Set`/`Remove` on existing handles may append to the old frame, but cannot make
 it consumable. An empty stream can continue to be used. `Clear()` safely discards a stale frame
@@ -356,10 +365,7 @@ stream.Set(entity, new Position(2, 2)); // new timeline, if entity is alive
 stream.Submit();
 ```
 
-`SubmitAndSnapshotAsync` applies to the World synchronously before returning its task; its
-wire-encoding worker may finish **after** a restore and still produce the earlier frame's
-historical delta. Await each returned task before using its delta; completion of one task does
-not imply that all earlier workers have finished. Explicit `Replay(delta)` of a saved historical
+Explicit `Replay(delta)` of a saved historical
 delta remains permitted; the caller must ensure that the target World's history and allocator
 are compatible. `RestoreState()` does not make previously held `Entity` handles, refs, spans,
 or `EntitySlot.Value` safe to reuse across the rollback. A `Snapshot()` → `Clear()` → own
@@ -500,5 +506,4 @@ struct SumJob : IChunkForEach
 | `Query` / ordered queries | MT-Read | World must not mutate concurrently |
 | `CommandStream` recording | Single-threaded | No concurrent callers |
 | `CommandStream.Submit()` | Exclusive | Single-threaded |
-| `SubmitAndSnapshotAsync()` | Pipelined | Submit is synchronous; delta construction completes in the returned task |
 | `World` mutation API | Not concurrent | No concurrent writes |

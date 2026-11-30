@@ -82,21 +82,21 @@ updated: 2026-11-30
 
 #### 3. Submit/Replay 顺序确定性
 
-**机制**：Submit（`ApplyPrepared`）、emit（`EmitPrepared`，Snapshot/SnapshotInto/async 共用）与 Replay 三个路径显式共享同一操作顺序：`Create → Ops(Set/Add/Remove) → Destroy`。
+**机制**：Submit（`ApplyPrepared`）、emit（`EmitPrepared`，Snapshot/SnapshotInto 共用）与 Replay 三个路径显式共享同一操作顺序：`Create → Ops(Set/Add/Remove) → Destroy`。
 
 **保证**：`ApplyPrepared` 与 `EmitPrepared` 实现均显式保持相同阶段顺序。
 
 **守护**：
 - `AlignCancelledBatchFreeListOrder` 保证 cancelled batch 的 free-list entries 在 Submit 时对齐 wire 顺序
-- `VisitPendingEntities<TSink>` 的 deferred mode 两阶段遍历（Reserve 全部 → Create 全部；`WriterSink` 写 wire、`BudgetSink` 算预算，共用同一遍历）保证 placeholder→real 映射在 Create payload 读取前已建立
+- `EmitPendingEntities` 的 deferred mode 两阶段写出（Reserve 全部 → Create 全部；直接写 wire，2026-11-30 起无预算 sink）保证 placeholder→real 映射在 Create payload 读取前已建立
 
 **测试链接**：
 - `tests/MiniArch.Tests/Core/SubmitReplayParityTests.cs`（8 个 `[Fact]`）
 - `tests/MiniArch.Tests/Core/SubmitReplayRestoreParityTests.cs`（8 个三路 parity：P1-P4、P6-P9；**没有 P5**）
 
 **代码位置**：
-- `src/MiniArch/Core/CommandStream.Submit.cs`（ApplyPrepared、EmitPrepared、SubmitAndEmitAsync、AlignCancelledBatchFreeListOrder）
-- `src/MiniArch/Core/CommandStream.Pending.cs`（VisitPendingEntities、WriterSink、BudgetSink）
+- `src/MiniArch/Core/CommandStream.Submit.cs`（ApplyPrepared、EmitPrepared、AlignCancelledBatchFreeListOrder）
+- `src/MiniArch/Core/CommandStream.Pending.cs`（EmitPendingEntities）
 
 #### 4. Sort/Dedup 确定性
 

@@ -140,7 +140,7 @@ public sealed partial class CommandStream
 
             // Reserve batch buffer space and copy data
             var offset = _core.ReserveBatchBufSpace(data.Length);
-            data.CopyTo(new Span<byte>(_core._frozen.BatchBuf, offset, data.Length));
+            data.CopyTo(new Span<byte>(_core._batchBuf, offset, data.Length));
 
             // Find existing type → overwrite; otherwise append
             for (var i = 0; i < _count; i++)
@@ -188,9 +188,6 @@ public sealed partial class CommandStream
         public abstract bool HasCommands { get; }
         public abstract bool HasStructuralCommands { get; }
         public abstract int ComponentDeltaCapacityHint { get; }
-        public abstract int DeltaOpCount { get; }
-        public abstract long DeltaByteUpperBound { get; }
-        public abstract void AccumulateDeltaBudget(ref FrameDelta.Budget budget);
         public abstract void PreflightValidate(
             World world, int[] generations, byte[] presence, int epoch, bool useSetLocationCache);
         public abstract void PreflightEmbeddedPlaceholders(CommandStream stream);
@@ -200,10 +197,6 @@ public sealed partial class CommandStream
         public abstract void Clear();
         public abstract void ReplacePlaceholders(ReadOnlySpan<Entity> resolveMap);
         protected internal abstract void ForEachEntityEntry(Entity entity, ref ComponentMerger merger);
-
-#if DEBUG
-        internal bool _isReadOnly;
-#endif
     }
 
     private struct StoreEntry<T> where T : unmanaged
@@ -215,9 +208,6 @@ public sealed partial class CommandStream
 
     private sealed class ComponentStore<T> : ComponentStore where T : unmanaged
     {
-        // Exact entity/type varints are at most 5 bytes each. The upper bound
-        // covers tag + entity + type + data length for Add/Set; Remove is smaller.
-        private const int MaximumComponentDeltaHeaderSize = 21;
         private const int ComponentDeltaHeaderCapacityHint = 8;
 
         private enum SetLocationCacheKind : byte
@@ -255,15 +245,9 @@ public sealed partial class CommandStream
                 return estimate >= int.MaxValue ? int.MaxValue : (int)estimate;
             }
         }
-        public override int DeltaOpCount => _count;
-        public override long DeltaByteUpperBound =>
-            _count * (Unsafe.SizeOf<T>() + (long)MaximumComponentDeltaHeaderSize);
 
         public void Append(Entity entity, in T value, byte kind)
         {
-#if DEBUG
-            Debug.Assert(!_isReadOnly, "Cannot write to a read-only ComponentStore");
-#endif
             ArrayGrowth.EnsureLength(ref _entries, _count + 1, 256);
             var count = _count;
             ref var entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_entries), count);
@@ -276,9 +260,6 @@ public sealed partial class CommandStream
 
         public void AppendRemove(Entity entity)
         {
-#if DEBUG
-            Debug.Assert(!_isReadOnly, "Cannot write to a read-only ComponentStore");
-#endif
             ArrayGrowth.EnsureLength(ref _entries, _count + 1, 256);
             var count = _count;
             ref var entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_entries), count);
@@ -716,50 +697,24 @@ public sealed partial class CommandStream
             }
         }
 
-        public override void AccumulateDeltaBudget(ref FrameDelta.Budget budget)
-        {
-            var componentType = Component<T>.ComponentType;
-            var size = Unsafe.SizeOf<T>();
-            for (var i = 0; i < _count; i++)
-            {
-                ref readonly var entry = ref _entries[i];
-                switch (entry.Kind)
-                {
-                    case KindAdd:
-                    case KindSet:
-                        budget.AddComponentData(entry.Entity, componentType, size);
-                        break;
-                    case KindRemove:
-                        budget.AddRemove(entry.Entity, componentType);
-                        break;
-                }
-            }
-        }
-
         public override void EmitToDelta(FrameDelta delta)
         {
             var compType = Component<T>.ComponentType;
-            var size = Unsafe.SizeOf<T>();
             for (var i = 0; i < _count; i++)
             {
-                switch (_entries[i].Kind)
+                ref var entry = ref _entries[i];
+                switch (entry.Kind)
                 {
                     case KindAdd:
-                        unsafe
-                        {
-                            fixed (T* pFixed = &_entries[i].Value)
-                                delta.AddAddUnsafe(_entries[i].Entity, compType, (byte*)pFixed, size);
-                        }
+                        delta.AddAdd(entry.Entity, compType,
+                            MemoryMarshal.AsBytes(new ReadOnlySpan<T>(ref entry.Value)));
                         break;
                     case KindSet:
-                        unsafe
-                        {
-                            fixed (T* pFixed = &_entries[i].Value)
-                                delta.AddSetUnsafe(_entries[i].Entity, compType, (byte*)pFixed, size);
-                        }
+                        delta.AddSet(entry.Entity, compType,
+                            MemoryMarshal.AsBytes(new ReadOnlySpan<T>(ref entry.Value)));
                         break;
                     case KindRemove:
-                        delta.AddRemove(_entries[i].Entity, compType);
+                        delta.AddRemove(entry.Entity, compType);
                         break;
                 }
             }

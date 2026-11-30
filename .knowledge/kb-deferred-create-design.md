@@ -1,7 +1,7 @@
 ---
 title: Deferred Create — Multi-Host Lockstep Design
 module: MiniArch.Core CommandStream
-description: CommandStream 构造参数 deferredEntities 固定 Create/Clone 走 placeholder（多 host lockstep）还是 immediate real id（单机/权威服务器）。Snapshot 按该模式输出 placeholder delta 或 real-id delta；SubmitAndSnapshotAsync 始终输出 real-id delta。
+description: CommandStream 构造参数 deferredEntities 固定 Create/Clone 走 placeholder（多 host lockstep）还是 immediate real id（单机/权威服务器）。Snapshot 按该模式输出 placeholder delta 或 real-id delta（权威服务器用 real-id stream 的 SnapshotInto + Submit）。
 updated: 2026-11-30
 ---
 
@@ -42,10 +42,9 @@ updated: 2026-11-30
 
 ### 场景 C：权威服务器 + 镜像客户端
 
-- `SubmitAndSnapshotAsync()` 始终输出 **real-id delta**（与构造模式无关）
-- 服务器 apply 到本地 World 的同时，并行生成 real-id delta 转发给镜像客户端
+- 服务器用 real-id stream（`new CommandStream(world)`）：每帧 `SnapshotInto(delta)` 得到 **real-id delta**，再 `Submit()` 应用到本地 World，delta 转发给镜像客户端（2026-11-30 前用 `SubmitAndSnapshotAsync` 在后台线程生成 delta，该 API 已删除，见 `kb-command-stream.md`）
 - 客户端必须从 frame 0 完整重放以保持 id allocator 同步
-- 服务器**不能**把自己的 real-id delta Replay 回自己的 World（它仍持有这些 reservation，2026-11-30 起在任何 mutation 前被拒绝）；自身状态用 `Submit`/`SubmitAndSnapshotAsync` 推进
+- 服务器**不能**把自己的 real-id delta Replay 回自己的 World（它仍持有这些 reservation，2026-11-30 起在任何 mutation 前被拒绝）；自身状态用 `Submit` 推进
 
 ## 已完成
 
@@ -56,7 +55,6 @@ updated: 2026-11-30
 | `Create()` | `CreateImpl()` → 立即 reserve real id | `CreateDeferredImpl()` → placeholder `Entity(-1, seq)` |
 | `Clone()` | `CreateCore()` → `CreateImpl()`，real id clone | `CreateCore()` → `CreateDeferredImpl()`，placeholder |
 | `Snapshot()` / `SnapshotInto()` | real-id delta（帧内只有 real id，无需 resolve） | placeholder delta（帧内只有 placeholder） |
-| `SubmitAndSnapshotAsync()` | real-id delta（始终） | real-id delta（始终：handoff 前 `ResolveDeferredCreates()`） |
 | `Submit()` | 两种模式都正常工作（resolve → materialize） | |
 
 `CreateCore()` 是 `_deferredEntities ? CreateDeferredImpl() : CreateImpl()`，读的是 `readonly` 字段。
@@ -72,8 +70,8 @@ updated: 2026-11-30
 
 ### Producer 端实现（CommandStream.cs）
 
-- `Snapshot()` = `new FrameDelta()` + `SnapshotInto(delta)`；`SnapshotInto` 是唯一实现：stale 检查 → `PrepareStores` → `PreflightEntityReferences` → `PreflightFrameDeltaBudget(mode)` → `target.Clear()` → `EnsureCapacity(hint)` → `EmitPrepared(target, _frozen, mode)`。两个 async 入口共用 `SubmitAndEmitAsync(target)`。
-- pending 实体的预算与写出共用 `VisitPendingEntities<TSink>`：placeholder 跳过 cancelled 的（不 emit 任何 op），committed 的 emit `Reserve + Create`；immediate entity 正常 emit `Reserve + Create` with real id（cancelled immediate 发 Reserve+Release）
+- `Snapshot()` = `new FrameDelta()` + `SnapshotInto(delta)`；`SnapshotInto` 是唯一实现：stale 检查 → `PrepareStores` → `PreflightEntityReferences` → `target.Clear()` → `EnsureCapacity(hint)` → `EmitPrepared(target)`（超预算在写出期抛，target 被清空）。
+- pending 实体由 `EmitPendingEntities` 写出：placeholder 模式先写全部 Reserve 再写全部 Create，跳过 cancelled 的（不 emit 任何 op）；real-id 模式逐实体写 `Reserve + Create`，cancelled 的写 Reserve+Release
 - `Submit()` 仍然调 `ResolveDeferredCreates()`——两种模式下 Submit 都正确
 
 ### Consumer 端实现（World.cs ReplayCore）
@@ -117,9 +115,9 @@ internal bool TryResolvePlaceholder(Entity placeholder, out Entity real);
 
 ## 决策
 
-### 决策 #1：SubmitAndSnapshotAsync 输出哪种 delta？
+### 决策 #1：权威服务器怎么同时 apply 与产出 real-id delta？
 
-**已定**：始终输出 real-id delta（与构造模式无关）。用于权威服务器 + 镜像客户端场景。如果多 host lockstep 需要 placeholder delta，用 `deferredEntities: true` 的 stream 调 `Snapshot()`。
+**已定（2026-11-30 改）**：real-id stream 上 `SnapshotInto(delta)` 再 `Submit()`。原 `SubmitAndSnapshotAsync` 在后台线程生成 delta，且无论构造模式都输出 real-id delta；它已随 `FrozenState` 删除（理由与稳态测量见 `kb-command-stream.md`）。因此 placeholder stream 不再能产出 real-id delta：多 host lockstep 用 `deferredEntities: true` 的 stream 调 `Snapshot()`，权威服务器用 real-id stream。
 
 ### 决策 #2：一帧内 immediate 与 placeholder create 不共存（2026-11-30 改为构造时固定）
 

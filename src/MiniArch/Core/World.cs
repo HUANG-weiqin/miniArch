@@ -31,9 +31,8 @@ namespace MiniArch;
 /// single-threaded lease operations and must not overlap any other access to
 /// the same World.</item>
 /// <item><b>Id reservation</b> — recording a create on a <c>CommandStream</c>
-/// reserves World ids on the calling thread, and the async submit methods
-/// resolve deferred ids before their worker starts. Record and submit every
-/// stream of a World from that World's single writer thread.</item>
+/// reserves World ids on the calling thread. Record and submit every stream of
+/// a World from that World's single writer thread.</item>
 /// </list>
 /// </remarks>
 public sealed partial class World : IDisposable
