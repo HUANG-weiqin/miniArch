@@ -197,10 +197,10 @@ internal struct ArchetypeBackupEntry
         if (ColumnByteOffsets is null || ColumnByteOffsets.Length != columnCount)
             ColumnByteOffsets = new int[columnCount];
 
-        var totalBytes = arch.ComputeFlatBackupLayout(Count, ColumnByteOffsets);
+        var totalBytes = arch.ComputePackedBackupLayout(Count, ColumnByteOffsets);
         Entities = WorldStateSnapshotPayload.GrowDiscarding(Entities, Count);
         Data = WorldStateSnapshotPayload.GrowDiscarding(Data, totalBytes);
-        arch.CopyToFlatBackup(Entities, Data, ColumnByteOffsets);
+        arch.CopyToPackedBackup(Entities, Data, ColumnByteOffsets);
     }
 
     /// <summary>
@@ -212,6 +212,6 @@ internal struct ArchetypeBackupEntry
         if (Count == 0)
             return;
 
-        Archetype.RestoreFlatBackup(Entities, Data, ColumnByteOffsets, Count);
+        Archetype.RestorePackedBackup(Entities, Data, ColumnByteOffsets, Count);
     }
 }

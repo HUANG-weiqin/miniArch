@@ -871,10 +871,10 @@ internal sealed partial class Archetype
     /// <summary>
     /// Fills <paramref name="offsets"/> with the packed backup layout for
     /// <paramref name="count"/> rows — each column's rows back to back — and
-    /// returns its total byte size. <see cref="CopyToFlatBackup"/> writes this
-    /// layout and <see cref="RestoreFlatBackup"/> reads it.
+    /// returns its total byte size. <see cref="CopyToPackedBackup"/> writes this
+    /// layout and <see cref="RestorePackedBackup"/> reads it.
     /// </summary>
-    internal int ComputeFlatBackupLayout(int count, Span<int> offsets)
+    internal int ComputePackedBackupLayout(int count, Span<int> offsets)
     {
         var totalBytes = 0;
         for (var col = 0; col < _elementSizes.Length; col++)
@@ -887,11 +887,11 @@ internal sealed partial class Archetype
 
     /// <summary>
     /// Copies the live rows into a packed backup laid out by
-    /// <see cref="ComputeFlatBackupLayout"/> for <see cref="EntityCount"/> rows.
+    /// <see cref="ComputePackedBackupLayout"/> for <see cref="EntityCount"/> rows.
     /// Dead rows past the count are skipped, so the cost follows live rows,
     /// not capacity.
     /// </summary>
-    internal void CopyToFlatBackup(Entity[] entities, byte[] data, ReadOnlySpan<int> offsets)
+    internal void CopyToPackedBackup(Entity[] entities, byte[] data, ReadOnlySpan<int> offsets)
     {
         ref var dataRef = ref MemoryMarshal.GetArrayDataReference(data);
         if (!IsChunked)
@@ -937,12 +937,12 @@ internal sealed partial class Archetype
 
     /// <summary>
     /// Restores <paramref name="count"/> rows from a packed backup written by
-    /// <see cref="CopyToFlatBackup"/>: column <c>c</c>'s rows start at
+    /// <see cref="CopyToPackedBackup"/>: column <c>c</c>'s rows start at
     /// <paramref name="srcOffsets"/>[c]. Works for flat and chunked storage,
     /// including an archetype promoted to chunked after the capture; chunked
     /// rows are refilled into segments front to back.
     /// </summary>
-    internal void RestoreFlatBackup(Entity[] srcEntities, byte[] srcData, int[] srcOffsets, int count)
+    internal void RestorePackedBackup(Entity[] srcEntities, byte[] srcData, int[] srcOffsets, int count)
     {
         EnsureCapacity(count);
 

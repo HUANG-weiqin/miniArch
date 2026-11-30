@@ -1844,7 +1844,7 @@ public sealed class WorldSnapshotTests
 
     // Regression: multi-column cross-mode restore. Backup taken non-chunked
     // has column data laid out at old-capacity offsets; after promotion the
-    // archetype uses segment-capacity offsets. RestoreFlatBackup must rebase
+    // archetype uses segment-capacity offsets. RestorePackedBackup must rebase
     // each column independently.
     [Fact]
     public void Restore_flat_backup_to_chunked_preserves_multi_column_data()
@@ -1975,7 +1975,7 @@ public sealed class WorldSnapshotTests
     }
 
     // Capture flat → predict (promote to chunked) → restore → verify count.
-    // Exercises RestoreFlatBackup loading a flat backup into a now-chunked archetype.
+    // Exercises RestorePackedBackup loading a backup captured from flat storage into a now-chunked archetype.
     [Fact]
     public void Capture_nonchunked_promoted_during_prediction_restores_correctly()
     {
