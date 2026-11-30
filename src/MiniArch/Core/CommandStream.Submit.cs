@@ -633,10 +633,6 @@ public sealed partial class CommandStream
 
         PrepareAsyncHandoff();
         var frozen = SwapOutState();
-#if DEBUG
-        _world._deferredEpoch++;
-        _pendingBatchDeferredEpoch = [];
-#endif
         // Static delegate + state parameter avoids the per-call closure allocation
         // that Task.Run(() => ...) would create. FrozenState is a reference type,
         // so passing it as `object` is a free upcast —no boxing.
@@ -721,10 +717,6 @@ public sealed partial class CommandStream
 
         PrepareAsyncHandoff();
         var frozen = SwapOutState();
-#if DEBUG
-        _world._deferredEpoch++;
-        _pendingBatchDeferredEpoch = [];
-#endif
         var task = Task.Factory.StartNew(
             s_buildFromFrozenInto, (frozen, target), CancellationToken.None,
             TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
@@ -982,26 +974,11 @@ public sealed partial class CommandStream
             _frozen = new FrozenState(ComponentRegistry.Shared.ComponentTypeCount);
         }
 
-        // Reset the now-current state. Underlying arrays may carry stale data from
-        // two frames ago, but every reader indexes by count and every allocator
-        // re-initialises the slot before exposing it, so stale data is never observed.
-        foreach (var store in _frozen.Stores)
-            store?.Clear();
-
-        _frozen.MayNeedEntityReferencePreflight = false;
-        _frozen.DestroyCount = 0;
-        _frozen.PendingBatchCount = 0;
-        _frozen.CancelledBatchCount = 0;
-        _pendingBatchMin = int.MaxValue;
-        _pendingBatchMax = 0;
-        _batchCompTotal = 0;
-        _batchBufLen = 0;
-        _lastCreated = default;
-        _lastCreatedBatch = -1;
+        // The now-current state may be recycled from two frames ago; empty it.
+        // Its Stores array differs from the one the store lookup cache points into.
+        ResetFrame();
         _lastStoreId0 = -1; _lastStore0 = null;
         _lastStoreId1 = -1; _lastStore1 = null;
-        _hasStoreCommands = false;
-        _frameTimeline = 0;
 
 #if DEBUG
         // The swapped-out state is now read-only: neither the local apply

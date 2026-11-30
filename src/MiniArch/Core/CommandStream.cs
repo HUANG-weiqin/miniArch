@@ -544,8 +544,6 @@ public sealed partial class CommandStream
         // Restore can give the same (id, version) reservation to another stream;
         // an old frame must drop its batches without releasing that reservation.
         var stale = _frameTimeline != 0 && _frameTimeline != _world.CommandTimeline;
-        foreach (var store in _frozen.Stores)
-            store?.Clear();
 
         // Submit path: every non-cancelled batch entity has been materialized to
         // alive by ApplyPrepared, so TryReleaseReserved returns false and
@@ -565,14 +563,12 @@ public sealed partial class CommandStream
             if (releaseReserved && !stale)
                 _world.TryReleaseReserved(entity);
         }
-        _deferredSeq = 0;
         if (_pendingReplay && !stale)
         {
             // Snapshot was called before Clear —preserve tracked registrations
             // so Replay() can resolve them after the underlying ReplayCore call.
             _replayTrackedBySeq = _trackedBySeq;
             _replayTrackedMaxSeq = _trackedMaxSeq;
-            _pendingReplay = false;
         }
         else
         {
@@ -582,9 +578,26 @@ public sealed partial class CommandStream
             _replayTrackedBySeq = null;
             _replayTrackedMaxSeq = 0;
         }
-        _pendingReplay = false;
         _trackedBySeq = [];
         _trackedMaxSeq = 0;
+        ResetFrame();
+        _submitEpoch = _world.ReservedReleaseEpoch;
+    }
+
+    /// <summary>
+    /// Empties the active frame: store commands, the pending-batch and destroy
+    /// counters, the record-path caches and the frame stamp. Shared by
+    /// <see cref="Clear(bool)"/> and <see cref="SwapOutState"/>; each caller
+    /// handles the state only it owns (reservations and tracked slots for
+    /// Clear, the store lookup cache for the swap). Underlying arrays keep stale
+    /// data, but every reader indexes by count and every allocator
+    /// re-initialises a slot before exposing it.
+    /// </summary>
+    private void ResetFrame()
+    {
+        foreach (var store in _frozen.Stores)
+            store?.Clear();
+
         _frozen.DestroyCount = 0;
         _frozen.PendingBatchCount = 0;
         _frozen.CancelledBatchCount = 0;
@@ -597,7 +610,8 @@ public sealed partial class CommandStream
         _lastCreatedBatch = -1;
         _hasStoreCommands = false;
         _frameTimeline = 0;
-        _submitEpoch = _world.ReservedReleaseEpoch;
+        _deferredSeq = 0;
+        _pendingReplay = false;
 #if DEBUG
         _pendingBatchDeferredEpoch = [];
         _world._deferredEpoch++;
