@@ -31,9 +31,7 @@ public sealed partial class CommandStream
     /// message.
     /// </para>
     /// <para>
-    /// <b>Not covered.</b> CreateMany group consistency (a group modified with
-    /// Set/Add/Remove after the CreateMany call, or duplicate writer component
-    /// types), slot-reservation state, and the FrameDelta budget
+    /// <b>Not covered.</b> Slot-reservation state and the FrameDelta budget
     /// (<see cref="FrameDelta.MaxFrameBytes"/>/<see cref="FrameDelta.MaxOpsPerFrame"/>)
     /// are checked by the consume path, not by
     /// <see cref="Validate"/>.
@@ -69,8 +67,8 @@ public sealed partial class CommandStream
     /// <para>
     /// Mandatory producer checks reject invalid Destroy endpoints and component
     /// references to a cancelled/unknown deferred placeholder,
-    /// genuinely unresolvable component layouts (for example Entity-bearing
-    /// LayoutKind.Auto), and inconsistent CreateMany groups.
+    /// and genuinely unresolvable component layouts (for example Entity-bearing
+    /// LayoutKind.Auto).
     /// These are rejected in the consume path before deferred id reservation,
     /// free-list realignment and materialization. Failure cleanup still releases
     /// real ids reserved during recording; no allocator rollback is promised.
@@ -103,7 +101,7 @@ public sealed partial class CommandStream
             // Replay on replica without diverging for combined command patterns.
             //
             // Component-presence validation is opt-in via Validate(). Mandatory
-            // slot, entity-reference and CreateMany checks run before free-list
+            // slot and entity-reference checks run before free-list
             // alignment, deferred resolution, then materialize/apply/destroy.
             //
             // Before any free-list mutations, align the cancelled-batch entries to
@@ -122,7 +120,6 @@ public sealed partial class CommandStream
             // failure cleanup for reservations made during recording.
             PreValidatePendingSlots();
             PreflightEntityReferences();
-            ValidateCreateManyGroups(_frozen);
             AlignCancelledBatchFreeListOrder();
             ResolveDeferredCreates();
             PreValidatePendingSlots();
@@ -626,7 +623,6 @@ public sealed partial class CommandStream
         // the scan below runs only for flagged frames — before any
         // deferred resolution or delta emission (no divergence).
         PreflightEntityReferences();
-        ValidateCreateManyGroups(_frozen);
         PreflightFrameDeltaBudget(_deferredEntities);
         if (!_deferredEntities)
             ResolveDeferredCreates();
@@ -681,7 +677,6 @@ public sealed partial class CommandStream
         // below runs only for flagged frames — before any deferred resolution,
         // target clear or delta emission.
         PreflightEntityReferences();
-        ValidateCreateManyGroups(_frozen);
         PreflightFrameDeltaBudget(_deferredEntities);
         if (!_deferredEntities)
             ResolveDeferredCreates();
@@ -897,7 +892,6 @@ public sealed partial class CommandStream
             // swap and worker start), free-list alignment, and deferred resolution.
             PreValidatePendingSlots();
             PreflightEntityReferences();
-            ValidateCreateManyGroups(_frozen);
 
             // Reject an oversized frame before free-list realignment or real-id
             // reservation. Unresolved placeholder endpoints are conservatively
@@ -1142,7 +1136,6 @@ public sealed partial class CommandStream
         _frozen.DestroyCount = 0;
         _frozen.PendingBatchCount = 0;
         _frozen.CancelledBatchCount = 0;
-        _frozen.CreateManyGroupCount = 0;
         _pendingBatchMin = int.MaxValue;
         _pendingBatchMax = 0;
         _batchCompTotal = 0;

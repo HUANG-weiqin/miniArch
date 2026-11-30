@@ -283,11 +283,8 @@ timeline; consumption and further reservation/Clone/pending cancellation reject 
 `Submit`, `Snapshot`, and the async consume APIs do **not** implicitly run
 component-presence validation. Call `Validate()` explicitly before
 consuming when fail-before-mutation semantics are required for that contract.
-`Validate()` does not cover CreateMany group consistency, pending-slot invariants, or
-FrameDelta budgets; those remain consume-time checks. Modified CreateMany groups and duplicate
-writer component types are checked by every consume path before materialization, component
-application, deferred-id resolution or reusable-target clearing; fully cancelled groups need
-no live archetype. Failed Submit/async calls still discard the frame and can release real-id
+`Validate()` does not cover pending-slot invariants or FrameDelta budgets; those remain
+consume-time checks. Failed Submit/async calls still discard the frame and can release real-id
 reservations made during recording; this is not a promise of allocator rollback. The resulting typed apply and wire emit
 share the same prepared Create → Component Ops → Destroy ordering. Mandatory
 explicit/embedded Entity-reference, layout, and frame-budget guards still run before

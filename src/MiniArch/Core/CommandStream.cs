@@ -164,7 +164,7 @@ public sealed partial class CommandStream
     // ── Record API ────────────────────────────────────────────────────
 
     /// <summary>
-    /// Shared create logic used by the public API and CreateMany.
+    /// Shared create logic used by <see cref="Create"/> and <see cref="Clone"/>.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Entity CreateCore() => _deferredEntities ? CreateDeferredImpl() : CreateImpl();
@@ -600,7 +600,6 @@ public sealed partial class CommandStream
         _frozen.DestroyCount = 0;
         _frozen.PendingBatchCount = 0;
         _frozen.CancelledBatchCount = 0;
-        _frozen.CreateManyGroupCount = 0;
         _frozen.MayNeedEntityReferencePreflight = false;
         _pendingBatchMin = int.MaxValue;
         _pendingBatchMax = 0;
@@ -801,27 +800,6 @@ public sealed partial class CommandStream
         public int Next;
     }
 
-    /// <summary>
-    /// Frozen record of one CreateMany call's contiguous batch range. Captured
-    /// after the per-entity pending-batch writes succeed, and consumed only by
-    /// the submit fast path (<see cref="MaterializeCreateManyGroup"/>).
-    /// Holds up to 8 component types inline so no per-group array is allocated.
-    /// </summary>
-    private struct CreateManyGroup
-    {
-        public int StartBatch;
-        public int Count;
-        public int ComponentCount;
-        public ComponentType C1;
-        public ComponentType C2;
-        public ComponentType C3;
-        public ComponentType C4;
-        public ComponentType C5;
-        public ComponentType C6;
-        public ComponentType C7;
-        public ComponentType C8;
-    }
-
     private readonly struct PendingBatchView
     {
         public readonly bool[] Canceled;
@@ -869,8 +847,6 @@ public sealed partial class CommandStream
         /// </summary>
         public bool MayNeedEntityReferencePreflight;
         public int CancelledBatchCount;
-        public CreateManyGroup[] CreateManyGroups;
-        public int CreateManyGroupCount;
 
         public FrozenState(int storeCount)
         {
@@ -887,8 +863,6 @@ public sealed partial class CommandStream
             BatchCanceled = [];
             MayNeedEntityReferencePreflight = false;
             CancelledBatchCount = 0;
-            CreateManyGroups = [];
-            CreateManyGroupCount = 0;
         }
 
         public PendingBatchView Pending => new(

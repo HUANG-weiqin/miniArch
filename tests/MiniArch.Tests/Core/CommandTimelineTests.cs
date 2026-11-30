@@ -6,18 +6,6 @@ public sealed class CommandTimelineTests
 {
     private readonly record struct Position(int Value);
 
-    private readonly struct PositionWriter : ICreateManyWriter<Position>
-    {
-        public void Write(int index, Entity entity, out Position component)
-            => component = new Position(index);
-    }
-
-    private readonly struct DuplicatePositionWriter : ICreateManyWriter<Position, Position>
-    {
-        public void Write(int index, Entity entity, out Position first, out Position second)
-            => first = second = new Position(index);
-    }
-
     public enum ConsumeMode
     {
         Submit,
@@ -192,7 +180,6 @@ public sealed class CommandTimelineTests
         using var checkpoint = world.CaptureState();
         var stream = new CommandStream(world);
         Assert.Throws<InvalidOperationException>(() => stream.Clone(new Entity(99, 0)));
-        stream.CreateMany<Position, PositionWriter>(Array.Empty<Entity>(), new PositionWriter());
 
         world.RestoreState(checkpoint);
         var entity = world.Create(new Position(1));
@@ -318,52 +305,6 @@ public sealed class CommandTimelineTests
     }
 
     [Theory]
-    [InlineData(ConsumeMode.Submit, false)]
-    [InlineData(ConsumeMode.Snapshot, false)]
-    [InlineData(ConsumeMode.SnapshotInto, false)]
-    [InlineData(ConsumeMode.Async, false)]
-    [InlineData(ConsumeMode.AsyncInto, false)]
-    [InlineData(ConsumeMode.Submit, true)]
-    [InlineData(ConsumeMode.Snapshot, true)]
-    [InlineData(ConsumeMode.SnapshotInto, true)]
-    [InlineData(ConsumeMode.Async, true)]
-    [InlineData(ConsumeMode.AsyncInto, true)]
-    public void BUG_CreateMany_group_contract_is_consistent_across_consumers(
-        ConsumeMode mode, bool duplicateTypes)
-    {
-        using var world = new World();
-        var stream = new CommandStream(world);
-        var entities = new Entity[2];
-        if (duplicateTypes)
-            stream.CreateMany<Position, Position, DuplicatePositionWriter>(entities, new DuplicatePositionWriter());
-        else
-        {
-            stream.CreateMany<Position, PositionWriter>(entities, new PositionWriter());
-            stream.Remove<Position>(entities[1]);
-        }
-
-        var target = new FrameDelta();
-        target.AddDestroy(new Entity(42, 1));
-        var targetBefore = target.AsSpan().ToArray();
-        void Consume()
-        {
-            switch (mode)
-            {
-                case ConsumeMode.Submit: _ = stream.Submit(); break;
-                case ConsumeMode.Snapshot: _ = stream.Snapshot(); break;
-                case ConsumeMode.SnapshotInto: stream.SnapshotInto(target); break;
-                case ConsumeMode.Async: _ = stream.SubmitAndSnapshotAsync(); break;
-                case ConsumeMode.AsyncInto: _ = stream.SubmitAndSnapshotIntoAsync(target); break;
-            }
-        }
-
-        Assert.Throws<InvalidOperationException>(Consume);
-        Assert.Equal(0, world.EntityCount);
-        Assert.Equal(targetBefore, target.AsSpan().ToArray());
-        stream.Clear();
-    }
-
-    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task BUG_Recycled_frozen_pending_map_does_not_treat_live_entities_as_pending(bool cloneSource)
@@ -396,19 +337,5 @@ public sealed class CommandTimelineTests
             Assert.True(stream.Submit());
             Assert.Equal(new Position(99), world.Get<Position>(entities[2]));
         }
-    }
-
-    [Fact]
-    public void Fully_cancelled_CreateMany_group_does_not_require_a_live_archetype()
-    {
-        using var world = new World();
-        var stream = new CommandStream(world);
-        var entities = new Entity[2];
-        stream.CreateMany<Position, Position, DuplicatePositionWriter>(entities, new DuplicatePositionWriter());
-        foreach (var entity in entities)
-            stream.Destroy(entity);
-
-        Assert.True(stream.Submit());
-        Assert.Equal(0, world.EntityCount);
     }
 }

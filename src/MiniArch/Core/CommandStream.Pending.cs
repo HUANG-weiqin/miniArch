@@ -153,46 +153,22 @@ public sealed partial class CommandStream
         return runCount;
     }
 
-    // ── CreateMany bulk materialization ──────────────────────────────
+    // ── Pending batch materialization ────────────────────────────────
 
     /// <summary>
     /// Shared pending-batch materialization loop used by both
     /// <see cref="Submit"/> (via <see cref="ApplyPrepared"/>) and
     /// <see cref="SubmitAndSnapshotAsync"/> (via <see cref="SubmitFromFrozen"/>).
-    /// Walks batches in order; when a <see cref="CreateManyGroup"/> starts at the
-    /// current batch index, it runs the bulk fast path
-    /// (<see cref="MaterializeCreateManyGroup"/>). Group consistency is checked
-    /// by every consume entry before materialization or wire emission.
-    /// Homogeneous simple non-group runs share their materialization plan;
-    /// remaining non-group batches use <see cref="MaterializePending"/>.
+    /// Walks batches in order. Homogeneous simple runs share their
+    /// materialization plan; remaining batches use <see cref="MaterializePending"/>.
     /// </summary>
     private void MaterializePendingBatches(FrozenState frozen)
     {
-        var view = new PendingBatchView(
-            frozen.BatchCanceled, frozen.BatchHeads, frozen.BatchCompCounts,
-            frozen.BatchComps, frozen.BatchBuf, frozen.BatchEntities, frozen.PendingBatchCount);
-        var groupIdx = 0;
+        var view = frozen.Pending;
         var batchIdx = 0;
         var blockedRawCount = -1;
-        while (batchIdx < frozen.PendingBatchCount)
+        while (batchIdx < view.Count)
         {
-            var groupStart = -1;
-            var groupCount = 0;
-            if (groupIdx < frozen.CreateManyGroupCount)
-            {
-                groupStart = frozen.CreateManyGroups[groupIdx].StartBatch;
-                groupCount = frozen.CreateManyGroups[groupIdx].Count;
-            }
-
-            if (groupStart == batchIdx)
-            {
-                blockedRawCount = -1;
-                MaterializeCreateManyGroup(frozen, view, groupIdx);
-                batchIdx += groupCount;
-                groupIdx++;
-                continue;
-            }
-
             if (view.Canceled[batchIdx])
             {
                 blockedRawCount = -1;
@@ -204,8 +180,7 @@ public sealed partial class CommandStream
             if (rawCount != blockedRawCount)
             {
                 blockedRawCount = -1;
-                var runEnd = groupStart >= 0 ? groupStart : view.Count;
-                var probeResult = MaterializeSimplePendingRun(view, batchIdx, runEnd);
+                var probeResult = MaterializeSimplePendingRun(view, batchIdx, view.Count);
                 if (probeResult > 0)
                 {
                     batchIdx += probeResult;
@@ -220,52 +195,6 @@ public sealed partial class CommandStream
         }
     }
 
-    private static void ValidateCreateManyGroups(FrozenState frozen)
-    {
-        if (frozen.CreateManyGroupCount == 0)
-            return;
-
-        var view = frozen.Pending;
-        Span<ComponentType> types = stackalloc ComponentType[8];
-        for (var groupIdx = 0; groupIdx < frozen.CreateManyGroupCount; groupIdx++)
-        {
-            ref readonly var group = ref frozen.CreateManyGroups[groupIdx];
-            var groupTypes = types[..group.ComponentCount];
-            FillGroupTypes(in group, groupTypes);
-
-            var hasLiveEntity = false;
-            for (var i = 0; i < group.Count; i++)
-            {
-                var batchIdx = group.StartBatch + i;
-                if (view.Canceled[batchIdx])
-                    continue;
-                if (view.CompCounts[batchIdx] != group.ComponentCount ||
-                    !BatchChainMatchesTypes(in view, batchIdx, groupTypes))
-                    ThrowCreateManyMismatch(groupIdx, batchIdx);
-                hasLiveEntity = true;
-            }
-
-            if (!hasLiveEntity)
-                continue;
-
-            for (var i = 0; i < groupTypes.Length; i++)
-            {
-                if (groupTypes[..i].Contains(groupTypes[i]))
-                    ThrowCreateManyDuplicateComponentType(groupIdx);
-            }
-        }
-    }
-
-    [DoesNotReturn]
-    private static void ThrowCreateManyMismatch(int groupIdx, int batchIdx)
-    {
-        throw new InvalidOperationException(
-            $"CreateMany group #{groupIdx} at batch {batchIdx} was modified " +
-            $"with Set/Add/Remove on one or more entities. " +
-            $"CreateMany requires all entities in the group to have the exact " +
-            $"same component set. Use per-entity Create() + Add() for heterogeneous initialization.");
-    }
-
     [DoesNotReturn]
     private static void ThrowBufferOverflow()
     {
@@ -273,119 +202,6 @@ public sealed partial class CommandStream
             "CommandStream batch buffer overflow: total pending component data " +
             "exceeds int.MaxValue. Reduce the number or size of batched components " +
             "per frame.");
-    }
-
-    [DoesNotReturn]
-    private static void ThrowCreateManyDuplicateComponentType(int groupIdx)
-    {
-        throw new InvalidOperationException(
-            $"CreateMany group #{groupIdx} contains duplicate component types. " +
-            "The writer struct must not emit duplicate component types.");
-    }
-
-    /// <summary>
-    /// CreateMany bulk materialization fast path for one prevalidated group.
-    /// Preallocates all live rows via <see cref="Archetype.AllocateRows"/>,
-    /// resolves the archetype once, then writes each entity's components in a
-    /// tight loop.
-    /// </summary>
-    private unsafe void MaterializeCreateManyGroup(
-        FrozenState frozen, in PendingBatchView view, int groupIdx)
-    {
-        ref readonly var group = ref frozen.CreateManyGroups[groupIdx];
-        var startBatch = group.StartBatch;
-        var count = group.Count;
-        var componentCount = group.ComponentCount;
-
-        // Allocate scratch arrays. Use stackalloc for small counts (≤64) and
-        // ArrayPool for larger ones to avoid StackOverflowException.
-        const int MaxStackCount = 64;
-        ComponentType[]? pooledTypes = null;
-        int[]? pooledIndices = null;
-        Span<ComponentType> groupTypes = componentCount <= MaxStackCount
-            ? stackalloc ComponentType[componentCount]
-            : (pooledTypes = ArrayPool<ComponentType>.Shared.Rent(componentCount)).AsSpan(0, componentCount);
-        Span<int> columnIndices = componentCount <= MaxStackCount
-            ? stackalloc int[componentCount]
-            : (pooledIndices = ArrayPool<int>.Shared.Rent(componentCount)).AsSpan(0, componentCount);
-        try
-        {
-            FillGroupTypes(in group, groupTypes);
-
-            var liveCount = 0;
-            for (var i = 0; i < count; i++)
-            {
-                if (!view.Canceled[startBatch + i])
-                    liveCount++;
-            }
-
-            if (liveCount == 0)
-                return; // all cancelled —nothing to materialize
-
-            var builder = new MaskBuilder();
-            for (var i = 0; i < componentCount; i++)
-                builder.SetBit(groupTypes[i].Value);
-            var mask = builder.ToMask();
-            var archetype = ResolveArchetype(mask, groupTypes);
-
-            // Precompute column indices once for all entities in the group.
-            for (var i = 0; i < componentCount; i++)
-                columnIndices[i] = archetype.GetComponentIndexFast(groupTypes[i]);
-
-            // Allocate all live rows in one shot.
-            var startRow = archetype.AllocateRows(liveCount);
-
-            fixed (byte* bufPtr = view.Buf)
-            {
-                var row = startRow;
-                for (var i = 0; i < count; i++)
-                {
-                    var batchIdx = startBatch + i;
-                    if (view.Canceled[batchIdx]) continue;
-
-                    var entity = view.Entities[batchIdx];
-                    _world.MaterializeReservedEntityAt(entity, archetype, row);
-
-                    // Chain is in reverse write order (LIFO insertion):
-                    //   head -> CN -> CN-1 -> ... -> C1 -> -1
-                    // So columnIndices[componentCount-1] matches the first chain
-                    // entry, columnIndices[componentCount-2] the next, etc.
-                    var current = view.Heads[batchIdx];
-                    var typeIdx = componentCount - 1;
-                    while (current >= 0)
-                    {
-                        ref var bc = ref view.Comps[current];
-                        archetype.WriteComponentRaw(columnIndices[typeIdx], row, bufPtr + bc.Offset);
-                        typeIdx--;
-                        current = bc.Next;
-                    }
-
-                    row++;
-                }
-            }
-        }
-        finally
-        {
-            if (pooledTypes is not null)
-                ArrayPool<ComponentType>.Shared.Return(pooledTypes);
-            if (pooledIndices is not null)
-                ArrayPool<int>.Shared.Return(pooledIndices);
-        }
-    }
-
-    /// <summary>
-    /// Copies the group's component types into the stack span (write order).
-    /// </summary>
-    private static void FillGroupTypes(in CreateManyGroup group, Span<ComponentType> types)
-    {
-        if (types.Length > 0) types[0] = group.C1;
-        if (types.Length > 1) types[1] = group.C2;
-        if (types.Length > 2) types[2] = group.C3;
-        if (types.Length > 3) types[3] = group.C4;
-        if (types.Length > 4) types[4] = group.C5;
-        if (types.Length > 5) types[5] = group.C6;
-        if (types.Length > 6) types[6] = group.C7;
-        if (types.Length > 7) types[7] = group.C8;
     }
 
     /// <summary>
@@ -775,33 +591,6 @@ public sealed partial class CommandStream
                 comp.Removed = true;
             current = comp.Next;
         }
-    }
-
-    // ── CreateMany group tracking ────────────────────────────────────
-
-    /// <summary>
-    /// Appends one <see cref="CreateManyGroup"/> describing the contiguous batch
-    /// range just produced by a CreateMany call. The fast-path submit consumer
-    /// (<see cref="MaterializeCreateManyGroup"/>) uses this to bulk-allocate
-    /// rows and write components in a tight loop. Must only be called after the
-    /// per-entity loop fully completed —if the writer throws midway, no group is
-    /// appended and the partial pending entities fall back to per-entity
-    /// materialization via <see cref="MaterializePending"/>.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void AppendCreateManyGroup(int startBatch, int count, int componentCount,
-        ComponentType c1, ComponentType c2, ComponentType c3, ComponentType c4,
-        ComponentType c5, ComponentType c6, ComponentType c7, ComponentType c8)
-    {
-        EnsureCapacity(ref _frozen.CreateManyGroups, _frozen.CreateManyGroupCount, 16);
-        _frozen.CreateManyGroups[_frozen.CreateManyGroupCount++] = new CreateManyGroup
-        {
-            StartBatch = startBatch,
-            Count = count,
-            ComponentCount = componentCount,
-            C1 = c1, C2 = c2, C3 = c3, C4 = c4,
-            C5 = c5, C6 = c6, C7 = c7, C8 = c8,
-        };
     }
 
     // ── Archetype resolution ──────────────────────────────────────────

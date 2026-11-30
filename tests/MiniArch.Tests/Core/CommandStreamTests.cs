@@ -30,55 +30,6 @@ public sealed class CommandStreamTests
     private readonly record struct C6(int Value);
     private readonly record struct C7(int Value);
 
-    private readonly struct PositionCreateManyWriter : ICreateManyWriter<Position>
-    {
-        public void Write(int index, Entity entity, out Position component1)
-        {
-            component1 = new Position(index, index + 1);
-        }
-    }
-
-    private readonly struct SelfRefCreateManyWriter : ICreateManyWriter<SelfRef>
-    {
-        public void Write(int index, Entity entity, out SelfRef component1)
-        {
-            component1 = new SelfRef(entity);
-        }
-    }
-
-    private readonly struct DuplicatePositionCreateManyWriter : ICreateManyWriter<Position, Position>
-    {
-        public void Write(int index, Entity entity, out Position c1, out Position c2)
-        {
-            c1 = new Position(index, -1);
-            c2 = new Position(index, index + 1000);
-        }
-    }
-
-    private readonly struct PositionVelocityCreateManyWriter : ICreateManyWriter<Position, Velocity>
-    {
-        public void Write(int index, Entity entity, out Position c1, out Velocity c2)
-        {
-            c1 = new Position(index, index + 1);
-            c2 = new Velocity(index + 10, index + 20);
-        }
-    }
-
-    private readonly struct EightComponentCreateManyWriter : ICreateManyWriter<Position, Velocity, Health, SignalPayloadField, C4, C5, C6, C7>
-    {
-        public void Write(int index, Entity entity, out Position c1, out Velocity c2, out Health c3, out SignalPayloadField c4, out C4 c5, out C5 c6, out C6 c7, out C7 c8)
-        {
-            c1 = new Position(index, index + 1);
-            c2 = new Velocity(index + 2, index + 3);
-            c3 = new Health(index + 4);
-            c4 = new SignalPayloadField(index, index + 1, index + 2);
-            c5 = new C4(index + 5);
-            c6 = new C5(index + 6);
-            c7 = new C6(index + 7);
-            c8 = new C7(index + 8);
-        }
-    }
-
     [Fact]
     public void Submit_applies_created_entity_components_and_preserves_reserved_handle()
     {
@@ -1066,259 +1017,29 @@ public sealed class CommandStreamTests
     // ══════════════════════════════════════════════════════════—
 
     [Fact]
-    public void CreateMany_submit_creates_entities_with_components()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-        var entities = new Entity[4];
-
-        stream.CreateMany<Position, PositionCreateManyWriter>(entities, new PositionCreateManyWriter());
-
-        for (var i = 0; i < entities.Length; i++)
-            Assert.False(world.IsAlive(entities[i]));
-
-        Assert.True(stream.Submit());
-
-        for (var i = 0; i < entities.Length; i++)
-        {
-            Assert.True(world.IsAlive(entities[i]));
-            Assert.True(world.TryGet(entities[i], out Position p));
-            Assert.Equal(new Position(i, i + 1), p);
-        }
-    }
-
-    [Fact]
-    public void CreateMany_snapshot_replays_created_entities()
-    {
-        var source = new World();
-        var stream = new CommandStream(source);
-        var entities = new Entity[4];
-
-        stream.CreateMany<Position, PositionCreateManyWriter>(entities, new PositionCreateManyWriter());
-        var delta = stream.Snapshot();
-
-        for (var i = 0; i < entities.Length; i++)
-            Assert.False(source.IsAlive(entities[i]));
-
-        var replica = new World();
-        new CommandStream(replica).Replay(delta);
-
-        for (var i = 0; i < entities.Length; i++)
-        {
-            Assert.True(replica.IsAlive(entities[i]));
-            Assert.True(replica.TryGet(entities[i], out Position p));
-            Assert.Equal(new Position(i, i + 1), p);
-        }
-    }
-
-    [Fact]
-    public async Task CreateMany_submit_and_snapshot_async_includes_created_entities()
-    {
-        var source = new World();
-        var stream = new CommandStream(source);
-        var entities = new Entity[4];
-
-        stream.CreateMany<Position, PositionCreateManyWriter>(entities, new PositionCreateManyWriter());
-        var delta = await stream.SubmitAndSnapshotAsync();
-
-        var replica = new World();
-        new CommandStream(replica).Replay(delta);
-
-        for (var i = 0; i < entities.Length; i++)
-        {
-            Assert.True(source.IsAlive(entities[i]));
-            Assert.True(replica.IsAlive(entities[i]));
-            Assert.True(replica.TryGet(entities[i], out Position p));
-            Assert.Equal(new Position(i, i + 1), p);
-        }
-    }
-
-    [Fact]
-    public void CreateMany_deferred_submit_resolves_self_references()
-    {
-        var world = new World();
-        var stream = new CommandStream(world) { DeferredEntities = true };
-        var placeholders = new Entity[4];
-
-        stream.CreateMany<SelfRef, SelfRefCreateManyWriter>(placeholders, new SelfRefCreateManyWriter());
-
-        for (var i = 0; i < placeholders.Length; i++)
-            Assert.True(placeholders[i].IsPlaceholder);
-
-        Assert.True(stream.Submit());
-
-        var count = 0;
-        foreach (var chunk in world.Query(new QueryDescription().With<SelfRef>()).GetChunks())
-        {
-            var entities = chunk.GetEntities();
-            var refs = chunk.GetSpan<SelfRef>();
-            for (var i = 0; i < chunk.Count; i++)
-            {
-                Assert.Equal(entities[i], refs[i].Target);
-                count++;
-            }
-        }
-        Assert.Equal(4, count);
-    }
-
-    [Fact]
-    public void CreateMany_deferred_snapshot_replay_resolves_self_references()
-    {
-        var source = new World();
-        var stream = new CommandStream(source) { DeferredEntities = true };
-        var placeholders = new Entity[4];
-
-        stream.CreateMany<SelfRef, SelfRefCreateManyWriter>(placeholders, new SelfRefCreateManyWriter());
-        var delta = stream.Snapshot();
-        stream.Clear();
-
-        var replica = new World();
-        new CommandStream(replica).Replay(delta);
-
-        var count = 0;
-        foreach (var chunk in replica.Query(new QueryDescription().With<SelfRef>()).GetChunks())
-        {
-            var entities = chunk.GetEntities();
-            var refs = chunk.GetSpan<SelfRef>();
-            for (var i = 0; i < chunk.Count; i++)
-            {
-                Assert.Equal(entities[i], refs[i].Target);
-                count++;
-            }
-        }
-        Assert.Equal(4, count);
-    }
-
-    [Fact]
-    public void CreateMany_supports_eight_components()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-        var entities = new Entity[3];
-
-        stream.CreateMany<Position, Velocity, Health, SignalPayloadField, C4, C5, C6, C7, EightComponentCreateManyWriter>(entities, new EightComponentCreateManyWriter());
-        Assert.True(stream.Submit());
-
-        for (var i = 0; i < entities.Length; i++)
-        {
-            Assert.True(world.TryGet(entities[i], out Position p));
-            Assert.Equal(new Position(i, i + 1), p);
-            Assert.True(world.TryGet(entities[i], out C7 c7));
-            Assert.Equal(new C7(i + 8), c7);
-        }
-    }
-
-    [Fact]
-    public void CreateMany_duplicate_component_types_throws()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-        var entities = new Entity[3];
-
-        stream.CreateMany<Position, Position, DuplicatePositionCreateManyWriter>(
-            entities, new DuplicatePositionCreateManyWriter());
-        Assert.Throws<InvalidOperationException>(() => stream.Submit());
-    }
-
-    [Fact]
-    public void CreateMany_then_set_on_same_entity_throws()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-        var entities = new Entity[3];
-
-        stream.CreateMany<Position, Velocity, PositionVelocityCreateManyWriter>(
-            entities, new PositionVelocityCreateManyWriter());
-        stream.Set(entities[1], new Velocity(99, 100));
-        Assert.Throws<InvalidOperationException>(() => stream.Submit());
-    }
-
-    [Fact]
-    public void CreateMany_then_remove_on_same_entity_throws()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-        var entities = new Entity[5];
-
-        stream.CreateMany<Position, PositionCreateManyWriter>(entities, new PositionCreateManyWriter());
-        stream.Remove<Position>(entities[2]);
-        Assert.Throws<InvalidOperationException>(() => stream.Submit());
-    }
-
-    [Fact]
-    public void CreateMany_then_destroy_one_entity_materializes_only_survivors()
+    public void Homogeneous_pending_run_skips_cancelled_entity_in_the_middle()
     {
         var world = new World();
         var stream = new CommandStream(world);
         var entities = new Entity[6];
+        for (var i = 0; i < entities.Length; i++)
+        {
+            entities[i] = stream.Create();
+            stream.Add(entities[i], new Position(i, i + 1));
+        }
 
-        stream.CreateMany<Position, PositionCreateManyWriter>(entities, new PositionCreateManyWriter());
-        // Destroy one entity in the batch: its batch is cancelled, fast path
-        // skips it and materializes only live entities at consecutive rows.
+        // The cancelled batch splits the homogeneous run; survivors keep their values.
         stream.Destroy(entities[3]);
         Assert.True(stream.Submit());
 
         Assert.False(world.IsAlive(entities[3]));
-        var aliveCount = 0;
         for (var i = 0; i < entities.Length; i++)
         {
             if (i == 3) continue;
-            Assert.True(world.IsAlive(entities[i]));
             Assert.True(world.TryGet(entities[i], out Position p));
             Assert.Equal(new Position(i, i + 1), p);
-            aliveCount++;
         }
-        Assert.Equal(5, aliveCount);
-    }
-
-    [Fact]
-    public void CreateMany_empty_span_is_noop()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-        var entities = Array.Empty<Entity>();
-
-        stream.CreateMany<Position, PositionCreateManyWriter>(entities, new PositionCreateManyWriter());
-        Assert.False(stream.Submit()); // no commands recorded
-
-        Assert.Equal(0, world.EntityCount);
-    }
-
-    [Fact]
-    public void CreateMany_interleaved_with_single_create_materializes_all()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-
-        // Single create before CreateMany group
-        var single1 = stream.Create();
-        stream.Add(single1, new Velocity(10, 20));
-
-        var batch = new Entity[4];
-        stream.CreateMany<Position, PositionCreateManyWriter>(batch, new PositionCreateManyWriter());
-
-        // Single create after CreateMany group
-        var single2 = stream.Create();
-        stream.Add(single2, new Health(99));
-
-        Assert.True(stream.Submit());
-
-        // All entities materialized
-        Assert.True(world.IsAlive(single1));
-        Assert.True(world.IsAlive(single2));
-        for (var i = 0; i < batch.Length; i++)
-            Assert.True(world.IsAlive(batch[i]));
-
-        // Verify values
-        Assert.True(world.TryGet(single1, out Velocity v));
-        Assert.Equal(new Velocity(10, 20), v);
-        Assert.True(world.TryGet(single2, out Health h));
-        Assert.Equal(new Health(99), h);
-        for (var i = 0; i < batch.Length; i++)
-        {
-            Assert.True(world.TryGet(batch[i], out Position p));
-            Assert.Equal(new Position(i, i + 1), p);
-        }
+        Assert.Equal(5, world.EntityCount);
     }
 
     [Fact]
@@ -3132,26 +2853,6 @@ public sealed class CommandStreamTests
     }
 
     [Fact]
-    public void Contract_validate_does_not_cover_CreateMany_group_consistency()
-    {
-        var world = new World();
-        var stream = new CommandStream(world);
-        var entities = new Entity[3];
-
-        stream.CreateMany<Position, Velocity, PositionVelocityCreateManyWriter>(
-            entities, new PositionVelocityCreateManyWriter());
-        stream.Set(entities[1], new Velocity(99, 100));
-
-        // Group-consistency is a CreateMany fast-path precondition enforced at
-        // materialize (Submit), NOT part of Validate()'s contract.
-        stream.Validate();
-
-        var ex = Assert.Throws<InvalidOperationException>(() => stream.Submit());
-        Assert.Contains("CreateMany", ex.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(0, world.EntityCount);
-    }
-
-    [Fact]
     public void Contract_validate_does_not_cover_frame_delta_budget()
     {
         using var world = new World();
@@ -4388,18 +4089,6 @@ public sealed class HighComponentIdCommandStreamTests
     private readonly record struct HighIdLink(Entity Target);
     private readonly record struct HighIdValue(int Value);
 
-    private readonly struct HighIdCreateManyWriter : ICreateManyWriter<HighIdValue>
-    {
-        public void Write(int index, Entity entity, out HighIdValue component) =>
-            component = new HighIdValue(index + 1);
-    }
-
-    private readonly struct DuplicateHighIdCreateManyWriter : ICreateManyWriter<HighIdValue, HighIdValue>
-    {
-        public void Write(int index, Entity entity, out HighIdValue first, out HighIdValue second) =>
-            first = second = new HighIdValue(index + 1);
-    }
-
     [Fact]
     public void BUG_high_component_id_placeholder_scan_preserves_last_wins()
     {
@@ -4411,7 +4100,7 @@ public sealed class HighComponentIdCommandStreamTests
     }
 
     [Fact]
-    public void BUG_CreateMany_accepts_component_id_above_511()
+    public void Pending_create_accepts_component_id_above_511()
     {
         EnsureSharedRegistryHasAtLeast(512);
         Assert.True(ComponentRegistry.Shared.GetOrCreate<HighIdValue>().Value >= 512);
@@ -4419,26 +4108,15 @@ public sealed class HighComponentIdCommandStreamTests
         using var world = new World();
         var stream = new CommandStream(world);
         var entities = new Entity[3];
-        stream.CreateMany<HighIdValue, HighIdCreateManyWriter>(entities, new HighIdCreateManyWriter());
+        for (var i = 0; i < entities.Length; i++)
+        {
+            entities[i] = stream.Create();
+            stream.Add(entities[i], new HighIdValue(i + 1));
+        }
 
         Assert.True(stream.Submit());
         for (var i = 0; i < entities.Length; i++)
             Assert.Equal(i + 1, world.Get<HighIdValue>(entities[i]).Value);
-    }
-
-    [Fact]
-    public void CreateMany_rejects_duplicate_high_component_id()
-    {
-        EnsureSharedRegistryHasAtLeast(512);
-        Assert.True(ComponentRegistry.Shared.GetOrCreate<HighIdValue>().Value >= 512);
-
-        using var world = new World();
-        var stream = new CommandStream(world);
-        var entities = new Entity[2];
-        stream.CreateMany<HighIdValue, HighIdValue, DuplicateHighIdCreateManyWriter>(
-            entities, new DuplicateHighIdCreateManyWriter());
-
-        Assert.Throws<InvalidOperationException>(() => stream.Submit());
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
