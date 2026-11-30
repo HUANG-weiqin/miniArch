@@ -6,8 +6,33 @@ updated: 2026-11-30
 ---
 # Knowledge Base Changelog
 
-> 这个页面只记录**重大架构变更和知识库校准事件**，供追溯。
-> 当前状态请看 `INDEX.md` 和各 `kb-*.md` 页。
+## 这个模块是干什么的
+
+- 这个页负责：只记录**重大架构变更和知识库校准事件**，按日期倒序，供追溯"什么时候、为什么改"。
+- 这个页不负责：当前状态。当前行为请看 `INDEX.md` 和各 `kb-*.md` 页；条目里的符号名是当时的名字。
+
+## 架构
+
+- 核心组成：每个事件一个 `## 日期 标题` 条目，排在本段模板各节之后，最新在上。
+- 条目一般包含：范围与状态（提交区间、合并提交）→ 为什么改 → 改了什么（链接到对应模块页）→ 明确跳过的项 → 验证。
+
+## 决策
+
+- 小修只改对应模块页，不进本页。
+- 已写下的条目保留当时事实；后来被推翻的结论在新条目里写明"推翻 / supersedes"并指回旧条目，不改写旧条目的结论。
+
+## 认知模型
+
+- 把本页看成审计日志，不是说明书：要知道现在怎样，去模块页；要知道为什么变成这样，再按日期回到这里。
+
+## 入口
+
+- 最近的变更：下面第一个日期条目。
+- 按主题追溯：在本页搜索模块页名（如 `kb-chunk-storage.md`）或符号名。
+
+## 坑点
+
+- 旧条目里的符号、测试数和性能数字是当时的快照，可能已改名、删除或被后来的测量推翻；引用前先到模块页或代码里确认。
 
 ## 2026-11-30 审阅改写 wave 2/3：一种 chunk 表示 + 测试/工具与仓库对齐
 
@@ -30,12 +55,12 @@ updated: 2026-11-30
 - **wave 3 测试**（`kb-test-workflow.md`）：
   - API 哨兵记录公开构造函数（`BUG_PublicApi_surface_records_public_constructors`），baseline 多 8 行 `Constructor:`。
   - `MiniArch.Tests` 只引用 `src/MiniArch`；随工具一起删除 `ThroughputRunnerTests`、`QueryProfilingRunnerTests`、`ComplexQueryBenchmarkScenarioTests`、`CommandBufferParityTests`、`CommandBufferGamePerfTests`、`IntMathTests`。**接受的覆盖损失**：runner 参数解析、`Isqrt` 抽样检查、CommandBuffer 跨实现 oracle。
-  - Watch 测试合并为 `UserApi/ChangeWatchTests` 与 `UserApi/TransitionWatchTests`（106 → 62 个测试，`BUG_` 名全部保留）；FrameDelta 测试辅助收成一个 `Ops()` 投影；未经 Validate 的超大 id Replay 测试只钉内存安全；`HeroPipeline.Tests` 只剩 pipeline 代码与 `ActionOwnerTests`。
+  - Watch 测试合并为 `UserApi/ChangeWatchTests` 与 `UserApi/TransitionWatchTests`（99 → 62 个测试，`BUG_` 名全部保留）；FrameDelta 测试辅助收成一个 `Ops()` 投影；未经 Validate 的超大 id Replay 测试只钉内存安全；`HeroPipeline.Tests` 只剩 pipeline 代码与 `ActionOwnerTests`。
 - **wave 3 工具与文档**（`kb-perf-harnesses.md`、`kb-repo-overview.md`、`kb-throughput-workflow.md`）：
   - 删除 `tools/perf/PhaseProfile`、`CommandBuffer.Perf`、`Throughput.Perf`、`QueryInvalidation.Perf`、`tests/MiniArch.Benchmarks/SetTrackingBenchmark.cs`、HeroPipeline 的 `PipelineBenchmarkTests`，以及 throughput 的两个 EachSpan workload 和 `IThroughputCase.WarmUp`；`src/MiniArch` 的 IVT 不再授予 HeroComing.Perf、GameTickSim.Perf 与两个已删工具，`SharedInfrastructure` 不再授予 `MiniArch.Tests`。各自的替代工具见 `kb-perf-harnesses.md` "已删除的 harness"。
   - `miniArch.sln` 收进全部 21 个被跟踪 csproj（含两个 soak，推翻 `kb-lockstep-soak.md` 的"不加进 sln"），`tools/scripts/build.ps1` 发现漏项即失败。
   - `deadcode.ps1` 重写为无参数单遍扫描、不再需要 ripgrep 和 `/warnaserror` 重建：`Directory.Build.props` 的 IDE0051/IDE0052 已让普通构建对未用 private 成员报错。
-  - 删除 `docs/audits`、`docs/benchmarks` 和 docs 里仓库内无 harness 能复现的数字；跨库数字只在 `kb-ecs-comparison.md`。
+  - 删除 `docs/audits`、`docs/benchmarks` 和 docs 里仓库内无 harness 能复现的数字；15 场景（`FrifloGameScenarios.Perf`）的跨库数字只在 `kb-ecs-comparison.md`。`docs/comparison.md` §1（`CommandBufferGame.Perf` 稳态 vs Friflo）与 §4（`S10Simd.Perf` BDN 矩阵 vs Friflo/Arch）仍各自保存跨库数字。
   - `.gitignore` 不再隐藏被跟踪文件（删掉匹配 `Directory.Build.props/.targets`、`tools/scripts/*.ps1`、`benchmarks/` 的规则），新增 `profiles/`。
   - 两个 ValueLab 改用 `CreateEmpty`，wave 1 记下的 CS1501 已修（`3f7b9e5`）。
 - **推翻 2026-10-15 "仍成立但不改"**（wave 1 留给本轮的部分）：`EntityIdSortCache.Count` 与 QueryCache `_exact` 重复已删除。按同一口径（删冗余本身算收益）还删了 `QueryComponentSet` 相等成员、`CommandStream.EnsureCapacity<T>`、maxArray 常量和数组上限魔数（统一为 `ArrayGrowth`）。`QueryComponentSet` 的去重保留，`Count` 因测试使用保留。
@@ -51,7 +76,7 @@ updated: 2026-11-30
   - X54 可选搬迁（runner 搬进 `MiniArch.Benchmarks`、GameTick 场景搬进 GameTickSim）与 X51 可选部分（共享 TransitionRecorder、改名 `ChangeTrackingSnapshotTests`）：没做；`SharedInfrastructure` 现在只服务 `MiniArch.Benchmarks` 与 GameTickSim，两边内容不相交。
   - X61 的一部分：主 checkout 里未跟踪的 `tools/scripts/add_chunked_asserts.ps1` 没删，因为删除不可撤销，归所有者决定；`tools/scripts/*.ps1` 的忽略规则去掉后它会显示为 untracked。
   - 提交粒度：存储表示与 OrderBy 一起落在 `3111d75`，因为 `OrderByComponent` 的枚举器必须在删除平坦缓存的同一改动里改为按 chunk 读。
-- **perf A/B for wave 2/3: pending, recorded by the main session.** 需要量的路径（lane 报告列出）：Hero 门禁（`QueryEnumerator` 按 chunk 走、`GetComponentRefAt`、`ArrayGrowth` 热路径、HeroPipeline 改用 `TryGetSpan`）、`RollbackState.Perf`（packed backup 改用 chunk 布局，稳态必须仍 0 B）、`DestroyMany.Perf`（单循环 `CompactRemoveRows`）、`CommandBufferGame.Perf` 与 `CommandStream.Profile`（晋升前先长到 `segCap`、`ArrayGrowth`）、`WatchApi.Perf`（watch 增长检查）、有序查询零分配已有测试钉住但耗时没测。throughput runner 删了 warm-up，新旧 throughput 数字不能直接比较。
+- **wave 2/3 的 perf A/B：待测，由主会话记录。** 需要量的路径（lane 报告列出）：Hero 门禁（`QueryEnumerator` 按 chunk 走、`GetComponentRefAt`、`ArrayGrowth` 热路径、HeroPipeline 改用 `TryGetSpan`）、`RollbackState.Perf`（packed backup 改用 chunk 布局，稳态必须仍 0 B）、`DestroyMany.Perf`（单循环 `CompactRemoveRows`）、`CommandBufferGame.Perf` 与 `CommandStream.Profile`（晋升前先长到 `segCap`、`ArrayGrowth`）、`WatchApi.Perf`（watch 增长检查）、有序查询零分配已有测试钉住但耗时没测。
 - **lane 内验证**（各 lane 的 HEAD，合并后的全量测试与门禁由主会话记录）：wave 2 `07308b4` Release 1171/1171、Debug 1184/1184、HeroPipeline.Tests 7/7，`miniArch.sln` 0 警告；wave 3 `9072cdd` Release 1079、Debug 1094、HeroPipeline.Tests 2，sln 21 个项目 0 警告。两个 lane 都没跑 perf 工具和 Hero 门禁。已知间歇失败 `ParallelQueryAllocationTests` route 2 在 wave 2 出现过一次，单独重跑通过，按 `kb-test-workflow.md` 处理。
 - **仍未修的代码内过时注释**（不在 KB 范围）：`src/MiniArch/Core/EntityRecord.cs` 与 `ArchetypeTests` 的注释仍写 `GetSegmentAndLocal`（现为 `GetChunkAndLocal`）；`V5FormatSentinelTests.cs` 的 "7 rows over two segments" 注释自 wave 1 起就不成立（golden 常量本身正确）。
 

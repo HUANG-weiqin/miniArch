@@ -6,9 +6,20 @@ updated: 2026-11-30
 ---
 # Glossary
 
-> 这个页面定义 miniArch 知识库中使用的术语和缩写。
+## 这个模块是干什么的
 
-## ECS 概念
+- 这个页负责：
+  - 定义 miniArch 知识库中反复出现的术语和缩写，每个术语一行，需要细节时链接到对应模块页。
+- 这个页不负责：
+  - 术语背后的设计理由：见 `kb-design-rationale.md`。
+  - 实现细节与当前数字：见各模块页（定义里给出了链接）。
+
+## 架构
+
+- 核心组成：按子系统分组的术语表——ECS 概念、存储与内存、CommandStream / 帧同步、Query、状态复制、性能测试。
+- 每行只有"术语 / 定义"两列；定义写当前行为，已删除的概念标"历史"。
+
+### ECS 概念
 
 | 术语 | 定义 |
 |------|------|
@@ -20,7 +31,7 @@ updated: 2026-11-30
 | **Query** | 按组件集合过滤 archetype 的机制。`QueryDescription`（filter）→ `Query`（archetype+chunk 快照）→ 迭代。 |
 | **Signature** | 排序的 `ComponentType[]` + 缓存的 512-bit mask。作为 archetype 字典 key。 |
 
-## 存储与内存
+### 存储与内存
 
 | 术语 | 定义 |
 |------|------|
@@ -31,7 +42,7 @@ updated: 2026-11-30
 | **`[SkipLocalsInit]`** | C# 属性，跳过局部变量零初始化，消除 JIT 生成的 `init` 指令开销。 |
 | **`AggressiveInlining`** | `MethodImpl` 选项，提示 JIT 内联薄转发方法。遗漏会导致迭代退化 41%。 |
 
-## CommandStream / 帧同步
+### CommandStream / 帧同步
 
 | 术语 | 定义 |
 |------|------|
@@ -45,7 +56,7 @@ updated: 2026-11-30
 | **Submit** | 在源 world 上直接执行 `CommandStream` 录制的命令（不走 delta 序列化）。 |
 | **Tier 1** | `CaptureState/RestoreState` 的第一阶段实现：内存原地 raw 数组拷贝，稳态零 GC。无 Tier 2/3 计划（YAGNI）。 |
 
-## Query
+### Query
 
 | 术语 | 定义 |
 |------|------|
@@ -54,7 +65,7 @@ updated: 2026-11-30
 | **canonical mask** | `ComponentMask` 的 popcount == component count 的状态（所有 id < 512）。只有 canonical mask 进 `_archetypeByMask` 字典。 |
 | **Edge cache** | Archetype 上按 componentId 直索引的 `Archetype?[]`，缓存 Add/Remove 操作的目标 archetype。O(1) 查找，稀疏 id 时数组可能膨胀。 |
 
-## 状态复制
+### 状态复制
 
 | 术语 | 定义 |
 |------|------|
@@ -62,10 +73,33 @@ updated: 2026-11-30
 | **World.Clone()** | 创建全新独立 `World`（新 archetype cache、新 capacity）。用于分支模拟，**不是**高频回滚工具。 |
 | **CaptureState/RestoreState** | 绑定源 World 的 opaque 句柄，raw 数组拷贝，稳态零 GC。用于 GGPO 式高频原地回滚。 |
 
-## 性能测试
+### 性能测试
 
 | 术语 | 定义 |
 |------|------|
 | **HeroComing.Perf** | 唯一的回归门禁工具。30s 固定时长吞吐量测试；门禁用 `--check-baseline`，人工刷新基线用 `--update-baseline`。当前阈值 Movement ≥1642 / Attack ≥997 rounds/s（详见 [kb-hero-pipeline-regression.md](kb-hero-pipeline-regression.md)）。 |
 | **rounds/s** | 每秒完整游戏帧数（500 players + 500 enemies，含 query+command+submit 全链路）。 |
 | **cycles/s**（历史） | 已删除的 HeroPipeline `PipelineBenchmarkTests`（2026-11-30 删除）的 per-operation cycle 计数。旧数字只在 git 历史里有意义，不与 rounds/s 比较。 |
+
+## 决策
+
+- 一个术语只在本页定义一次；其他页使用术语时链接这里或模块页，不再复写定义（单一事实来源）。
+- 已删除的概念只在旧文档、旧数字仍可能引用它时保留，并标"历史"（如 cycles/s）；否则直接删掉。
+
+## 认知模型
+
+- 把本页当查词表：先确认词义，再按定义里的链接去模块页看行为与边界。
+- 常见误解：
+  - Tag 不是独立概念，就是零大小的 `unmanaged` 组件（见 Query 组）。
+  - `World.Clone()` 不是高频回滚工具；高频原地回滚用 `CaptureState/RestoreState`（见状态复制组）。
+
+## 入口
+
+- 模块地图与必读顺序：`INDEX.md`
+- 设计理由：`kb-design-rationale.md`
+- 性能术语对应哪个工具：`kb-perf-harnesses.md`
+
+## 坑点
+
+- 本页引用的数字只是转述：HeroComing 阈值以 `kb-hero-pipeline-regression.md` 为准，`--update-baseline` 不会改本页，刷新 baseline 后要手动同步这里。
+- 定义与模块页冲突时以模块页为准，并回来修正本页。

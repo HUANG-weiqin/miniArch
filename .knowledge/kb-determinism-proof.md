@@ -23,7 +23,12 @@ updated: 2026-11-30
 
 ---
 
-## 确定性审计总表（2026-07-11）
+## 架构
+
+- 核心组成：10 个维度的审计总表 → 逐维度详解（代码位置、测试、实证数据）→ 与其他 C# ECS 库的对比。
+- 正文里第 10 维（Query 迭代顺序）排在第 9 维之前，编号以总表为准。
+
+### 确定性审计总表（2026-07-11）
 
 | # | 维度 | 判定 | 置信度 | 关键证据 |
 |---|------|------|--------|----------|
@@ -42,9 +47,9 @@ updated: 2026-11-30
 
 ---
 
-## 各维度详解
+### 各维度详解
 
-### 1. Entity ID 分配确定性
+#### 1. Entity ID 分配确定性
 
 **机制**：LIFO free-list stack。`AcquireEntityId` 弹出 `_freeIds[--_freeIdCount]`（空时追加 fresh slot），`KillEntityRecord` 推进 version 并压入 `_freeIds[_freeIdCount++]`。分配器操作只有一个 owner（`World.EntityLifecycle.cs`），且只经 `EnsureFreeIdCapacity` 增长 free-list（调用方在首个存储变更前预留容量）；Load/Clone 经 `SetSnapshotFreeList` 按原顺序整体装入 free list（自行 resize）。2026-11-30 的 owner 收敛（删除 `Push/PopFreeIdUnsafe`、`AcquireEntityIdUnsafe` 改名）不改变 free-list 顺序、分配顺序或 wire 字节。
 
@@ -63,7 +68,7 @@ updated: 2026-11-30
 - `src/MiniArch/Core/World.EntityLifecycle.cs`（AcquireEntityId / KillEntityRecord(s) / ReserveEntity / TryReleaseReserved / EnsureFreeIdCapacity）
 - `src/MiniArch/Core/World.EntityLifecycle.cs`（TryRemoveFromFreeList shift-not-swap、RepushFreeEntry）
 
-### 2. 版本号确定性
+#### 2. 版本号确定性
 
 **机制**：`Entity(int Id, int Version)`。每次 destroy 后 `Version + 1`，`int.MaxValue` 时 wrap to 1。
 
@@ -75,7 +80,7 @@ updated: 2026-11-30
 **代码位置**：
 - `src/MiniArch/Core/World.EntityLifecycle.cs`（NextEntityVersion）
 
-### 3. Submit/Replay 顺序确定性
+#### 3. Submit/Replay 顺序确定性
 
 **机制**：Submit（`ApplyPrepared`）、emit（`EmitPrepared`，Snapshot/SnapshotInto/async 共用）与 Replay 三个路径显式共享同一操作顺序：`Create → Ops(Set/Add/Remove) → Destroy`。
 
@@ -93,7 +98,7 @@ updated: 2026-11-30
 - `src/MiniArch/Core/CommandStream.Submit.cs`（ApplyPrepared、EmitPrepared、SubmitAndEmitAsync、AlignCancelledBatchFreeListOrder）
 - `src/MiniArch/Core/CommandStream.Pending.cs`（VisitPendingEntities、WriterSink、BudgetSink）
 
-### 4. Sort/Dedup 确定性
+#### 4. Sort/Dedup 确定性
 
 **机制**：`SpanSorting.SortAndDeduplicate` 用 `Span<T>.Sort()`（introspective sort，非稳定排序）。
 
@@ -102,7 +107,7 @@ updated: 2026-11-30
 **代码位置**：
 - `src/MiniArch/Core/SpanSorting.cs:5-23`
 
-### 5. Archetype Byte Layout 确定性
+#### 5. Archetype Byte Layout 确定性
 
 **机制**：`ComputeColumnLayout` 按 `elementSizes` 排列，`AlignUp(totalBytes, Min(elementSize, 8))`。Element size 来自 `Unsafe.SizeOf<T>()`。
 
@@ -123,7 +128,7 @@ updated: 2026-11-30
 - `src/MiniArch/Core/ComponentLayout.cs`（原 `ManagedReferenceCheck.cs`；`IsManaged` / `FindAutoLayout` / 字段偏移，存储准入、持久化 plan 与 schema import 共用）
 - `src/MiniArch/Core/Archetype.Storage.cs`（ComputeColumnLayout）
 
-### 6. Varint/Hash 确定性
+#### 6. Varint/Hash 确定性
 
 **机制**：
 - LEB128 varint：`(int)((uint)value >> 7)` — C# 语义定义明确，跨平台一致
@@ -135,7 +140,7 @@ updated: 2026-11-30
 - `src/MiniArch/Core/WorldSnapshot.cs`（SHA-256）
 - `src/MiniArch/Core/WorldSnapshot.cs`（CRC32）
 
-### 7. CanonicalChecksum 确定性
+#### 7. CanonicalChecksum 确定性
 
 **机制**：
 - `CanonicalChecksum = SHA256(P(World))`；`P(World)` 与 `WorldSnapshot.Save` 使用完全相同的 `WriteCanonicalWorld` traversal，仅不包含 Save 的 CRC trailer。
@@ -157,7 +162,7 @@ updated: 2026-11-30
 
 `Checksum()` 是另一个有意保留的 rollback/lockstep 投影：它排除 initial archetype capacity、empty archetypes 和 free list，且保留 component physical-row order。两者都是可用的 rollback parity 工具（canonical 自 2026-09-28 起也不再因空原型而分歧）；区别只在于观察边界，不要把它们当成同一个 hash 互换。
 
-### 8. Soak 实证
+#### 8. Soak 实证
 
 **单 host soak**（Submit vs Replay 双路径）：
 - 历史批次：259 seed × 6.4M 帧全 PASS（层级删除前）
@@ -177,7 +182,7 @@ updated: 2026-11-30
 - `tools/soak/MiniArch.Soak/`（单 host soak）
 - `tools/lockstep-soak/MiniArch.LockstepSoak/`（多 host lockstep soak）
 
-### 10. Query 迭代顺序确定性
+#### 10. Query 迭代顺序确定性
 
 **机制**：Query 先按 archetype 身份集合排序，再按各 archetype 的物理行顺序遍历：
 - `_archetypeSnapshot` 在新 archetype 发布时排序插入。比较器先把每个签名内的组件类型身份按 ordinal 排序，再比较身份序列；v5 可持久化类型采用精确 `AssemblyQualifiedName`。`Signature` 的运行时组件 ID 仍负责存储和匹配，不充当迭代排序键。
@@ -197,7 +202,7 @@ updated: 2026-11-30
 - `tests/MiniArch.Tests/Core/QueryOrderingTests.cs`（签名、物理行及访问路径顺序）
 - `tests/MiniArch.Tests/Persistence/WorldSnapshotTests.cs`（不同进程的 AB/BA 加载与 Clear→Create 回归）
 
-### 9. Placeholder E2E 确定性
+#### 9. Placeholder E2E 确定性
 
 **机制**：
 - Placeholder 创建：`Entity(-1, seq)` — seq = 递增计数器
@@ -215,37 +220,7 @@ updated: 2026-11-30
 - `src/MiniArch/Core/World.cs`（ReplayCore / EnsurePlaceholderMap / ResolveReplayCell；`PreScanForCapacity` 已删除）；`src/MiniArch/Core/World.EntityLifecycle.cs`（EnsureReplayReservation）
 - `src/MiniArch/Core/EntityFieldResolver.cs`（ResolveInPlace）
 
----
-
-## 确定性边界（应用层责任）
-
-miniArch 的确定性保证**不覆盖**以下维度——这些是你们应用层的责任：
-
-| 维度 | miniArch 的立场 | 你们需要自己做 |
-|------|----------------|---------------|
-| Float 运算确定性 | 不处理（直接存 IEEE 754 bytes） | 定点数 lib 或 deterministic math（如 `FixedPoint` struct） |
-| 跨平台 float 精度 | 不保证（同 byte 格式但运算结果可能不同） | 整数运算或所有 host 同平台 |
-| System 执行顺序 | 不约束（用户自己排序 Systems） | 确保 Systems 跨 host 同序 + 无 side effects |
-| 外部输入时序 | 不约束（lockstep 要求输入帧对齐） | 网络层保证输入帧对齐 |
-| 组件注册顺序 | v5 snapshot/canonical checksum 和默认 Query 的 archetype 顺序不依赖注册 id；FrameDelta wire/runtime signature 仍使用 registry id | 交换 FrameDelta 的 host 必须完成一致 schema handshake；v5 存档加载和默认 Query 不要求相同注册顺序 |
-
----
-
-## Bug 驱动的确定性修复历史
-
-| # | Bug | 根因 | 修复 | 发现方式 |
-|---|-----|------|------|---------|
-| B1 | `ApplyRawAdd` 重复 Add 抛异常 | Replay 路径无去重 | 当时内部路径改为覆盖写入；当前 public/CommandStream Add 已收紧为 strict Add（B1-B6 裁定见 `kb-code-review-findings.md`） | 单 host soak |
-| B2 | `Clear` 不释放已取消 batch 实体 | Submit 路径跳过释放 | 始终释放 | 单 host soak |
-| B3（层级能力已退役） | `ApplyHierarchyToWorld` 排序不同 | 字典 vs Entity.Id 排序 | 当时统一排序；对应关系实现/测试现已退役 | 单 host soak（历史） |
-| B4 | `ApplyTypedAdd` 重复 Add 抛异常 | Clone+Add 路径 | 当时内部路径改为覆盖写入；当前公共语义是 strict Add | 单 host soak |
-| B5 | Replay free-list 顺序分歧 | `RemoveFromFreeList` swap-remove 破坏顺序 | shift-not-swap | 单 host soak（boundary config） |
-| B6 | Cancelled batch free-list 顺序分歧 | record 阶段按 destroy 顺序 push，wire 按 batch 创建顺序 emit | `AlignCancelledBatchFreeListOrder` | 单 host soak（boundary config） |
-| — | LayoutKind.Auto 跨 host 分歧 | `ThrowIfManagedComponent` 不检查 layout kind | 增加 LayoutKind.Auto 拦截 | 代码审计（2026-07-10） |
-
----
-
-## 与其他 C# ECS 库的确定性对比
+### 与其他 C# ECS 库的确定性对比
 
 | 库 | 确定性验证 | Soak 测试 | 多 host lockstep | PBT | LayoutKind 检查 |
 |----|-----------|----------|-----------------|-----|----------------|
@@ -258,19 +233,21 @@ miniArch 的确定性保证**不覆盖**以下维度——这些是你们应用�
 
 **结论**：在纯 .NET / 开源 C# ECS 库中，miniArch 的确定性验证覆盖最广。
 
----
+## 决策
 
-## 引用措辞（供内部文档使用）
+- 库只保证同一输入下 World 状态 byte-level 一致；float 运算、System 执行顺序、外部输入时序与 FrameDelta 交换方的 schema handshake 是应用层责任（下表）。
 
-### 短版
+### 确定性边界（应用层责任）
 
-> miniArch 是目前纯 .NET / 开源 C# 生态中，唯一经过实证级 lockstep 确定性验证的 ECS 库。确定性审计 10/10 维度通过，含 259 seed × 6.4M 帧 soak test、多 host lockstep soak、三路 parity、FsCheck PBT、LayoutKind.Auto 拦截修复、以及 Query 迭代顺序契约。
+miniArch 的确定性保证**不覆盖**以下维度——这些是你们应用层的责任：
 
-### 长版
-
-> miniArch 的确定性保证覆盖 10 个维度：Entity ID 分配（LIFO free-list + shift-not-swap）、版本号（wrap-to-1）、Submit/Replay 顺序（Create→Ops→Destroy）、Sort/Dedup（无 ties）、Archetype byte layout（LayoutKind.Auto 拦截）、Varint/Hash（LEB128 + SHA-256 + CRC32）、CanonicalChecksum（v5 canonical traversal + 字段级 LE codec）、Soak 实证（259 seed × 6.4M 帧）、Placeholder E2E（两阶段 emit + 目标 cell 内解析）、**Query 迭代顺序（稳定类型身份集合顺序 + entity 存储顺序，含跨进程 AB/BA 存档回归）**。实证数据来自单 host soak（Submit vs Replay）、多 host lockstep soak（N host Replay 路径收敛）、三路 parity（Submit/Replay canonical 收敛 + Restore rollback 投影收敛）、FsCheck PBT、QueryOrderingTests 与 WorldSnapshotTests。B1-B6、LayoutKind.Auto 及跨 World 注册顺序影响 Query 的问题均已有回归。float 运算确定性、系统执行顺序、外部输入时序等应用层维度不在 ECS 库的覆盖范围内。
-
----
+| 维度 | miniArch 的立场 | 你们需要自己做 |
+|------|----------------|---------------|
+| Float 运算确定性 | 不处理（直接存 IEEE 754 bytes） | 定点数 lib 或 deterministic math（如 `FixedPoint` struct） |
+| 跨平台 float 精度 | 不保证（同 byte 格式但运算结果可能不同） | 整数运算或所有 host 同平台 |
+| System 执行顺序 | 不约束（用户自己排序 Systems） | 确保 Systems 跨 host 同序 + 无 side effects |
+| 外部输入时序 | 不约束（lockstep 要求输入帧对齐） | 网络层保证输入帧对齐 |
+| 组件注册顺序 | v5 snapshot/canonical checksum 和默认 Query 的 archetype 顺序不依赖注册 id；FrameDelta wire/runtime signature 仍使用 registry id | 交换 FrameDelta 的 host 必须完成一致 schema handshake；v5 存档加载和默认 Query 不要求相同注册顺序 |
 
 ## 认知模型
 
@@ -290,8 +267,30 @@ miniArch 的确定性保证**不覆盖**以下维度——这些是你们应用�
 - 选型决策：本文档 + `kb-ecs-comparison.md`（性能对比）+ `kb-design-rationale.md`（设计哲学）
 - 审计：本文档 → 各维度的"代码位置"和"测试链接"直接定位
 
+### 引用措辞（供内部文档使用）
+
+#### 短版
+
+> miniArch 是目前纯 .NET / 开源 C# 生态中，唯一经过实证级 lockstep 确定性验证的 ECS 库。确定性审计 10/10 维度通过，含 259 seed × 6.4M 帧 soak test、多 host lockstep soak、三路 parity、FsCheck PBT、LayoutKind.Auto 拦截修复、以及 Query 迭代顺序契约。
+
+#### 长版
+
+> miniArch 的确定性保证覆盖 10 个维度：Entity ID 分配（LIFO free-list + shift-not-swap）、版本号（wrap-to-1）、Submit/Replay 顺序（Create→Ops→Destroy）、Sort/Dedup（无 ties）、Archetype byte layout（LayoutKind.Auto 拦截）、Varint/Hash（LEB128 + SHA-256 + CRC32）、CanonicalChecksum（v5 canonical traversal + 字段级 LE codec）、Soak 实证（259 seed × 6.4M 帧）、Placeholder E2E（两阶段 emit + 目标 cell 内解析）、**Query 迭代顺序（稳定类型身份集合顺序 + entity 存储顺序，含跨进程 AB/BA 存档回归）**。实证数据来自单 host soak（Submit vs Replay）、多 host lockstep soak（N host Replay 路径收敛）、三路 parity（Submit/Replay canonical 收敛 + Restore rollback 投影收敛）、FsCheck PBT、QueryOrderingTests 与 WorldSnapshotTests。B1-B6、LayoutKind.Auto 及跨 World 注册顺序影响 Query 的问题均已有回归。float 运算确定性、系统执行顺序、外部输入时序等应用层维度不在 ECS 库的覆盖范围内。
+
 ## 坑点
 
 - **float 运算确定性是最大的外部风险**：miniArch 保证 byte-level 一致，但 `Position.X += Velocity.X * dt` 的运算结果在不同 CPU 上可能不同。你们必须自己处理这一点（定点数 / 同平台 / deterministic math lib）。
 - **System 执行顺序是第二大风险**：miniArch 不约束 Systems 的执行顺序。如果两个 host 的 Systems 顺序不同，即使 ECS 状态一致，游戏状态也会 diverge。
 - **组件注册顺序边界**：`ComponentRegistry.Shared` 的 id 仍按注册顺序分配，因此 FrameDelta 交换方必须完成一致的 component schema handshake。`WorldSnapshot` v5、`CanonicalChecksum` 与默认 Query 的 archetype 顺序改用稳定类型 identity，不因其他 World 的注册顺序不同而分歧；组件存储列和诊断中的运行时 ID 不是这一保证的一部分。
+
+### Bug 驱动的确定性修复历史
+
+| # | Bug | 根因 | 修复 | 发现方式 |
+|---|-----|------|------|---------|
+| B1 | `ApplyRawAdd` 重复 Add 抛异常 | Replay 路径无去重 | 当时内部路径改为覆盖写入；当前 public/CommandStream Add 已收紧为 strict Add（B1-B6 裁定见 `kb-code-review-findings.md`） | 单 host soak |
+| B2 | `Clear` 不释放已取消 batch 实体 | Submit 路径跳过释放 | 始终释放 | 单 host soak |
+| B3（层级能力已退役） | `ApplyHierarchyToWorld` 排序不同 | 字典 vs Entity.Id 排序 | 当时统一排序；对应关系实现/测试现已退役 | 单 host soak（历史） |
+| B4 | `ApplyTypedAdd` 重复 Add 抛异常 | Clone+Add 路径 | 当时内部路径改为覆盖写入；当前公共语义是 strict Add | 单 host soak |
+| B5 | Replay free-list 顺序分歧 | `RemoveFromFreeList` swap-remove 破坏顺序 | shift-not-swap | 单 host soak（boundary config） |
+| B6 | Cancelled batch free-list 顺序分歧 | record 阶段按 destroy 顺序 push，wire 按 batch 创建顺序 emit | `AlignCancelledBatchFreeListOrder` | 单 host soak（boundary config） |
+| — | LayoutKind.Auto 跨 host 分歧 | `ThrowIfManagedComponent` 不检查 layout kind | 增加 LayoutKind.Auto 拦截 | 代码审计（2026-07-10） |

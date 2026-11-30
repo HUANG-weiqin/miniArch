@@ -48,6 +48,16 @@ updated: 2026-11-30
 - **Validator 必须双向取证**：entity record↔archetype row 从两种独立表示互相校验；不能从同一表读两次后把结果当成 bidirectional proof。原层级诊断及其关系域已随内置层级退役（见 `kb-hierarchy-runtime.md`）。
 - **free-list 版本观察仍保留**：World free-list 仅保存有序 id 后，`WorldDiff.FreeListDiff.VersionMismatch` 与 `WorldDigest.FreeListHash` 仍从对应 `EntityRecord.Version` 取得代际；只删冗余内部表示，不删公开诊断合同。`FreeListAndDestroyScratchTests` 覆盖此边界。
 
+## 认知模型
+
+- 理解这个模块时，应该把它看成：checksum 不一致之后的定位工具链。`Checksum()`/`CanonicalChecksum()` 只回答"是否一致"；`WorldDigest` 按状态域缩小范围，`WorldDiff` 定位到 slot / 实体 / 组件，`EntityDump` 看单个实体；`WorldValidator` 不比较两个 World，只查一个 World 内部是否自洽。
+- 这个模块里最重要的抽象是：
+  - 状态域：occupancy、free-list、组件、archetype。digest 与 diff 都按域切分，按需只比需要的域。
+  - 值相等：持久化字段 plan 下的值相等，与 checksum 是同一个定义。
+- 常见误解：
+  - "digest 相等就是逻辑等价"：`Total` 含物理行序，见坑点。
+  - "validator 的 issue 有轻重之分"：2026-11-30 起每个 issue 都是错误，合法状态不报告。
+
 ## 入口
 
 - 第一次读或加功能，先看：

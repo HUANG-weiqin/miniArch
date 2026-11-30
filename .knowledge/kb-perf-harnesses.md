@@ -6,13 +6,19 @@ updated: 2026-11-30
 ---
 # Performance Harnesses Disambiguation
 
-## 结论
+## 这个模块是干什么的
 
-- miniArch 有多套性能工具，用相似的词汇（rounds/s、ticks/s、ops/s）测完全不同的东西。下表列出仓库里**全部**现存的 perf / ValueLab 项目和 `MiniArch.Benchmarks` 的运行模式（2026-11-30 起每个都在 `miniArch.sln` 内并随它编译）。
-- **唯一作为架构回归门禁的是 `HeroComing.Perf`**；改回滚路径另跑 `RollbackState.Perf`（它带分配门），Watch API 发布/优化时另跑 `WatchApi.Perf`。
-- 2026-11-30 删除了 5 个过时 harness（`PhaseProfile`、`CommandBuffer.Perf`、`Throughput.Perf`、`QueryInvalidation.Perf`、`SetTrackingBenchmark`）和 HeroPipeline 的 `PipelineBenchmarkTests`；它们原来测的东西现在用什么测，见文末"已删除的 harness"。
+- 这个页负责：
+  - 结论：miniArch 有多套性能工具，用相似的词汇（rounds/s、ticks/s、ops/s）测完全不同的东西。"架构"里的矩阵列出仓库里**全部**现存的 perf / ValueLab 项目和 `MiniArch.Benchmarks` 的运行模式（2026-11-30 起每个都在 `miniArch.sln` 内并随它编译）。
+  - **唯一作为架构回归门禁的是 `HeroComing.Perf`**；改回滚路径另跑 `RollbackState.Perf`（它带分配门），Watch API 发布/优化时另跑 `WatchApi.Perf`。
+  - 2026-11-30 删除了 5 个过时 harness（`PhaseProfile`、`CommandBuffer.Perf`、`Throughput.Perf`、`QueryInvalidation.Perf`、`SetTrackingBenchmark`）和 HeroPipeline 的 `PipelineBenchmarkTests`；它们原来测的东西现在用什么测，见"决策"下的"已删除的 harness"。
+- 这个页不负责：
+  - 各 harness 的测量结果、baseline 细节与完整 workflow：见矩阵"KB 页"列指向的页面，本页只做路由。
+  - CPU 采样与 trace：见 `kb-profiling-workflow.md`。
 
-## 消歧矩阵
+## 架构
+
+### 消歧矩阵
 
 | Harness | 项目路径 | 测量什么 | 单位 | 当前 baseline | 是门禁？ | KB 页 |
 |---------|---------|---------|------|--------------|---------|-------|
@@ -23,7 +29,7 @@ updated: 2026-11-30
 | **CommandBufferGame.Perf** | `tools/perf/CommandBufferGame.Perf` | 稳态游戏 tick：query → record → Submit/Playback 到复用 world，MiniArch CommandStream vs Friflo vs Arch；含 query/record/apply 阶段占比、GC、heap delta | ticks/s | 见 `kb-commandstream-game-perf.md` | ❌ 竞品对比 | `kb-commandstream-game-perf.md` |
 | **GameTickSim.Perf** | `tools/perf/GameTickSim.Perf` | 场景化三方对比（MiniArch vs Arch vs DefaultEcs） | ticks/s | 见各场景 | ❌ 竞品对比 | `kb-gameticksim-scenarios.md` |
 | **FrifloGameScenarios.Perf** | `tools/perf/FrifloGameScenarios.Perf` | 15 场景跨 ECS 对比（MiniArch vs Friflo 3.x vs Arch 2.x），含子弹地狱/MMO/RPG/AI 等；另有 S16-ParallelSkew（2026-11-30 新增，仅测 MiniArch 并行分区倾斜） | ticks/s | 见各场景 | ❌ 竞品对比 | `kb-ecs-comparison.md` |
-| **S10Simd.Perf** | `tools/perf/S10Simd.Perf` | S10 MixedLoad（15K 实体，每帧 create/toggle/2 个 chunk 查询/destroy）的标量写法 vs `Vector256` 手写 SIMD 写法，MiniArch vs Friflo（BenchmarkDotNet） | BDN 时间/op | 无固定 baseline | ❌ 竞品对比 | `kb-ecs-comparison.md`（S10 排查段）；`docs/comparison.md` §4 引用它 |
+| **S10Simd.Perf** | `tools/perf/S10Simd.Perf` | S10 MixedLoad（15K 实体，每帧 create/toggle/2 个 chunk 查询/destroy），`[Params]` 覆盖 1/4/8/16 个原型；5 个变体：MiniArch 与 Friflo 各有标量与 `Vector256` 手写 SIMD 写法，Arch 只有标量（BenchmarkDotNet） | BDN 时间/op | 无固定 baseline | ❌ 竞品对比 | `kb-ecs-comparison.md`（S10 排查段）；`docs/comparison.md` §4 引用它 |
 | **DestroyMany.Perf** | `tools/perf/DestroyMany.Perf` | `Destroy(ReadOnlySpan<Entity>)` / `Destroy(query)` vs guarded `for Destroy`，稳态吞吐 + steady-state alloc + threshold sweep + correctness verify | speedup / us/op | 2026-07-10 稳态：full dense 1.9×；query 2.3×；sweep crossover ≈30%（cascade 场景随层级退役删除；`Clear(query)` 对照随 2026-11-30 API 删除移除）。现行验收：Query 两场景 ≥1.20×；full 与 R/M ≥50% 冷 span 共用 ≥0.65× 底线（见 `kb-safety-proof.md`） | ❌ API 专项证明 | `kb-core-ecs.md` |
 | **ComponentBucketIndex.Perf** | `tools/perf/ComponentBucketIndex.Perf` | ComponentBucketQuery 与直接 scan / 手动全量建桶的 Count、Read、Write、freshness 对比 | rounds/s、B/round | 见 `kb-component-bucket-index-mvp-report.md` | ❌ API 专项证明 | `kb-component-bucket-index-mvp-report.md` |
 | **QueryPlan.ValueLab** | `tools/perf/QueryPlan.ValueLab` | 同语义投影、批量聚合、Top-K、逻辑 key 关联的手写候选策略；含每操作索引重建与输出，不含语言编译 | us/op、B/op | 见价值报告，非固定回归 baseline | ❌ 语言价值验证（未实现语言） | `kb-query-language-value.md` |
@@ -31,7 +37,7 @@ updated: 2026-11-30
 | **ManagedEntityMap.ValueLab** | `tools/perf/ManagedEntityMap.ValueLab` | Entity → managed object sidecar 与 dictionary / dense user 写法对比 | us/op | No-Go 证据，非回归 baseline | ❌ 决策证据；`--correctness-only` 只跑正确性 | `kb-managed-entity-sidecar-evaluation.md` |
 | **SubmitAndSnapshotAsync 内联测量** | `kb-cache-optimization.md` "SubmitAndSnapshotAsync 双缓冲池化" | CommandStream async submit+snapshot 稳态吞吐 | rounds/s | Movement-Stream 1818 / Attack-Stream 1101（2026-06-22 历史 datapoint） | ❌ 优化验证 | `kb-cache-optimization.md` |
 
-### `tests/MiniArch.Benchmarks` 的运行模式
+#### `tests/MiniArch.Benchmarks` 的运行模式
 
 `Program.cs` 按第一个参数分派，其余参数交给对应 runner；没有匹配的模式时交给 BenchmarkDotNet switcher。
 
@@ -43,7 +49,49 @@ updated: 2026-11-30
 | `profile-query` | `QueryProfilingRunner`：固定 query workload（entity / component-row-wise / component-span，hot / cold），供 `dotnet-trace` 附加 | 采样宿主 | `kb-profiling-workflow.md` |
 | `command-buffer` | 无参数时是 128 实体的 existing-heavy smoke（耗时 + 分配）；`--full` 跑 `CommandBufferBenchmarks` | ms、B / BDN | `kb-test-workflow.md` |
 
-## 如何选择
+### 为什么数字差这么多？
+
+- **HeroComing.Perf 2052.7 rounds/s** ≈ 每秒 2052.7 个完整游戏帧（500 players + 500 enemies on 100×100 grid，含 query + command + submit 全链路）
+- **SubmitAndSnapshotAsync 1818 rounds/s** ≈ 每秒 1818 个全帧（同 HeroComing 场景但走 async submit+snapshot 路径；2026-06-22 历史 datapoint，当前 HeroComing baseline 已更新，原对比逻辑可能已不成立）
+- **GameTickSim ticks/s** ≈ 各场景自定义（Combat 3274、ParticleStorm 1691 等），每个场景测量不同的 workload 组合
+- **FrifloGameScenarios.Perf ticks/s** ≈ 15 个跨库对比场景（S1-S15），详见 `kb-ecs-comparison.md`
+- **S16-ParallelSkew ticks/s** ≈ S14 的 100K 行全部落在一个原型，外加 64 个匹配但为空的原型（匹配视图数多于核数）。**只有 MiniArch 行是倾斜负载**；Friflo/Arch 行复用未倾斜的 S14 workload，仅作参照，不可做跨库比较。用于验证 `ForEachChunkParallel` 按行分区（见 `kb-parallel-query.md`）：2026-11-30 改为按行分区后约 4×（基线 ~7.3k ticks/s），S14 在噪声内不变
+- **CommandBufferGame.Perf ticks/s** ≈ 一次完整稳态 tick（query + record + apply），三方同构；phase 占比比总 ticks/s 更能定位瓶颈
+- **CommandStream.Profile ticks/s** ≈ 同一 workload 内的 ticks/s 可比对；不同 workload 的数字差异由 record 密度/结构变更频率决定
+- **WatchApi.Perf ops/s** ≈ 每秒执行 Watch scenario operation 的次数（如一次 `Diff`，或 churn 场景中的 mutation + `Diff` + `Snapshot`），用于同一 scenario 内 before/after 比较，不与 Hero rounds/s 比较
+- **ComponentBucketIndex.Perf rounds/s** ≈ 固定 entity/key 分布下各策略完成一次 Count/Read/Write/freshness workload 的轮数，只在同一 workload/partition 的列间或 before/after 比较
+- **DestroyMany.Perf speedup** ≈ 同一 world shape 下 guarded `for Destroy` 总耗时 / batch API 总耗时；setup 不计时，适合证明 Destroy batch API 本身，不可和 Hero rounds/s 比。
+- **MiniArch.Benchmarks throughput ops/s** ≈ 每秒完成的 workload 迭代数（一次迭代 = 一次完整 query 遍历等），只在同一 workload 的 MiniArch/Arch 两列间或 before/after 比较
+
+## 决策
+
+- 门禁只有一个：`HeroComing.Perf` 跑完整游戏帧（query + command + submit），AGENTS.md §5 规定架构变更必须过它；其余 harness 各自证明一个 API 或回答一个跨库问题，不设吞吐阈值。`RollbackState.Perf` 例外地带分配门，但耗时同样不设门。
+- 名字和实际测量不符、或与现存工具重复的 harness 直接删除，不保留"以后可能用"的副本（AGENTS.md 激进 YAGNI）。
+- `tools/perf/` 下的项目不持有 `InternalsVisibleTo`（2026-11-30 收回，`HeroComing.Perf` 与 `GameTickSim.Perf` 本来就只用公开 API）；需要驱动 internal 的基准放在持有 IVT 的 `MiniArch.Benchmarks`。
+
+### 已删除的 harness（2026-11-30）
+
+删除提交 `135975b`（tools/perf 与 SetTrackingBenchmark）、`ff822dc`（PipelineBenchmarkTests）。删除理由都是"测的不是它名字说的东西，或与现存工具重复"；它们产出的旧数字只在 git 历史里有效，不要再引用为当前结果。
+
+| 已删除 | 当时测什么 / 为什么删 | 现在用什么测 |
+|---|---|---|
+| `tools/perf/PhaseProfile` | CommandStream record vs submit 分段计时（DenseExisting 10k）；预热会对已改过的实体重放 strict Set/Add，第 2 次迭代 Submit 就抛；同一 CommandStream 以 CB/CS 两个别名测两遍。README/`docs/comparison.md` 里的 Set-heavy +27-65%、12-48% 等数字出自它，已一并删除 | 分阶段：`CommandStream.Profile`；跨库稳态：`CommandBufferGame.Perf` |
+| `tools/perf/CommandBuffer.Perf` | CommandStream microbenchmark；同一实现以 "CB"/"CS" 打印两次 | `CommandStream.Profile`、`MiniArch.Benchmarks -- command-buffer --full`、`CommandBufferGame.Perf` |
+| `tools/perf/Throughput.Perf` | 自包含临时吞吐控制台；宽写入行是已删 EachSpan 标签下的重复，读取行与 `ThroughputRunner` 重复 | `MiniArch.Benchmarks -- throughput`（`kb-throughput-workflow.md`） |
+| `tools/perf/QueryInvalidation.Perf` | 名为 query 失效，但 churn 只在已有原型内，从不触发失效；也是唯一需要 IVT 的 perf 项目 | query 迭代与刷新：`MiniArch.Benchmarks -- profile-query`（hot = 稳态遍历，cold = refresh/匹配）与 `throughput`；真实负载：Hero 门禁、`GameTickSim.Perf` |
+| `tests/MiniArch.Benchmarks/SetTrackingBenchmark.cs` | 旧 push 式 tracking 对 `Set` 的开销；pull 式 Watch 模型已没有这项开销 | `WatchApi.Perf`（Set + Diff） |
+| `tests/HeroPipeline.Tests/PipelineBenchmarkTests.cs` | 无断言的 per-operation cycles/s 微基准（2026-05-29 Movement 48,883 cycles/s 等），不是门禁 | 无专用替代；CPU 采样见 `kb-profiling-workflow.md`，门禁见 `kb-hero-pipeline-regression.md` |
+
+同一轮还删除了 `src/MiniArch` 对 `HeroComing.Perf`、`GameTickSim.Perf`、`Throughput.Perf`、`QueryInvalidation.Perf` 的 `InternalsVisibleTo`（`135975b`）、SharedInfrastructure 对 `Throughput.Perf`（`135975b`）与 `MiniArch.Tests`（`0acc31e`）的授权，以及 `ThroughputRunner` 的 EachSpan workload（`5253b5f`）。现在 `src/MiniArch` 只对 `MiniArch.Tests`、`MiniArch.Benchmarks`、`MiniArch.SharedInfrastructure`、`HeroPipeline.Tests`、`MiniArch.Soak`、`MiniArch.LockstepSoak` 开放 internal；`tools/perf/` 下没有项目持有 IVT。
+
+## 认知模型
+
+- 把每个 harness 看成一把只能和自己比的尺子：不要跨 harness 比较数字，同 harness、同 workload 内的 before/after 对比才有意义（各单位的含义见"为什么数字差这么多？"）。
+- 单位名相同不代表口径相同：Hero 的 round 是一个完整游戏帧，throughput 的 op 是一次 workload 迭代，WatchApi 的 op 是一次 scenario 操作，DestroyMany 输出的是加速比。
+
+## 入口
+
+### 如何选择
 
 ```
 你的任务是什么？
@@ -63,23 +111,7 @@ updated: 2026-11-30
 └── CPU 采样找其他热点 → 见 kb-profiling-workflow.md（不是 harness，是工具）
 ```
 
-## 为什么数字差这么多？
-
-- **HeroComing.Perf 2052.7 rounds/s** ≈ 每秒 2052.7 个完整游戏帧（500 players + 500 enemies on 100×100 grid，含 query + command + submit 全链路）
-- **SubmitAndSnapshotAsync 1818 rounds/s** ≈ 每秒 1818 个全帧（同 HeroComing 场景但走 async submit+snapshot 路径；2026-06-22 历史 datapoint，当前 HeroComing baseline 已更新，原对比逻辑可能已不成立）
-- **GameTickSim ticks/s** ≈ 各场景自定义（Combat 3274、ParticleStorm 1691 等），每个场景测量不同的 workload 组合
-- **FrifloGameScenarios.Perf ticks/s** ≈ 15 个跨库对比场景（S1-S15），详见 `kb-ecs-comparison.md`
-- **S16-ParallelSkew ticks/s** ≈ S14 的 100K 行全部落在一个原型，外加 64 个匹配但为空的原型（匹配视图数多于核数）。**只有 MiniArch 行是倾斜负载**；Friflo/Arch 行复用未倾斜的 S14 workload，仅作参照，不可做跨库比较。用于验证 `ForEachChunkParallel` 按行分区（见 `kb-parallel-query.md`）：2026-11-30 改为按行分区后约 4×（基线 ~7.3k ticks/s），S14 在噪声内不变
-- **CommandBufferGame.Perf ticks/s** ≈ 一次完整稳态 tick（query + record + apply），三方同构；phase 占比比总 ticks/s 更能定位瓶颈
-- **CommandStream.Profile ticks/s** ≈ 同一 workload 内的 ticks/s 可比对；不同 workload 的数字差异由 record 密度/结构变更频率决定
-- **WatchApi.Perf ops/s** ≈ 每秒执行 Watch scenario operation 的次数（如一次 `Diff`，或 churn 场景中的 mutation + `Diff` + `Snapshot`），用于同一 scenario 内 before/after 比较，不与 Hero rounds/s 比较
-- **ComponentBucketIndex.Perf rounds/s** ≈ 固定 entity/key 分布下各策略完成一次 Count/Read/Write/freshness workload 的轮数，只在同一 workload/partition 的列间或 before/after 比较
-- **DestroyMany.Perf speedup** ≈ 同一 world shape 下 guarded `for Destroy` 总耗时 / batch API 总耗时；setup 不计时，适合证明 Destroy batch API 本身，不可和 Hero rounds/s 比。
-- **MiniArch.Benchmarks throughput ops/s** ≈ 每秒完成的 workload 迭代数（一次迭代 = 一次完整 query 遍历等），只在同一 workload 的 MiniArch/Arch 两列间或 before/after 比较
-
-> **关键**：不要跨 harness 比较数字。同 harness 内的 before/after 对比才有意义。
-
-## 运行方式
+### 运行方式
 
 ```bash
 # 门禁（必须 -c Release）
@@ -126,23 +158,8 @@ dotnet run -c Release --project tools/perf/ManagedEntityMap.ValueLab -- --correc
 # 详细 workflow 见各 KB 页
 ```
 
-## 已删除的 harness（2026-11-30）
-
-删除提交 `135975b`（tools/perf 与 SetTrackingBenchmark）、`ff822dc`（PipelineBenchmarkTests）。删除理由都是"测的不是它名字说的东西，或与现存工具重复"；它们产出的旧数字只在 git 历史里有效，不要再引用为当前结果。
-
-| 已删除 | 当时测什么 / 为什么删 | 现在用什么测 |
-|---|---|---|
-| `tools/perf/PhaseProfile` | CommandStream record vs submit 分段计时（DenseExisting 10k）；预热会对已改过的实体重放 strict Set/Add，第 2 次迭代 Submit 就抛；同一 CommandStream 以 CB/CS 两个别名测两遍。README/`docs/comparison.md` 里的 Set-heavy +27-65%、12-48% 等数字出自它，已一并删除 | 分阶段：`CommandStream.Profile`；跨库稳态：`CommandBufferGame.Perf` |
-| `tools/perf/CommandBuffer.Perf` | CommandStream microbenchmark；同一实现以 "CB"/"CS" 打印两次 | `CommandStream.Profile`、`MiniArch.Benchmarks -- command-buffer --full`、`CommandBufferGame.Perf` |
-| `tools/perf/Throughput.Perf` | 自包含临时吞吐控制台；宽写入行是已删 EachSpan 标签下的重复，读取行与 `ThroughputRunner` 重复 | `MiniArch.Benchmarks -- throughput`（`kb-throughput-workflow.md`） |
-| `tools/perf/QueryInvalidation.Perf` | 名为 query 失效，但 churn 只在已有原型内，从不触发失效；也是唯一需要 IVT 的 perf 项目 | query 迭代与刷新：`MiniArch.Benchmarks -- profile-query`（hot = 稳态遍历，cold = refresh/匹配）与 `throughput`；真实负载：Hero 门禁、`GameTickSim.Perf` |
-| `tests/MiniArch.Benchmarks/SetTrackingBenchmark.cs` | 旧 push 式 tracking 对 `Set` 的开销；pull 式 Watch 模型已没有这项开销 | `WatchApi.Perf`（Set + Diff） |
-| `tests/HeroPipeline.Tests/PipelineBenchmarkTests.cs` | 无断言的 per-operation cycles/s 微基准（2026-05-29 Movement 48,883 cycles/s 等），不是门禁 | 无专用替代；CPU 采样见 `kb-profiling-workflow.md`，门禁见 `kb-hero-pipeline-regression.md` |
-
-同一轮还删除了 `src/MiniArch` 对 `HeroComing.Perf`、`GameTickSim.Perf`、`Throughput.Perf`、`QueryInvalidation.Perf` 的 `InternalsVisibleTo`（`135975b`）、SharedInfrastructure 对 `Throughput.Perf`（`135975b`）与 `MiniArch.Tests`（`0acc31e`）的授权，以及 `ThroughputRunner` 的 EachSpan workload（`5253b5f`）。现在 `src/MiniArch` 只对 `MiniArch.Tests`、`MiniArch.Benchmarks`、`MiniArch.SharedInfrastructure`、`HeroPipeline.Tests`、`MiniArch.Soak`、`MiniArch.LockstepSoak` 开放 internal；`tools/perf/` 下没有项目持有 IVT。
-
 ## 坑点
 
 - 所有性能测量必须 `-c Release`（AGENTS.md 铁律），跑前清场（见 `kb-hero-pipeline-regression.md` 运行前提）
-- `ThroughputRunner` 在 2026-11-30 删除了各 case 的 `WarmUp` 方法，预热只剩 `--warmup N` 次 `RunIteration`；引用新数字前在同一版本上重跑，不和旧数字直接比
+- `ThroughputRunner` 2026-11-30 删除的各 case `WarmUp` 方法从未被调用（`5253b5f`），预热前后都是 `--warmup N` 次 `RunIteration`；不要把这次删除当成测量方式变化
 - wave 2（2026-11-30）改动的存储/Query 热路径（按 chunk 的实体枚举、`ChunkView` 访问、零拷贝晋升、`ArrayGrowth`）的 A/B 由主会话补录到 `kb-changelog.md`；在此之前不要引用这些路径的新旧对比数字

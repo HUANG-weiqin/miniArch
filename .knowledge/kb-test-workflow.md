@@ -13,7 +13,16 @@ updated: 2026-11-30
 - 公共 API 冻结哨兵（`PublicApiSentinelTests`）与 v5 字节哨兵（`V5FormatSentinelTests`）
 - 这个模块不负责：性能门禁（`HeroComing.Perf`）、长周期随机验证（`kb-soak-test.md`、`kb-lockstep-soak.md`）
 
-## 测试组织
+## 架构
+
+- 核心组成：
+  - 测试项目 `tests/MiniArch.Tests`（只引用 `src/MiniArch`），按目录分组：`Core/`、`Persistence/`、`PropertyBased/`、`UserApi/`、`Diagnostics/` 与根目录，见"测试组织"。
+  - 两个签入的哨兵：公共 API 面（`PublicApiBaseline.txt`，见"PublicApiSentinel"）与 v5 字节（`V5FormatSentinelTests`，见 `kb-snapshot-persistence.md`）。
+  - 构建约束：`miniArch.sln` 收进每个被跟踪的 csproj，`tools/scripts/build.ps1` 强制，见"解决方案成员与构建"。
+- 数据流 / 控制流：
+  - `dotnet test` 在 VSTest 宿主里跑语义测试；9 个零分配测试改由同一 DLL 的独立子进程测量，结果与退出码传回原用例，见"并行分配测试的进程边界"。
+
+### 测试组织
 
 按目录分组，每组简要描述覆盖范围。本表只维护分组级别描述，详细文件以 `tests/MiniArch.Tests/` 实际目录为准。7.0 之后新增的 `CommandTimelineTests`、`FreeListAndDestroyScratchTests`、`HardeningEdgeCaseTests`、`NestedEntityComponentTests`、`QueryOrderingTests`、`MultiWorldCreateArchetypeCacheTests`、`RestoreCreateArchetypeCacheTests`、`UserApi/FrameLookupTests`、`UserApi/ComponentBucketQueryTests` 归入对应分组，不在此重复列行。
 
@@ -81,17 +90,17 @@ updated: 2026-11-30
 **测试辅助**（`Core/TestSupport/`）：`FrameDeltaTestExtensions.Ops(this FrameDelta)` 是唯一的 delta 投影（走真实 decoder，返回 `(DeltaOpKind Kind, Entity Entity)` 列表，未知 op 抛错；`HasEntity` 基于它），`TestDelta.FromWire` 仍在；`ArchetypeTestExtensions.GetEntities` 把原型各 chunk 的实体拷成一个数组（生产代码按 chunk 读，不再有这个方法）。旧的 typed payload decoder 与 `TestRecordStructs` 已删除。
 
 **2026-11-30 删除/合并的测试文件**（防止按旧名搜索）：
-- 合并进 `UserApi/ChangeWatchTests` / `UserApi/TransitionWatchTests`（106 个测试 → 62 个，`BUG_` 名全部保留）：`WatchApiTests`、`WatchProjectedTests`、`ChangeQueryTests`、`ChangeQueryFilterTests`、`Core/ChangeTrackingInfrastructureTests`、`Core/ChangeTrackingReplayTests`
+- 合并进 `UserApi/ChangeWatchTests` / `UserApi/TransitionWatchTests`（99 个测试 → 62 个，`BUG_` 名全部保留）：`WatchApiTests`、`WatchProjectedTests`、`ChangeQueryTests`、`ChangeQueryFilterTests`、`Core/ChangeTrackingInfrastructureTests`、`Core/ChangeTrackingReplayTests`
 - 随 MiniArch.Tests 只依赖 `src/MiniArch` 删除（它们测的是 tooling 或 sample，不是库；此前测试项目为它们引用了 `CommandBufferGame.Perf` exe、`BulletLockstep.Demo` sample 与带 Arch/DefaultEcs/Friflo 的 SharedInfrastructure）：`ThroughputRunnerTests`、`QueryProfilingRunnerTests`、`ComplexQueryBenchmarkScenarioTests`、`CommandBufferParityTests`（连同 SharedInfrastructure 的 `CommandBufferSharedScenarios`）、`CommandBufferGamePerfTests`、`IntMathTests`。**接受的覆盖损失**：runner 参数解析、sample 的 `IntMath.Isqrt` 长区间回归、MiniArch vs Arch 的 CommandStream 交叉 oracle；库语义仍由显式期望的测试覆盖
 - `ChunkTests` 里两个用反射钉私有字段名的测试（字段改名后"不存在"断言会空过）
 
-## 解决方案成员与构建
+### 解决方案成员与构建
 
 - `miniArch.sln` 包含**每个**被 git 跟踪的 csproj（2026-11-30 起 21 个：src、tests、`tools/perf` 下全部项目、`soak` 文件夹下的 `MiniArch.Soak` 与 `MiniArch.LockstepSoak`、samples）。`tools/scripts/build.ps1` 在构建前比对 `git ls-files *.csproj` 与 `dotnet sln list`，缺一个就失败；新增项目必须 `dotnet sln miniArch.sln add`。
 - 因此 `dotnet build miniArch.sln -c Release` 会编译全部 perf/soak/sample 项目（0 warning 是合同）；`dotnet test` 只运行测试项目。
 - `tools/scripts/deadcode.ps1`（无参数，不需要 ripgrep）：对每个被跟踪的 `.cs` 读一遍，剥离普通字符串与 `//` 注释后建整词出现索引；候选是 `src/` 下的类型与方法。输出三组：`UNUSED`（退出码 1）、`TEST-ONLY` internal、`NO IN-REPO CALLER` public（仅供参考）。它按名字匹配，同名成员分不开，所以干净结果不是证明——删除后的编译才是。未用的 private 成员已经是构建错误（`Directory.Build.props` 把 IDE0051/IDE0052 设为错误），脚本不再做 `/warnaserror` 重建。
 
-## 并行分配测试的进程边界
+### 并行分配测试的进程边界
 
 - `GC.GetTotalAllocatedBytes(true)` 会包含当前进程的所有托管线程；xUnit collection 禁止并行不等于停止 VSTest 的后台活动。计量库的跨线程分配时，不能把整个测试宿主视为无分配环境。
 - `MiniArch.Tests` 已由 Test SDK 生成为可执行 DLL；关闭 SDK 的空 `GenerateProgramFile`，由 `Program.cs` 提供窄入口。9 个分配测试启动同一 DLL 的独立进程，直接执行原测量主体，不再运行 VSTest；其余语义测试仍用原宿主。
@@ -105,18 +114,18 @@ dotnet tests/MiniArch.Tests/bin/Release/net8.0/MiniArch.Tests.dll --parallel-que
 
 实现与历史证据见 `kb-parallel-query.md`；不能把独立用例通过替代整个 suite 的结果。
 
-### 已知间歇失败：route 2 零分配用例（2026-11-30 所有者决定不调查）
+#### 已知间歇失败：route 2 零分配用例（2026-11-30 所有者决定不调查）
 
 - `ParallelQueryAllocationTests.BUG_parallel_query_steady_state_allocates_zero_bytes(route: 2, useStruct: False)`（子进程 `matrix 2 delegate`）偶发测得 776 B；2026-11-30 也见过一次 `useStruct: True`（`matrix 2 struct`）失败。基线 `eba36f0` 上同样 5/15 失败，与存储/CommandStream/按行分区改动无关。
 - **处理规则**：整套 Release 运行中只有这一条失败时，单独重跑该用例（或重跑整套）；重跑通过即视为已知 flake，不阻塞提交。其他任何用例失败、或它连续重跑仍失败，按真实失败处理。不得为它放宽 0 B 断言。所有者 2026-11-30 决定暂不定位；若日后要修，定位方法见 `kb-code-review-findings.md`"当前未修风险"。
 
-### 并行测试的回调次数只能按按行分区规则推导
+#### 并行测试的回调次数只能按按行分区规则推导
 
 - 2026-11-30 起 `ForEachChunkParallel` 按行分区：`g = ceil(R / ProcessorCount)`，每个非空 view 切成 `ceil(view.Count / g)` 片，空 view 不回调。**期望回调次数 = Σ ceil(view.Count / g)（只数非空 view）**，与 view 数无关。
 - 不要写"回调次数 == chunk 数 / view 数"：`ParallelQueryAllocationTests` 的 route 3 夹具建 `max(2, P)` 个段，但行全在段 0，其余是空 view；旧断言只在 P ≥ 2 时凑巧成立，`ProcessorCount == 1`（`DOTNET_PROCESSOR_COUNT=1` 或 1 vCPU 容器）时失败。`354f9ad` 已改为由探针统计实际外层回调次数（`OuterCalls`）并断言 `InnerRows == OuterCalls × innerRows`。
 - 需要"多个 view"的用例应断言 `GetChunks()` 的形状和行覆盖，而不是回调次数（见 `ForEachChunkParallel_handles_chunked_mode_multiple_segments`）。
 
-## PublicApiSentinel
+### PublicApiSentinel
 
 **结论**：哨兵把 MiniArch 的公共 API 面（类型、**构造函数**、方法、属性、字段、事件、泛型约束）反射成文本，与签入的 `tests/MiniArch.Tests/PublicApiBaseline.txt` 比较（`MiniArch.Tests.csproj` 把它拷到测试输出目录；文件缺失直接失败，不回退到内嵌副本）。失败 = 公共 API 面变了。
 

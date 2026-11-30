@@ -11,7 +11,7 @@ updated: 2026-11-30
 - 记录同一 harness、同一场景内的跨库测量，不把不同工具或日期的数据混算。
 - 各库各有强项，不能概括 MiniArch 全面领先。先列并行零分配修复后的 S14，再保留修复前完整一轮；这些单轮数据不是稳定收益保证，也不是受控 A/B。
 - `HeroComing.Perf` 是单库架构门禁，不是跨库比较；其结果见 `kb-hero-pipeline-regression.md`、`kb-safety-proof.md`。
-- **本页是跨库数字唯一的版本化来源**（2026-11-30）：`README.md` 与 `docs/comparison.md` 不再复制数字，只链接这里（无仓库 harness 能复现的 +27-65% Set-heavy、12-48%、PhaseProfile 表等已删除）。新增一轮记录时必须同时写日期、各库版本、机器/SDK 环境与 harness（项目路径 + 参数）。
+- **本页是 15 场景（`FrifloGameScenarios.Perf`）跨库数字唯一的版本化来源**（2026-11-30）：`README.md` 与 `docs/comparison.md` §2 不再复制这些数字，只链接这里（无仓库 harness 能复现的 +27-65% Set-heavy、12-48%、PhaseProfile 表等已删除）。`docs/comparison.md` 另有两组跨库数字不在本页：§1 `CommandBufferGame.Perf` 稳态 tick（MiniArch CommandStream vs Friflo，背景见 `kb-commandstream-game-perf.md`）与 §4 `S10Simd.Perf` BDN 矩阵（MiniArch/Friflo 标量+SIMD 与 Arch 标量，1/4/8/16 原型）。新增一轮记录时必须同时写日期、各库版本、机器/SDK 环境与 harness（项目路径 + 参数）。
 
 ## 架构
 

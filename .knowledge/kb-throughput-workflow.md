@@ -18,7 +18,7 @@ updated: 2026-11-30
   - `tests/SharedInfrastructure/MiniArch.SharedInfrastructure/BenchmarkWorldFactory.cs`
   - `tools/scripts/throughput.ps1`
 - 数据流 / 控制流：
-  - `dotnet run -c Release --project tests/MiniArch.Benchmarks -- throughput ...`（或 `tools/scripts/throughput.ps1`）→ 根据 `workload + engine + entityCount` 构造固定 case → `WarmupAndMeasure<T>`（泛型约束，消除 interface dispatch；`--warmup N` 次 `RunIteration` 预热，case 自身不再有 `WarmUp` 方法）→ 固定时长循环 → 每轮累计 iteration count 和 checksum → 输出 avg/median/best ops/s
+  - `dotnet run -c Release --project tests/MiniArch.Benchmarks -- throughput ...`（或 `tools/scripts/throughput.ps1`）→ 根据 `workload + engine + entityCount` 构造固定 case → `WarmupAndMeasure<T>`（泛型约束，消除 interface dispatch；`--warmup N` 次 `RunIteration` 预热）→ 固定时长循环 → 每轮累计 iteration count 和 checksum → 输出 avg/median/best ops/s
 
 ## 决策
 
@@ -47,4 +47,4 @@ updated: 2026-11-30
 - `ops/s` 变快不代表分配也更好，仍需结合 MemoryDiagnoser
 - Arch 的 `chunk.GetSpan<T>()` 返回 capacity 长度（含 unused default slots），会影响绝对吞吐和 checksum 解释
 - 新 workload 必须同时给 MiniArch 和 Arch 实现
-- 2026-11-30 删除 `IThroughputCase.WarmUp` 后，预热只剩 `WarmupAndMeasure` 的 `RunIteration` 循环；之前的数字若依赖 case 自己的 warm-up，与之后的数字不一定可比，引用新数字前先在同一版本上重跑
+- 预热一直只走 `WarmupAndMeasure` 的 `--warmup N` 次 `RunIteration`。2026-11-30 删除的 `IThroughputCase.WarmUp` 从未被调用（`5253b5f`），删除前后测量方式相同，不影响新旧数字的可比性

@@ -13,6 +13,14 @@ updated: 2026-11-30
 - 非 bug 必须保留“位置 / 猜想 / 结论 / 验证”四字段。
 - 不保存会随提交漂移的全套测试总数、旧行号或一次性性能数字；当前门禁看本轮 evidence 与 `kb-safety-proof.md`。
 
+## 架构
+
+- 核心组成：
+  - "当前未修风险"：已知但未修的问题及其边界。
+  - "已修复的真 bug 索引"：按审阅轮次分组，每行是 `BUG_` 回归测试 / witness / 修复边界。
+  - "已验证安全的模式（非 bug）"：按模块分段，每行是 位置 / 猜想 / 结论 / 验证。
+- 数据流：审阅产生猜想 → 先在本页按测试名、符号或关键词搜索 → 新的真 bug 写 `BUG_` 测试并进索引，新的非 bug append 到对应模块段（AGENTS.md §6）。
+
 ## 当前未修风险
 
 ### Snapshot.Load 对输入流没有总字节预算（P2，待容量合同）
@@ -39,14 +47,14 @@ CommandStream 的占位符/布局守卫（FieldKinds 探测 + flag 扫描器）�
 
 ## 已修复的真 bug 索引
 
-### 2026-11-30 审阅改写 wave 2/3（存储表示 / 有序查询 / API 哨兵）
+### 2026-11-30 审阅改写 wave 2/3（有序查询 / API 哨兵）
+
+存储表示收敛没有新的真 bug：退役的并行首读 witness 见 2026-07-25 索引里划掉的行；`ChunkView.GetSpan<T>` 缺组件时的 Release 失败方式统一是合同变化，见非 bug "Query / ChunkView / 有序查询"段。
 
 | 回归测试 | 位置 / witness | 修复边界 |
 |---|---|---|
 | `UserQueryTests.BUG_OrderByComponent_ties_do_not_depend_on_storage_history` / `BUG_OrderByComponent_ties_match_between_source_and_loaded_world`（+ 合同 `Reenumerating_an_ordered_component_query_does_not_allocate`） | `Query.OrderByComponent<T>` 只按调用方 comparison 排序，相等键的顺序取决于物理行序与排序算法：base `354f9ad` 上同值实体按存储/排序历史排列（期望 `[0, 1, 2, 3, 4, …]`，实得 `[0, 72, 71, 70, 69, …]`）；一次 swap-remove 后源 World 与其 Load 结果顺序不同（`[0, 2, 4, 6, 8, …]` vs `[2, 4, 6, 8, 0, …]`） | `ComponentSortEntry<T>.Order`：先比调用方 comparison，相等再比 `Entity.Id`（活实体唯一，所以是全序）；`(值, Entity)` 按 chunk 读进 pooled buffer，`Span.Sort(Comparison)` 排序，比较 delegate 每次 `OrderByComponent` 调用只建一次。删除 `OrderByComponent(IComparer)`、两个 `OrderByComponentDescending` 与 `ComparisonCache`（降序 = 反转 comparison）（`3111d75`） |
 | `PublicApiSentinelTests.BUG_PublicApi_surface_records_public_constructors` | 哨兵对所有成员用 `!IsSpecialName` 过滤，而每个 `.ctor` 都带 specialname：baseline 从未记录构造函数，`CommandStream(World, bool)` 的二进制破坏与 `World` 构造参数改名都不会让哨兵失败（修复前：`Assert.Contains` 找不到 `"Constructor: World("`） | 构造函数用 `GetConstructors(Public \| Instance)` 单独收集，`!IsSpecialName` 只用于方法；两个约束显示重载合并为一个 `FormatConstraints`。baseline 重生成，多 8 行 `Constructor:`（`d16dd55`）。重生成命令见 `kb-test-workflow.md` |
-| `ArchetypeTests.Parallel_readers_see_complete_chunked_entity_storage`（普通回归，取代退役的 `BUG_parallel_first_chunked_entity_cache_read_publishes_complete_storage`） | 原 witness 针对 chunked 平坦实体缓存的并行首读发布；缓存已删除，witness 不可表示 | 8 个并行读者按 chunk 读 262 144 行的 chunked 原型，全部读到完整实体。没有共享派生状态，也就不需要发布锁 |
-| `ChunkColumnIndexTests.GetSpan_of_a_missing_component_throws_IndexOutOfRange_in_both_storage_modes`（合同，`#if !DEBUG`） | `ChunkView.GetSpan<T>` 缺组件时 flat 原型抛 `ArgumentException`、segment 抛 `IndexOutOfRangeException`：同一个 Release 快路径两种失败方式 | 两种模式都走 `GetComponentIndexFast`，Release 一律 `IndexOutOfRangeException`，Debug 先断言；可选组件用新的 `TryGetSpan<T>`（`07308b4`）。行为变化写在 `CHANGELOG.md` |
 
 ### 2026-11-30 审阅改写 wave 1（存储 / CommandStream / Query / 持久化）
 
@@ -194,7 +202,7 @@ CommandStream 的占位符/布局守卫（FieldKinds 探测 + flag 扫描器）�
 | `BUG_cancelled_placeholder_in_superseded_pending_value_is_ignored` | pending 多次 Set 同类型时，旧值已被 last-wins 折叠淘汰，但 placeholder resolver 仍扫描所有非 Remove bytes；旧值引用 cancelled placeholder 会错误拒绝本应有效的最终状态 | preflight 与 resolve 都复用 `DeduplicateBatchChain`，只观察 emit/materialize 实际消费的 effective component values |
 | ~~`BUG_SnapshotInto_null_target_throws_before_resolving_deferred_entities`~~（**已退役**：2026-11-30 real-id 模式的 `SnapshotInto` 不再解析 deferred 实体，witness 不可表示，测试删除） | `SnapshotInto(null)` 在 null dereference 前先解析 deferred placeholder 并 reserve real id，使参数错误改变 World allocator | 入口首句 `ArgumentNullException.ThrowIfNull(target)` 仍保留，任何 consume 前拒绝 |
 | `Snapshot_load_rejects_non_positive_slot_version` | slot version 若只在 live row/free entry 上检查，既非 live 又非 free 的 reserved slot 可携带 0/负版本并被 Load 接受 | v5 dry validation 读取 slot version table 时要求每个已存在 slot 的 version 都为正；三态后续校验不再遗漏 reserved |
-| ~~`BUG_parallel_first_chunked_entity_cache_read_publishes_complete_storage`~~（**已退役**：2026-11-30 wave 2 删除平坦实体缓存，改为普通回归 `ArchetypeTests.Parallel_readers_see_complete_chunked_entity_storage`，见 wave 2/3 条） | chunked archetype 的多个并行 reader 可同时在共享 flat cache 字段上执行“赋新数组→逐 segment 填充→写 generation”；后发布的空/半填充数组可能被另一 builder 返回 | miss 以按需私有锁串行重建并 double-check，完整填充后用 volatile generation 发布；flat/hit 热路径不加锁。同族扫描将 ordered entity sort 的完整 snapshot 改为 volatile read/write 发布，其余命中均是单线程 writer cache 或已有锁/immutable snapshot |
+| ~~`BUG_parallel_first_chunked_entity_cache_read_publishes_complete_storage`~~（**已退役**：2026-11-30 wave 2 删除平坦实体缓存，witness 不可表示；普通回归 `ArchetypeTests.Parallel_readers_see_complete_chunked_entity_storage` 让 8 个并行读者按 chunk 读 262 144 行的 chunked 原型，没有共享派生状态需要发布，见 `kb-chunk-storage.md`） | chunked archetype 的多个并行 reader 可同时在共享 flat cache 字段上执行“赋新数组→逐 segment 填充→写 generation”；后发布的空/半填充数组可能被另一 builder 返回 | miss 以按需私有锁串行重建并 double-check，完整填充后用 volatile generation 发布；flat/hit 热路径不加锁。同族扫描将 ordered entity sort 的完整 snapshot 改为 volatile read/write 发布，其余命中均是单线程 writer cache 或已有锁/immutable snapshot |
 | `BUG_Get_rejects_destination_that_aliases_component_storage` | `ComponentBucketQuery<Entity>.Get` 可把查询 key 列自身的可写 span 当 destination；首个匹配写回实体 handle 后会改坏后续 key，并使“读”查询静默修改 World | 写入前按 byte range 预检所有 key-component chunk；任何重叠都以 `ArgumentException` fail-fast，非重叠路径仍直接写 caller span |
 
 ### 2026-07-22 全面审阅
@@ -288,78 +296,127 @@ B7-B16 属于旧 `ChangeQuery` / `Track().Capture().Previous()` / shared tracker
 
 ## 已验证安全的模式（非 bug）
 
+按模块分段；新猜想 append 到对应模块段，每行只有 位置 / 猜想 / 结论 / 验证 四个字段（AGENTS.md §6）。
+
+### 存储（Archetype / chunk / 组件注册）
+
 | 位置 | 猜想 | 结论 | 验证 |
 |---|---|---|---|
-| `QueryCache.EnsureRefreshed` + `Archetype.PromoteToChunked` | flat ChunkView 在 archetype 晋升后读到空 `_data`；只比 `ChunkCount` 看不出晋升 | 非 bug。flat 存储是 chunk 0，晋升把同一对 flat 数组直接变成 segment 0，所以指向 chunk 0 的 view 晋升后仍有效，`ChunkCount` 也不变（2026-11-30 前 flat view 存 `-1`，当时必须比 mode-aware shape）；追加段才改变 `ChunkCount` 并重建 views。并发结构写仍被禁止 | `PromoteToChunked` / `ChunkView` 代码走读；`ArchetypeTests.Entity_rows_read_back_after_promotion`、`ChunkColumnIndexTests.TryGetSpan_*` |
 | `Archetype` add/remove destination cache | 新 archetype 创建后 edge cache 需要失效 | 非 bug。source signature 与 component op 唯一决定 destination；signature 不变、archetype 不删除 | 搜索 `_addDestinationCache/_removeDestinationCache` + reset 路径 |
-| `ChunkView.GetSpan` / `TryGetSpan` | 返回 span 跨结构变更后仍应有效 | 非 bug，是借用期契约。结构变更后 view/span 全部失效。2026-11-30 起不再有公开列号（`TryGetComponentIndex`/`UnsafeGetComponentSpanAt` 删除），"拿一个原型的列号读另一个原型"已不可表示 | `ChunkView` XML + Debug mismatch tests |
-| `EntityAccessor` 跨 entity-storage 结构变更复用 | cached `(Archetype,row)` 可能指向被 swap-remove 后占位的其他实体，应由 World structure version 在 Release fail-fast | 非 bug，是 Accessor 的 unchecked borrow 契约；为违约调用增加 World 字段与每次 Get/Has 分支（`Set` 已于 2026-11-30 删除，写入经 `Get` 的 ref）会侵入内核并破坏其跳过 record/version check 的目的 | `EntityAccessor` / `World.Access` XML、`kb-core-ecs.md` 热路径契约、`kb-hardening-roadmap.md` M6“只用文档与 Debug 断言”原则 |
-| entity query enumeration 期间结构变更 | cached backing array/count 可能跳过或重复实体，应在每次 MoveNext/ForEach callback 后用全局 version 检查 | 非 bug，是 entity enumerator 与 chunk span 的 unchecked borrow 契约；禁止在迭代期间结构变更，Release `MoveNext` 不增加全局状态读取与分支 | `Query` XML、`kb-core-ecs.md` 借用期契约、`kb-hardening-roadmap.md` M6 明令不修改 MoveNext 热路径 |
-| `HierarchyTable.RemoveDestroyed`（历史非 bug，能力退役） | `_firstChild` 未重置，ID 复用继承旧链 | 非 bug。先保存 slot 再把 `_firstChild[id]` 置 NoSlot，局部 slot 继续释放链 | `HierarchyTable.RemoveDestroyed` 代码走读 |
 | `Archetype.RemoveAt` chunked | 跨 segment swap-remove 留空洞 | 非 bug。与全局末行 `_count − 1` 交换后 `_count--`；2026-11-30 起段内行数由 `_count` 推出（`GetChunkRowCount`，原 `GetSegmentCount`），错位状态无法表示 | `kb-chunk-storage.md` §3.6；chunked destroy tests + `RollbackState.Perf` chunked peak |
-| `World.Destroy` hierarchy（历史非 bug，级联已退役） | 子树中间节点清理不全 | 非 bug。后序遍历，child 先 `RemoveDestroyed`，parent 后处理 | hierarchy cascade tests |
 | `Archetype.RemoveAt` dead bytes | ID 复用会读到旧组件值 | 非 bug。`Count` 隔离 dead zone，新实体迁入时全列覆写 | storage tests + validator |
-| `EntityFieldResolver` offset cache | struct layout 后续变化使缓存失效 | 非 bug。运行进程内 Type→ComponentType 与 CLR layout 固定，offset 首次按实际 type 计算 | `EntityFieldResolver` 代码走读 |
-| `RestoreState` 保留 capture 后创建的空 archetype | query 会把空壳当活数据 | 非 bug。archetype append-only，QueryCache 可见但 entity count 为 0；canonical Save/Checksum 自 2026-09-28 起不观察空 archetype，所以残留空壳不改变 canonical 字节 | restore/query tests + `CanonicalChecksum_returns_to_capture_value_after_new_archetype_is_rolled_back` |
-| canonical `Save` 丢弃空 archetype / 旧 v5 payload 重存不保留原字节 | 往返丢失可观察的 World 结构，违反 `Save(Load(Save)) == Save(world)` | 非 bug。canonical 内容的定义是活实体 + 存储形状（chunk capacity、slot table、固定为 0 的关系计数、free list）；空原型不承载活数据。旧**无层级** payload 仍可 Load，重存得到规范化字节（单向可读）；非零关系计数明确拒绝；`Save(Load(Save(x))) == Save(Load(x))` 仍成立；query 顺序由签名决定，与空原型无关 | `Save_load_omits_empty_archetypes_without_changing_query_order`、`Legacy_v5_payload_with_empty_archetype_loads_and_resaves_canonically`、`Snapshot_with_only_empty_archetypes_round_trips_without_schemas_or_archetypes`、`Legacy_v5_payload_with_live_and_empty_archetypes_preserves_live_data`、`Save_ignores_unsupported_component_shape_used_only_by_empty_archetype` |
-| `RestoreState` 不清每 World Create 缓存 | 缓存会指向快照后新增、回退后被清空的原型 | 非 bug。`RestoreState` 清零再恢复实体数，原型对象仍在 `_archetypes`；Load/Clone 在新 World 初始化，不再对用过的 World 清空原型 | `RestoreCreateArchetypeCacheTests`（零分配 + 退回后复用同一原型）及 `BUG_snapshot_slot_initialization_rejects_reused_world_without_losing_archetypes` |
-| `CommandStream` Debug-only `_pendingBatchDeferredEpoch` / async handoff 字段分类测试 | 未分类字段可能应跟随 frozen state 转移 | 非行为 bug。该字段仅属 live stream 的 placeholder epoch 检查；handoff 前解析占位符，swap 后递增 epoch 并清空数组。原测试名单漏收它，应归为 `nonSwapped` | `CommandStream_state_fields_are_explicitly_classified_for_async_handoff` Debug/Release 回归；`CommandStream.Submit.cs` 两条 handoff 路径与 `FrozenState` 字段清单走读 |
-| pending `Create+Add/Set/Remove` | 应暴露每个中间 Watch event | 非 bug。pending batch 契约只 materialize 最终状态 | pending Watch/transition parity tests |
 | `CompactRemoveRows` hole-fill（2026-11-30 前 flat 版名 `CompactRemoveRowsFlat`，现为两种模式共用的一条循环） | live prefix 留下 stale source entity | 非 bug。hole 只由 tail suffix survivor 填；最终 dead suffix 按 chunk 清零 | batch destroy checksum/diff/validator tests |
-| `ComponentBucketQuery.Get` + short destination | 返回值大于 destination 长度看似“写入计数”越界 | 非 bug。实现有意返回总匹配数并只写入前缀，用一次扫描同时报告截断；空 destination 即只计数（`TryGet`/`Count` 于 2026-11-30 删除）。XML、参数名和知识页已与该契约对齐 | `Short_destination_reports_total_match_count` / `Empty_destination_reports_match_count_per_key` |
-| `Destroy(ReadOnlySpan<Entity>)` 大批量分支 | 输入 span 也可能别名 archetype 存储，删除会覆写尚未读取的 handle | 非 bug。大批量分支在任何 storage mutation 前完整收集目标；已修复的小批量逐个删除分支使用输入快照。Query 无外部 span 输入，现直接清空匹配原型 | `BeginDestroyCollection` → collect loop → `DestroyCollectedEntities` 代码走读；alias/chunked lifecycle 回归 |
-| `HierarchyTable.ClearHierarchyState` + surviving parent（历史非 bug，能力退役） | parent 的 stale child slot 之后会被复用并指向无关活实体 | 非 bug。该 parent slot 没有被 `FreeChildSlot`，因此不会复用；方法只释放被清实体自己的 child-list slots，并先把自己的 `_firstChild` 断开 | `ClearHierarchyState` 与 `RemoveDestroyed` 对照走读；当时 `World.Clear` XML 明示 stale-slot 边界（`World.Clear` 已于 2026-11-30 删除，本行仅作历史） |
 | 内部 dynamic archetype 构建 / Snapshot Load | `Signature` 去重也会掩盖重复类型，应像 public `World.Create` 一律抛错 | 非 bug。dynamic set 运算有意 canonicalize；Snapshot payload 在构建前已逐 archetype 拒绝重复 schema index。只有 direct generic Create 声称每个参数都是独立组件 | `GetOrCreateArchetype(ReadOnlySpan<ComponentType>)` / `ValidateArchetypePayload` 代码走读；`BUG_Create_duplicate_component_types_throws_before_world_mutation` |
-| `ParallelQueryRunner.RunCaller` 的 context=null 路径 | `SuppressFlow()` 下 callback 修改 AsyncLocal/culture 留在 caller，是否丢失旧 TPL 的隔离 | 非回归：旧 `Parallel.For` 在 caller 参与时同样保留修改，正常 flow 的恢复承诺不能扩为显式抑制 flow 后仍隔离。保留现状并明确文档边界 | `artifacts/parallel-zeroalloc-20261010/baseline/suppress-flow/`：Release 16CPU `run-default-3.log`、CPU1 main/满 max1 pool caller `run-cpu1-2.log`，成功/异常均实际观察 caller 参与，旧TPL与公开Query的scope内外值、flow flag、异常一致，exit0；旧TPL也可能将callback交给worker，不承诺固定caller参与次数 |
-| `CommandStream.Submit.cs` 的两个 `Task.Factory.StartNew(static..., state, ...)` | 缓存静态 callback 后仍创建 Task，是否也是并行 Query 的同族隐藏分配 | 不属于同一同步入口合同：这里显式返回异步 Task，保留其完成和多次 await 生命周期；本次不以零分配为由改公共返回类型，也不把整个库所有 API 宣称为 0 B | 全 `src/MiniArch` 搜索 `Parallel.For` / `Task.Run` / `Task.Factory` / `QueueUserWorkItem`，并对照 `SubmitAndSnapshotAsync` / `SubmitAndSnapshotIntoAsync` 的公开签名与静态 state handoff |
-| `Query.ForEachChunk` / entity query callback 嵌套同一只读 query | 内层 `EnsureRefreshed` 重入 refresh lock 会死锁或改坏外层枚举状态 | 非 bug。Monitor lock 同线程可重入，每次枚举器/Span 都持有独立迭代状态；前提仍是回调内不做结构变更 | 嵌套控制流走读 + QueryCache double-check；parallel scratch 的独立缺陷由对应 `BUG_` 测试守卫 |
-| `OrderedComponentEnumerator` comparison 内嵌套排序 | 内外排序会共享 comparer 或 pooled buffers 并互相改写 | 非 bug。比较 delegate 由 `ComponentSortEntry<T>.Order` 在每次 `OrderByComponent` 调用时新建，不可变，可被并发/嵌套枚举共享；每个 enumerator 独立租用和归还自己的 buffer（`ComparisonCache` 于 2026-11-30 删除） | `OrderedComponentEnumerator.Initialize` / `Dispose` 与 `ComponentSortEntry<T>.Order` 走读 |
-| `WorldSnapshot` v5 canonical traversal / `WorldValidator` scratch state | 嵌套调用可能复用 scratch collections 并覆写外层排序/枚举状态 | 非 bug。v5 snapshot/checksum 的 schema、archetype、row scratch 为 per-call state，尤其 `Save` 跨外部 Stream 不使用 ThreadStatic 缓冲；旧 relation scratch 子路径已退役。WorldValidator 的 ThreadStatic collection 活跃期间不调用用户 delegate 或其他重入边界 | `BuildCanonicalLayout` / sink 控制流与 validator 的完整走读；`CollectRelations` 仅为历史入口 |
-| `WorldDigest` 的类型/原型顺序 | 依赖 Dictionary 枚举或组件注册顺序，逻辑相同的 digest total 可能分叉 | 非 bug。2026-11-30 起 digest 用 `IncrementalHash` 流式计算：类型按 AQN identity 显式排序，组件哈希按 entity id 顺序，原型哈希按物理行顺序；原 `CombineTypeDictHash`/`CombineIntDictHash`/`HashBuilder` 已删除 | fresh-process 注册顺序测试同时比较 digest；`WorldDigestTests` |
-| `WorldSnapshot.Load` / `World.RestoreState` | 恶意输入或错误 snapshot 在恢复中途抛错会留下对调用方可见的半恢复 World | 非 bug（非灾难性异常边界）。持久化 Load 在注册 schema/构建 World 前 dry-validate 完整 payload，构建的是未发布局部 World；in-memory snapshot 是绑定源 World 的 opaque trusted handle，public ownership/recycle 校验均在 mutation 前。仅 OOM/灾难性内部失败不承诺 rollback | Load 两阶段控制流、`Snapshot_load_does_not_register_schema_type_when_later_payload_is_invalid`、RestoreState source/recycle tests 与完整 persistence 回归 |
-| `CommandStream.Replay` 失败后的 `_replayTrackedBySeq` | 失败 Replay 残留 tracking 会在下一帧错误解析旧 `EntitySlot` | 非 bug。合法的下一帧 `Snapshot() → Clear()` 会以新 tracking 替换旧数组；异常后显式 `Clear()` 也会丢弃残留。只有把其他 stream 的 delta 配合 `resolveSlots:true` 才能复现错解析，但该调用违反“只解析本 stream 自己 delta”的契约 | 失败发生在 materialize 后的最小 delta + 下一帧同 stream Snapshot/Replay witness；`Snapshot`/`Clear` tracking 发布控制流走读 |
-| `FrameDelta.Validate` embedded placeholder + `Reserve → Release` | component Entity 字段引用最终被 Release 的 placeholder 看似应因目标未 Create 而拒绝 | 非 bug。placeholder 在 Reserve 时已确定性映射成 real handle；component 允许保存之后失活的 Entity，正如它可保存后来 Destroy 的实体。Validate 只要求引用前存在可解析映射，不要求帧末存活 | `ReplayCore` 在 Reserve 写 placeholder map，Release 不抹映射；`ResolveInPlace` 解析成原 version，随后 slot version 前进使其成为普通 stale handle |
-| `FrameLookup.EnsureCapacity` / `ComponentStore<T>.EnsureSetLocation*Capacity` | 是否也混用了 key/group 与 row/entry 的容量维度 | 非 bug。FrameLookup 分别维护 key 和 row 容量（2026-11-30 起由 `_keys.Length` / `_flatRows.Length` 推导，共用私有 `Grow(keySlots, rowCapacity)`）；Set location 的 row/archetype 都按 entry 索引，不是 unique-archetype 分组数组 | 同族搜索 `Ensure*Capacity` / `Array.Resize` 后核对分配参数与索引；World visited 的 entity-slot 维度及 row marks 的原型行维度仍必要 |
-| immediate `Create → Destroy → Destroy → Snapshot().Validate()` | public API 可达且能生成被 Validate 拒绝的 delta，是否必然是库 bug | 非 bug：用户明确取消后的 pending 句柄不能继续作为命令目标；该序列是非法输入，校验拒绝 released entity 符合契约。deferred 路径当前的 no-op 容忍不扩为通用保证；不为非法输入新增跟踪或放宽 wire 校验。与 World span 显式支持 duplicate/stale 输入无关 | 2026-10-11 用户契约裁决；`CommandStream.Destroy` / `FrameDelta.ValidateOperationTargetState` 走读；上轮 `double-destroy-7.0.0-final.log` 与 `double-destroy-current.log` 的失败是非法输入见证，不是待修回归 |
-| `World.Destroy(ReadOnlySpan<Entity>)` 的 visited/order/group scratch | 层级已删除，收集与去重是否都成了死成本 | 非 bug。显式 span 仍允许 duplicate/stale/dead handle、别名存储及部分 archetype 删除；只有 Query 全选原型路径可绕过这套机制 | 对照 `CollectDestroyTargetIfAlive` / `DestroyCollectedEntities`；`WorldLifecycleTests`、`FreeListAndDestroyScratchTests` 的 Release/Debug 回归通过，含新 Query 不初始化 scratch witness；实现见 `kb-hierarchy-runtime.md` |
-| `CommandStream.Clone` 不再扫描 cancelled-pending 表 | 不扫取消表就可能成功 Clone 已取消 source | 非 bug。成功取消会移除 pending 索引、real-id 释放并推进版本；Clone 后续两级查找仍拒绝。已删除取消表扫描，保留 queued existing Destroy 检查 | `CancelPendingEntity` → `ReleaseReservedEntity` → `TryGetPendingBatch`/`TryGetLocation` 走读；`Clone_throws_after_destroy_in_same_buffer` 与 immediate/deferred `Clone_throws_after_destroy_pending_source_in_same_buffer` 的 Release/Debug 回归通过，后者还检查 `OperationCount`/Validate 和无遗留 reservation |
-| `World.RestoreState` 不再调 `RecalculateReservedCount()` | 恢复后 reserved 计数需要从 records 重算 | 非必要，2026-11-30 已改为置 0 + `Debug.Assert(CountReservedSlots() == 0)`（`AssertNoReservedSlots` 已并入 `CountReservedSlots`）。`CaptureState` 要求 `_reservedCount == 0`，所有合法 mutation 维持 `reserved == slot − free − occupied`。Load/Clone 的重算**必须保留**（源 World 可带 reservation） | 不变量逐入口走读；Debug 全量测试覆盖断言；Load/Clone 由 `BUG_snapshot_round_trip_preserves_reserved_entity_count` / `BUG_clone_preserves_reserved_entity_count` 守卫 |
-| `ComponentStore<T>` 的 `entry.Entity.IsPlaceholder` 分支（`PruneStale*`、`ReplacePlaceholders`） | store 条目可能是 placeholder 句柄，需要解析 | 死分支，**2026-11-30 已删除**。`CommandStream.Add/Set/Remove` 只在 `!entity.IsPlaceholder` 时 Append，store 永不存 placeholder 句柄；`IsAlive` 的 `(uint)Id` 边界也已拒绝 Id=-1。`ReplacePlaceholders` 同时改为空 offsets 提前返回，无 Entity 字段的类型不再空转 | 2026-11-30 `CommandStream.Record.cs` 三个写入口与全仓调用点 grep；Release/Debug 全量回归 |
-| `CommandStream.Clear` 的 cancelled 分支 `TryReleaseReserved` | 取消的 batch 需要在 Clear 时归还 reservation | 空操作，**2026-11-30 已删除**。immediate 取消在 `CancelPendingEntity` 已 `ReleaseReservedEntity`（version+1），旧句柄必然 version 不符；deferred 取消保持 Id=-1 已在前面 `continue` | 2026-11-30 `CancelPendingEntity` / `ReleaseReservedEntity` / `TryReleaseReserved` 走读；Release/Debug 全量回归 |
-| `CommandStream.PrepareStores` 的 `buildSetLocationCache &= CanReuseSetLocationCache(...)` | Snapshot 不建 Set-location cache 时也需扫描 stores | 白扫，**2026-11-30 改为 `if` 短路**。`&=` 不短路，`Snapshot`/`SnapshotInto`（参数为 false）每次都全扫 stores 的 `HasStructuralCommands` | 代码走读；行为不变，Release/Debug 全量回归 |
-| `EntityInfo` / `TryGetAliveRecord`（internal） | 位置查询需要独立于 `EntityRecord` 的类型和一个"只取活 record"的版本 | 冗余表示，**2026-11-30 已合并**。`EntityInfo` 与 `EntityRecord` 字段相同，两个 helper 做同一条 version/location 校验；现只剩 `TryGetLocation(Entity, out EntityRecord)` | 全仓 grep 调用点；src/tests/tools 0 warning 构建 + 全量回归 |
-| `SubmitAndSnapshotAsync` / `SubmitAndSnapshotIntoAsync` 每帧调用而不 await | 后台 worker 慢于一帧时缓冲回收失效 | 非 bug，是使用契约，**2026-11-30 写入 XML**。`SwapOutState` 只在上一 task 已完成时回收 `FrozenState`，否则新建一整套空 store（随后重新扩容），旧套交给 GC | `TryReclaimPending` / `SwapOutState` 走读 |
-| `CommandStream.Destroy` → `DestroyEntities` | deferred consume 仍需替换这张队列中的 placeholder | 当前无此生产者：合法 pending Destroy 当场取消、未知 placeholder 不 Append。已删除 Destroy 专用 placeholder 分支/resolve 循环，仍保留非法 handle preflight 和组件内 placeholder 解析 | 全仓 producer/writer 搜索与独立源码审阅；`BUG_snapshot_rejects_invalid_explicit_entity_shapes` 的 Release/Debug 回归及同步/async/多 host soak 通过。最终范围见 `kb-safety-proof.md` |
-| `World.StructuralChange.MoveEntity` | Add/Remove 迁移需要 try/catch 回滚（失败时撤销目标行） | 非 bug，2026-11-30 删除三处不可达处理器。列号在移动前解析，之后只是新分配行上的算术与 memcpy；EH 区还使 `[AggressiveInlining]` 失效 | `e330941` + 全量 Release/Debug 回归；`First_add_or_remove_caches_the_edge_in_both_directions` |
 | `Archetype.RemoveAt(row, records)` / `CompactRemoveRows` | 被 swap 移动的实体需要改写 `record.Archetype` | 非 bug。被移动实体仍在同一原型，只需修 `RowIndex`；`RemoveAt` 自己修并返回被移动实体 | `ArchetypeTests` fuzz 断言 `_records[moved.Id].RowIndex == removeIdx` |
+| `ChunkLayoutParityTests` 只比非空 chunk | Clone/Load 后 `GetChunks().Length` 与源不同（源 `[200, 0]` vs 克隆 `[200]`），per-chunk 副作用会分叉 | 非 bug，合同限定为非空 chunk：段从不回收，峰值后缩小留下的空尾 ChunkView 是历史产物，不是 parity 破坏（wave 2 零拷贝晋升后仍如此）；并行分区跳过空 view。需要按 chunk 产生副作用的系统不应依赖空 view 个数 | `354f9ad` 收窄测试头注释；`kb-chunk-storage.md` 架构结论 |
+| `ComponentRegistry` 指纹用宿主字节序 `BitConverter` | 跨字节序平台指纹不同 | 非 bug，所有支持目标都是 little-endian | storage 子树审阅 |
+| 迁移中目标原型晋升为 chunked | 源行或已解析的列偏移失效 | 非 bug，源行不受影响，`GetColumnRef` 每次重读存储模式 | storage 子树审阅走读 |
+| `Archetype.RemoveAt(row, records)` 的 flat/chunked 两半 | wave 2 把冷路径都写成一条 chunk 路径，`RemoveAt` 也应合并 | 非 bug，刻意保留：它是结构 Remove/Destroy 热路径，统一形式每次多一次 shift/mask，热路径规则不许加分支。`CompactRemoveRows`、行拷贝与 cell 引用已统一 | wave 2 `3111d75` 审阅决定；`ArchetypeTests` swap-remove fuzz 与 chunked destroy tests |
+| `Archetype` 组件列查找 | 若缓存"上次查询的组件/列"，并发只读查询会互相改写 | 非 bug：查找是 readonly 的 `_componentIdToColumnIndex` 直索引数组，构造后不变，没有可变的 last-lookup 缓存。曾用反射钉"`_lastComponentId` 字段不存在"的 `ChunkTests`（`e604ef5` 修并发读之后加的）于 2026-11-30 删除：字段改名后它会空过 | `Archetype.cs` `TryGetComponentIndex`/`GetComponentIndexFast` 走读 |
+| 精确尺寸缓冲与存储不走 `ArrayGrowth` | `WorldStateSnapshot` 捕获/恢复缓冲、`_destroyRowMarks`、`FrameDelta`、`FrameLookup` rehash、Archetype 存储与段数组仍各自 resize，是 X49 漏网 | 非 bug，刻意排除：`ArrayGrowth` 只管追加型缓冲；精确尺寸缓冲按需求定长，`FrameDelta` 增长属禁改区（`Reallocate` 已倍增），哈希表 rehash 有自己的负载规则，Archetype 存储的增长形状决定 chunk 布局。`WorldStateSnapshot.GrowDiscarding` 与 ArrayPool 租用的 override 数组只借用 `NextLength` 算长度 | `ArrayGrowth.cs` 类注释；wave 2 lane 报告 |
+
+### World 生命周期与实体记录
+
+| 位置 | 猜想 | 结论 | 验证 |
+|---|---|---|---|
+| `EntityAccessor` 跨 entity-storage 结构变更复用 | cached `(Archetype,row)` 可能指向被 swap-remove 后占位的其他实体，应由 World structure version 在 Release fail-fast | 非 bug，是 Accessor 的 unchecked borrow 契约；为违约调用增加 World 字段与每次 Get/Has 分支（`Set` 已于 2026-11-30 删除，写入经 `Get` 的 ref）会侵入内核并破坏其跳过 record/version check 的目的 | `EntityAccessor` / `World.Access` XML、`kb-core-ecs.md` 热路径契约、`kb-hardening-roadmap.md` M6“只用文档与 Debug 断言”原则 |
+| `Destroy(ReadOnlySpan<Entity>)` 大批量分支 | 输入 span 也可能别名 archetype 存储，删除会覆写尚未读取的 handle | 非 bug。大批量分支在任何 storage mutation 前完整收集目标；已修复的小批量逐个删除分支使用输入快照。Query 无外部 span 输入，现直接清空匹配原型 | `BeginDestroyCollection` → collect loop → `DestroyCollectedEntities` 代码走读；alias/chunked lifecycle 回归 |
+| `World.Destroy(ReadOnlySpan<Entity>)` 的 visited/order/group scratch | 层级已删除，收集与去重是否都成了死成本 | 非 bug。显式 span 仍允许 duplicate/stale/dead handle、别名存储及部分 archetype 删除；只有 Query 全选原型路径可绕过这套机制 | 对照 `CollectDestroyTargetIfAlive` / `DestroyCollectedEntities`；`WorldLifecycleTests`、`FreeListAndDestroyScratchTests` 的 Release/Debug 回归通过，含新 Query 不初始化 scratch witness；实现见 `kb-hierarchy-runtime.md` |
+| `EntityInfo` / `TryGetAliveRecord`（internal） | 位置查询需要独立于 `EntityRecord` 的类型和一个"只取活 record"的版本 | 冗余表示，**2026-11-30 已合并**。`EntityInfo` 与 `EntityRecord` 字段相同，两个 helper 做同一条 version/location 校验；现只剩 `TryGetLocation(Entity, out EntityRecord)` | 全仓 grep 调用点；src/tests/tools 0 warning 构建 + 全量回归 |
+| `World.StructuralChange.MoveEntity` | Add/Remove 迁移需要 try/catch 回滚（失败时撤销目标行） | 非 bug，2026-11-30 删除三处不可达处理器。列号在移动前解析，之后只是新分配行上的算术与 memcpy；EH 区还使 `[AggressiveInlining]` 失效 | `e330941` + 全量 Release/Debug 回归；`First_add_or_remove_caches_the_edge_in_both_directions` |
 | `World.TryRemoveFromFreeList` 自尾向前扫描 | 扫描方向改变会改变 free-list survivor 顺序（B5） | 非 bug。free-list id 唯一，任一方向命中同一下标，之后仍 shift-not-swap | `FrameDeltaDeterminismTests` 与 free-list 顺序测试 |
 | `World._createArchetypeCacheGeneration` / `CommandStream._maskCacheGeneration`（已删除） | CommandStream 的 mask→archetype 缓存需要随 World 原型变化失效 | 非 bug。`World.Reset` 删除后该 generation 只在 Dispose 时写，比较永不触发；原型 append-only，缓存条目不会过期 | `acdb4a5` / `cb144dc` 调用方搜索 + 字段分类测试 |
 | `World.NextEntityVersion` XML "必须在任何 mutation 前调用" | `KillEntityRecord` 先 `record = default` 再取新版本，违反文档约束 | 非 bug，XML 过时：方法是 `static`，只读 handle 的 `Version`，看不到 archetype/record；fd302c9 的 `DestroySingle` 也已在 `RemoveAt` 之后调用。该句应在下次代码清理时删除 | 2026-11-30 wave-1 diff 复审（`26a215e` 起方法即 static） |
+| `GetRecordFast` 名字带 `Fast` | 名字不诚实，应改名 | 非 bug：wave 1 起其 XML 已写明真实合同（调用方已证明存活，只省重复检查），改名只换字面量与 ldstr，无收益 | wave 2 X28 复审 |
+
+### Query / ChunkView / 有序查询
+
+| 位置 | 猜想 | 结论 | 验证 |
+|---|---|---|---|
+| `QueryCache.EnsureRefreshed` + `Archetype.PromoteToChunked` | flat ChunkView 在 archetype 晋升后读到空 `_data`；只比 `ChunkCount` 看不出晋升 | 非 bug。flat 存储是 chunk 0，晋升把同一对 flat 数组直接变成 segment 0，所以指向 chunk 0 的 view 晋升后仍有效，`ChunkCount` 也不变（2026-11-30 前 flat view 存 `-1`，当时必须比 mode-aware shape）；追加段才改变 `ChunkCount` 并重建 views。并发结构写仍被禁止 | `PromoteToChunked` / `ChunkView` 代码走读；`ArchetypeTests.Entity_rows_read_back_after_promotion`、`ChunkColumnIndexTests.TryGetSpan_*` |
+| `ChunkView.GetSpan` / `TryGetSpan` | 返回 span 跨结构变更后仍应有效 | 非 bug，是借用期契约。结构变更后 view/span 全部失效。2026-11-30 起不再有公开列号（`TryGetComponentIndex`/`UnsafeGetComponentSpanAt` 删除），"拿一个原型的列号读另一个原型"已不可表示 | `ChunkView` XML + Debug mismatch tests |
+| entity query enumeration 期间结构变更 | cached backing array/count 可能跳过或重复实体，应在每次 MoveNext/ForEach callback 后用全局 version 检查 | 非 bug，是 entity enumerator 与 chunk span 的 unchecked borrow 契约；禁止在迭代期间结构变更，Release `MoveNext` 不增加全局状态读取与分支 | `Query` XML、`kb-core-ecs.md` 借用期契约、`kb-hardening-roadmap.md` M6 明令不修改 MoveNext 热路径 |
+| `Query.ForEachChunk` / entity query callback 嵌套同一只读 query | 内层 `EnsureRefreshed` 重入 refresh lock 会死锁或改坏外层枚举状态 | 非 bug。Monitor lock 同线程可重入，每次枚举器/Span 都持有独立迭代状态；前提仍是回调内不做结构变更 | 嵌套控制流走读 + QueryCache double-check；parallel scratch 的独立缺陷由对应 `BUG_` 测试守卫 |
+| `OrderedComponentEnumerator` comparison 内嵌套排序 | 内外排序会共享 comparer 或 pooled buffers 并互相改写 | 非 bug。比较 delegate 由 `ComponentSortEntry<T>.Order` 在每次 `OrderByComponent` 调用时新建，不可变，可被并发/嵌套枚举共享；每个 enumerator 独立租用和归还自己的 buffer（`ComparisonCache` 于 2026-11-30 删除） | `OrderedComponentEnumerator.Initialize` / `Dispose` 与 `ComponentSortEntry<T>.Order` 走读 |
+| `ChunkView.GetSpan<T>` 在 Release 不检查 `T` | 缺组件应像 `World.Get` 一样抛点名实体/类型的异常 | 非 bug，显式快路径合同：两种存储模式在 Release 都抛 `IndexOutOfRangeException`，Debug 先断言；可选组件用 `TryGetSpan<T>`。2026-11-30 前 flat 原型抛 `ArgumentException`、segment 抛 `IndexOutOfRangeException`（同一快路径两种失败方式）；`3111d75` 让两种模式都走 `GetComponentIndexFast` 并新增 `TryGetSpan<T>`，行为变化写在 `CHANGELOG.md` | `ChunkColumnIndexTests.GetSpan_of_a_missing_component_throws_IndexOutOfRange_in_both_storage_modes`（`07308b4` 加入，`#if !DEBUG`） |
+
+### 并行 Query
+
+| 位置 | 猜想 | 结论 | 验证 |
+|---|---|---|---|
+| `ParallelQueryRunner.RunCaller` 的 context=null 路径 | `SuppressFlow()` 下 callback 修改 AsyncLocal/culture 留在 caller，是否丢失旧 TPL 的隔离 | 非回归：旧 `Parallel.For` 在 caller 参与时同样保留修改，正常 flow 的恢复承诺不能扩为显式抑制 flow 后仍隔离。保留现状并明确文档边界 | `artifacts/parallel-zeroalloc-20261010/baseline/suppress-flow/`：Release 16CPU `run-default-3.log`、CPU1 main/满 max1 pool caller `run-cpu1-2.log`，成功/异常均实际观察 caller 参与，旧TPL与公开Query的scope内外值、flow flag、异常一致，exit0；旧TPL也可能将callback交给worker，不承诺固定caller参与次数 |
+| `ParallelQueryRunner` 每次调用 O(views) 复制分区 | 视图很多时分区成本可能超过收益 | 可接受。分区数 ≤ threads + views，buffer 复用、零分配；S14 不变、S16 偏斜场景约 4× | `FrifloGameScenarios.Perf -- S14/S16`（`kb-changelog.md` 2026-11-30） |
+
+### CommandStream / FrameDelta / Replay
+
+| 位置 | 猜想 | 结论 | 验证 |
+|---|---|---|---|
+| `EntityFieldResolver` offset cache | struct layout 后续变化使缓存失效 | 非 bug。运行进程内 Type→ComponentType 与 CLR layout 固定，offset 首次按实际 type 计算 | `EntityFieldResolver` 代码走读 |
+| `CommandStream` Debug-only `_pendingBatchDeferredEpoch` / async handoff 字段分类测试 | 未分类字段可能应跟随 frozen state 转移 | 非行为 bug。该字段仅属 live stream 的 placeholder epoch 检查；handoff 前解析占位符，swap 后递增 epoch 并清空数组。原测试名单漏收它，应归为 `nonSwapped` | `CommandStream_state_fields_are_explicitly_classified_for_async_handoff` Debug/Release 回归；`CommandStream.Submit.cs` 两条 handoff 路径与 `FrozenState` 字段清单走读 |
+| `CommandStream.Submit.cs` 的两个 `Task.Factory.StartNew(static..., state, ...)` | 缓存静态 callback 后仍创建 Task，是否也是并行 Query 的同族隐藏分配 | 不属于同一同步入口合同：这里显式返回异步 Task，保留其完成和多次 await 生命周期；本次不以零分配为由改公共返回类型，也不把整个库所有 API 宣称为 0 B | 全 `src/MiniArch` 搜索 `Parallel.For` / `Task.Run` / `Task.Factory` / `QueueUserWorkItem`，并对照 `SubmitAndSnapshotAsync` / `SubmitAndSnapshotIntoAsync` 的公开签名与静态 state handoff |
+| `CommandStream.Replay` 失败后的 `_replayTrackedBySeq` | 失败 Replay 残留 tracking 会在下一帧错误解析旧 `EntitySlot` | 非 bug。合法的下一帧 `Snapshot() → Clear()` 会以新 tracking 替换旧数组；异常后显式 `Clear()` 也会丢弃残留。只有把其他 stream 的 delta 配合 `resolveSlots:true` 才能复现错解析，但该调用违反“只解析本 stream 自己 delta”的契约 | 失败发生在 materialize 后的最小 delta + 下一帧同 stream Snapshot/Replay witness；`Snapshot`/`Clear` tracking 发布控制流走读 |
+| `FrameDelta.Validate` embedded placeholder + `Reserve → Release` | component Entity 字段引用最终被 Release 的 placeholder 看似应因目标未 Create 而拒绝 | 非 bug。placeholder 在 Reserve 时已确定性映射成 real handle；component 允许保存之后失活的 Entity，正如它可保存后来 Destroy 的实体。Validate 只要求引用前存在可解析映射，不要求帧末存活 | `ReplayCore` 在 Reserve 写 placeholder map，Release 不抹映射；`ResolveInPlace` 解析成原 version，随后 slot version 前进使其成为普通 stale handle |
+| immediate `Create → Destroy → Destroy → Snapshot().Validate()` | public API 可达且能生成被 Validate 拒绝的 delta，是否必然是库 bug | 非 bug：用户明确取消后的 pending 句柄不能继续作为命令目标；该序列是非法输入，校验拒绝 released entity 符合契约。deferred 路径当前的 no-op 容忍不扩为通用保证；不为非法输入新增跟踪或放宽 wire 校验。与 World span 显式支持 duplicate/stale 输入无关 | 2026-10-11 用户契约裁决；`CommandStream.Destroy` / `FrameDelta.ValidateOperationTargetState` 走读；上轮 `double-destroy-7.0.0-final.log` 与 `double-destroy-current.log` 的失败是非法输入见证，不是待修回归 |
+| `CommandStream.Clone` 不再扫描 cancelled-pending 表 | 不扫取消表就可能成功 Clone 已取消 source | 非 bug。成功取消会移除 pending 索引、real-id 释放并推进版本；Clone 后续两级查找仍拒绝。已删除取消表扫描，保留 queued existing Destroy 检查 | `CancelPendingEntity` → `ReleaseReservedEntity` → `TryGetPendingBatch`/`TryGetLocation` 走读；`Clone_throws_after_destroy_in_same_buffer` 与 immediate/deferred `Clone_throws_after_destroy_pending_source_in_same_buffer` 的 Release/Debug 回归通过，后者还检查 `OperationCount`/Validate 和无遗留 reservation |
+| `ComponentStore<T>` 的 `entry.Entity.IsPlaceholder` 分支（`PruneStale*`、`ReplacePlaceholders`） | store 条目可能是 placeholder 句柄，需要解析 | 死分支，**2026-11-30 已删除**。`CommandStream.Add/Set/Remove` 只在 `!entity.IsPlaceholder` 时 Append，store 永不存 placeholder 句柄；`IsAlive` 的 `(uint)Id` 边界也已拒绝 Id=-1。`ReplacePlaceholders` 同时改为空 offsets 提前返回，无 Entity 字段的类型不再空转 | 2026-11-30 `CommandStream.Record.cs` 三个写入口与全仓调用点 grep；Release/Debug 全量回归 |
+| `CommandStream.Clear` 的 cancelled 分支 `TryReleaseReserved` | 取消的 batch 需要在 Clear 时归还 reservation | 空操作，**2026-11-30 已删除**。immediate 取消在 `CancelPendingEntity` 已 `ReleaseReservedEntity`（version+1），旧句柄必然 version 不符；deferred 取消保持 Id=-1 已在前面 `continue` | 2026-11-30 `CancelPendingEntity` / `ReleaseReservedEntity` / `TryReleaseReserved` 走读；Release/Debug 全量回归 |
+| `CommandStream.PrepareStores` 的 `buildSetLocationCache &= CanReuseSetLocationCache(...)` | Snapshot 不建 Set-location cache 时也需扫描 stores | 白扫，**2026-11-30 改为 `if` 短路**。`&=` 不短路，`Snapshot`/`SnapshotInto`（参数为 false）每次都全扫 stores 的 `HasStructuralCommands` | 代码走读；行为不变，Release/Debug 全量回归 |
+| `SubmitAndSnapshotAsync` / `SubmitAndSnapshotIntoAsync` 每帧调用而不 await | 后台 worker 慢于一帧时缓冲回收失效 | 非 bug，是使用契约，**2026-11-30 写入 XML**。`SwapOutState` 只在上一 task 已完成时回收 `FrozenState`，否则新建一整套空 store（随后重新扩容），旧套交给 GC | `TryReclaimPending` / `SwapOutState` 走读 |
+| `CommandStream.Destroy` → `DestroyEntities` | deferred consume 仍需替换这张队列中的 placeholder | 当前无此生产者：合法 pending Destroy 当场取消、未知 placeholder 不 Append。已删除 Destroy 专用 placeholder 分支/resolve 循环，仍保留非法 handle preflight 和组件内 placeholder 解析 | 全仓 producer/writer 搜索与独立源码审阅；`BUG_snapshot_rejects_invalid_explicit_entity_shapes` 的 Release/Debug 回归及同步/async/多 host soak 通过。最终范围见 `kb-safety-proof.md` |
 | `CommandStream.Submit` / `PrepareAsyncHandoff` 的第二次 `PreValidatePendingSlots` | `AlignCancelledBatchFreeListOrder`/`ResolveDeferredCreates` 之后需再验一次 pending slot | 冗余，2026-11-30 删除。前者只重推 free entry，后者只预留 fresh id，都不能释放 pending slot | `71563ac` 走读 + 全量回归 |
 | `World.ReplayCore` 在目标 cell 内解析 Entity 字段 | 先写后解析可能改坏共享 delta 或串到其他 World | 安全。只修改目标 World 的目标 cell，delta buffer 只读 | `Contract_replay_resolves_entity_fields_in_target_cells_for_create_add_and_set`（两个不同 allocator 的 World，delta 字节不变） |
-| nested `LayoutKind.Auto` 拒绝未进入 CommandStream preflight / `FrameDelta.Validate` | 含 `DateTime` 字段的组件让 Submit/Replay 在帧中途抛错并部分应用 | 非新缺陷。准入一直在原型构造（`ThrowIfManagedComponent`），preflight/Validate 从未检查 Auto；2026-11-30 只换了谓词（任意深度），没改时机。与上方 LayoutKind.Auto backstop 行同一设计 | wave-1 diff 复审：fd302c9 的 `FieldKinds<T>` 与 `Validate` 同样不查 Auto |
+| nested `LayoutKind.Auto` 拒绝未进入 CommandStream preflight / `FrameDelta.Validate` | 含 `DateTime` 字段的组件让 Submit/Replay 在帧中途抛错并部分应用 | 非新缺陷。准入一直在原型构造（`ThrowIfManagedComponent`），preflight/Validate 从未检查 Auto；2026-11-30 只换了谓词（任意深度），没改时机。与"2026-08-06 零校验重构审阅"索引里 LayoutKind.Auto 行（源端原型构造兜底）同一设计 | wave-1 diff 复审：fd302c9 的 `FieldKinds<T>` 与 `Validate` 同样不查 Auto |
+| CommandStream async worker 与主线程读 `FrozenState` | 数据竞争 | 非 bug，handoff 后 frozen state 只读；主线程只在 task 完成后回收 | commandstream 子树审阅走读 |
+| `ComponentStore<T>` Set-apply 循环缓存 `(arch, colIdx, byteOffset, isChunked)` 并分派 `SetComponentAtFlat` / `SetComponentAtTyped` | 与 chunk 统一重复，应只缓存 `(arch, colIdx)` 并删掉 `SetComponentAtFlat`/`GetColumnByteOffset`（审阅 X36(b)） | 非 bug，刻意保留：这是 CommandStream Set 热路径（Hero Movement 走它），合并要每行多一个 `IsChunked` 分支和一次偏移读取；要改先用 `CommandBufferGame.Perf` 与 Hero 门禁量过 | wave 2 lane 报告的 skipped 项；`CommandStream.ComponentStore.cs` Set apply 两个循环走读 |
+| `HardeningEdgeCaseTests.Replay_create_with_huge_entity_id_without_validate_fails_without_growing_storage` | 未经 `Validate` 的 Replay 遇到超大 entity id 必须抛某个特定异常类型 | 非 bug：合同只有内存安全——会失败、不是 `OutOfMemoryException`、`EntityCapacity` 不增长到该 id；异常类型不是合同（原测试钉 `IndexOutOfRangeException`，2026-11-30 放宽）。鬼实体泄漏见 `FrameDeltaAttackSurfaceTests.Replay_without_validate_accepts_create_without_reserve_and_leaks_ghost` | 该测试本身 |
+
+### 读模型（ComponentBucketQuery / FrameLookup）
+
+| 位置 | 猜想 | 结论 | 验证 |
+|---|---|---|---|
+| `ComponentBucketQuery.Get` + short destination | 返回值大于 destination 长度看似“写入计数”越界 | 非 bug。实现有意返回总匹配数并只写入前缀，用一次扫描同时报告截断；空 destination 即只计数（`TryGet`/`Count` 于 2026-11-30 删除）。XML、参数名和知识页已与该契约对齐 | `Short_destination_reports_total_match_count` / `Empty_destination_reports_match_count_per_key` |
+| `FrameLookup.EnsureCapacity` / `ComponentStore<T>.EnsureSetLocation*Capacity` | 是否也混用了 key/group 与 row/entry 的容量维度 | 非 bug。FrameLookup 分别维护 key 和 row 容量（2026-11-30 起由 `_keys.Length` / `_flatRows.Length` 推导，共用私有 `Grow(keySlots, rowCapacity)`）；Set location 的 row/archetype 都按 entry 索引，不是 unique-archetype 分组数组 | 同族搜索 `Ensure*Capacity` / `Array.Resize` 后核对分配参数与索引；World visited 的 entity-slot 维度及 row marks 的原型行维度仍必要 |
+| `FrameLookup.FindSlot` / `FindOrCreateSlot` 的无界 `while(true)` 探测 | 表满时可能死循环 | 非 bug。新 key 在负载达到 0.5 时被拒、rehash 只去更大的表，所以总有空槽 | `BUG_key_capacity_lookup_*` + 代码走读 |
+| `FrameLookup` 的布局依赖随机化的 `GetHashCode` | 跨进程不确定 | 非 bug，只影响内部槽位，查找结果（索引器返回的行 span）不依赖它 | query 子树审阅 |
+
+### Watch
+
+| 位置 | 猜想 | 结论 | 验证 |
+|---|---|---|---|
+| pending `Create+Add/Set/Remove` | 应暴露每个中间 Watch event | 非 bug。pending batch 契约只 materialize 最终状态 | pending Watch/transition parity tests |
+| `EntityVersionSet` 以版本 0 表示"不在集合" | 合法的版本 0 handle 会被误判为缺席 | 非 bug。活实体版本从 1 起，`NextEntityVersion` 回绕到 1；FrameDelta/WorldSnapshot 拒绝版本 0 | `World.EntityLifecycle.NextEntityVersion` + recycled-entity watch 测试 |
+
+### 持久化、回滚与诊断
+
+| 位置 | 猜想 | 结论 | 验证 |
+|---|---|---|---|
+| `RestoreState` 保留 capture 后创建的空 archetype | query 会把空壳当活数据 | 非 bug。archetype append-only，QueryCache 可见但 entity count 为 0；canonical Save/Checksum 自 2026-09-28 起不观察空 archetype，所以残留空壳不改变 canonical 字节 | restore/query tests + `CanonicalChecksum_returns_to_capture_value_after_new_archetype_is_rolled_back` |
+| canonical `Save` 丢弃空 archetype / 旧 v5 payload 重存不保留原字节 | 往返丢失可观察的 World 结构，违反 `Save(Load(Save)) == Save(world)` | 非 bug。canonical 内容的定义是活实体 + 存储形状（initial archetype capacity（原称 chunk capacity）、slot table、固定为 0 的关系计数、free list）；空原型不承载活数据。旧**无层级** payload 仍可 Load，重存得到规范化字节（单向可读）；非零关系计数明确拒绝；`Save(Load(Save(x))) == Save(Load(x))` 仍成立；query 顺序由签名决定，与空原型无关 | `Save_load_omits_empty_archetypes_without_changing_query_order`、`Legacy_v5_payload_with_empty_archetype_loads_and_resaves_canonically`、`Snapshot_with_only_empty_archetypes_round_trips_without_schemas_or_archetypes`、`Legacy_v5_payload_with_live_and_empty_archetypes_preserves_live_data`、`Save_ignores_unsupported_component_shape_used_only_by_empty_archetype` |
+| `RestoreState` 不清每 World Create 缓存 | 缓存会指向快照后新增、回退后被清空的原型 | 非 bug。`RestoreState` 清零再恢复实体数，原型对象仍在 `_archetypes`；Load/Clone 在新 World 初始化，不再对用过的 World 清空原型 | `RestoreCreateArchetypeCacheTests`（零分配 + 退回后复用同一原型）及 `BUG_snapshot_slot_initialization_rejects_reused_world_without_losing_archetypes` |
+| `WorldSnapshot` v5 canonical traversal / `WorldValidator` scratch state | 嵌套调用可能复用 scratch collections 并覆写外层排序/枚举状态 | 非 bug。v5 snapshot/checksum 的 schema、archetype、row scratch 为 per-call state，尤其 `Save` 跨外部 Stream 不使用 ThreadStatic 缓冲；旧 relation scratch 子路径已退役。WorldValidator 的 ThreadStatic collection 活跃期间不调用用户 delegate 或其他重入边界 | `BuildCanonicalLayout` / sink 控制流与 validator 的完整走读；`CollectRelations` 仅为历史入口 |
+| `WorldDigest` 的类型/原型顺序 | 依赖 Dictionary 枚举或组件注册顺序，逻辑相同的 digest total 可能分叉 | 非 bug。2026-11-30 起 digest 用 `IncrementalHash` 流式计算：类型按 AQN identity 显式排序，组件哈希按 entity id 顺序，原型哈希按物理行顺序；原 `CombineTypeDictHash`/`CombineIntDictHash`/`HashBuilder` 已删除 | fresh-process 注册顺序测试同时比较 digest；`WorldDigestTests` |
+| `WorldSnapshot.Load` / `World.RestoreState` | 恶意输入或错误 snapshot 在恢复中途抛错会留下对调用方可见的半恢复 World | 非 bug（非灾难性异常边界）。持久化 Load 在注册 schema/构建 World 前 dry-validate 完整 payload，构建的是未发布局部 World；in-memory snapshot 是绑定源 World 的 opaque trusted handle，public ownership/recycle 校验均在 mutation 前。仅 OOM/灾难性内部失败不承诺 rollback | Load 两阶段控制流、`Snapshot_load_does_not_register_schema_type_when_later_payload_is_invalid`、RestoreState source/recycle tests 与完整 persistence 回归 |
+| `World.RestoreState` 不再调 `RecalculateReservedCount()` | 恢复后 reserved 计数需要从 records 重算 | 非必要，2026-11-30 已改为置 0 + `Debug.Assert(CountReservedSlots() == 0)`（`AssertNoReservedSlots` 已并入 `CountReservedSlots`）。`CaptureState` 要求 `_reservedCount == 0`，所有合法 mutation 维持 `reserved == slot − free − occupied`。Load/Clone 的重算**必须保留**（源 World 可带 reservation） | 不变量逐入口走读；Debug 全量测试覆盖断言；Load/Clone 由 `BUG_snapshot_round_trip_preserves_reserved_entity_count` / `BUG_clone_preserves_reserved_entity_count` 守卫 |
 | `WorldDiff.AssertNoPendingReservations` 读 `World.ReservedCount` | 计数器可能与 slot 表不一致，不如重扫 slot | 非 bug。所有改变 slot 状态的路径（`ReserveEntity`、`EnsureReplayReservation`、`TryReleaseReserved`、`PlaceEntityInArchetype`）与计数同步且中间不抛；Clone/Load 从 slot 重算，RestoreState 置 0 并 Debug 断言 | wave-1 diff 复审逐入口走读；不一致只能由反射写字段造成（`BUG_WorldValidator_detects_reserved_count_mismatch`） |
 | `WorldSnapshot` Save/Checksum 的原型顺序（不再自行排序） | 删掉 Save 侧的签名排序后字节或 Load 校验会变 | 非 bug，但有耦合。`World.Archetypes` 由 `PublishArchetypeSnapshot` 按排序后的 AQN 身份序列插入，与 schema-index 签名字典序相同；重复签名检查不可达。**改 World 原型比较器即改 v5 字节**（例如 AQN→FullName 会改变嵌套类型顺序，Save 会写出自己 Load 拒绝的非递增签名），只有 V5 格式哨兵守护 | `413b3c8` 后 `V5_format_sentinel_pins_save_bytes_and_both_checksums` 与 fresh-process 注册顺序测试字节不变 |
 | `WorldSnapshot.Load` 的 `resolvedTypes` 集合 / `EnsureImportableComponentType` 二次准入 | 去掉后可能放进重复或不支持的类型 | 冗余，2026-11-30 删除。schema identity 严格递增且必须等于 plan identity，字段 plan 是唯一准入门；`Nullable` 由 `EnsurePlanType` 显式拒绝 | `485e6fe` 后 Load 拒绝测试覆盖不可解析名、开放泛型、string、托管、Auto、`int?`、`void` |
 | `WorldValidator` 的 `ArchetypeEntityCount` 检查与 `arch is null` 守卫 | 删除会丢掉 fail-safe（2026-10-15 曾明令禁止） | 不可达，2026-11-30 删除并推翻该禁令：当时 `GetEntities()` 返回 `AsSpan(0, _count)`、`EntityCount` 即 `_count`，`World.Archetypes` 从不含 null（wave 2 删除 `Archetype.GetEntities`，validator 改用 `GetEntity(row)`，结论不变） | `f3380d3` 代码走读 + `WorldValidatorTests` |
-| `ChunkLayoutParityTests` 只比非空 chunk | Clone/Load 后 `GetChunks().Length` 与源不同（源 `[200, 0]` vs 克隆 `[200]`），per-chunk 副作用会分叉 | 非 bug，合同限定为非空 chunk：段从不回收，峰值后缩小留下的空尾 ChunkView 是历史产物，不是 parity 破坏（wave 2 零拷贝晋升后仍如此）；并行分区跳过空 view。需要按 chunk 产生副作用的系统不应依赖空 view 个数 | `354f9ad` 收窄测试头注释；`kb-chunk-storage.md` 架构结论 |
-| `FrameLookup.FindSlot` / `FindOrCreateSlot` 的无界 `while(true)` 探测 | 表满时可能死循环 | 非 bug。新 key 在负载达到 0.5 时被拒、rehash 只去更大的表，所以总有空槽 | `BUG_key_capacity_lookup_*` + 代码走读 |
-| `EntityVersionSet` 以版本 0 表示"不在集合" | 合法的版本 0 handle 会被误判为缺席 | 非 bug。活实体版本从 1 起，`NextEntityVersion` 回绕到 1；FrameDelta/WorldSnapshot 拒绝版本 0 | `World.EntityLifecycle.NextEntityVersion` + recycled-entity watch 测试 |
-| `ParallelQueryRunner` 每次调用 O(views) 复制分区 | 视图很多时分区成本可能超过收益 | 可接受。分区数 ≤ threads + views，buffer 复用、零分配；S14 不变、S16 偏斜场景约 4× | `FrifloGameScenarios.Perf -- S14/S16`（`kb-changelog.md` 2026-11-30） |
-| `ComponentRegistry` 指纹用宿主字节序 `BitConverter` | 跨字节序平台指纹不同 | 非 bug，所有支持目标都是 little-endian | storage 子树审阅 |
 | `World.CaptureState` backup entry 按 `_archetypes.Values` 下标配对 | 依赖 Dictionary 枚举顺序 | 非 bug，entry 持有 Archetype 引用；只有零分配复用依赖下标稳定（原型 append-only） | storage/persistence 子树审阅 + `BUG_CaptureState_stays_zero_alloc_when_an_archetype_toggles_empty` |
 | `RestoreState` 后 `_records` 在 slot count 之外残留旧数据 | 之后的 fresh slot 会读到旧 record | 非 bug，fresh-slot 路径（`AcquireEntityId`、`ReserveReplayFreshSlot`）都先整条写 `new EntityRecord { Version = 1 }` | storage/persistence 子树审阅走读 |
-| 迁移中目标原型晋升为 chunked | 源行或已解析的列偏移失效 | 非 bug，源行不受影响，`GetColumnRef` 每次重读存储模式 | storage 子树审阅走读 |
-| CommandStream async worker 与主线程读 `FrozenState` | 数据竞争 | 非 bug，handoff 后 frozen state 只读；主线程只在 task 完成后回收 | commandstream 子树审阅走读 |
-| `FrameLookup` 的布局依赖随机化的 `GetHashCode` | 跨进程不确定 | 非 bug，只影响内部槽位，查找结果（索引器返回的行 span）不依赖它 | query 子树审阅 |
-| `Archetype.RemoveAt(row, records)` 的 flat/chunked 两半 | wave 2 把冷路径都写成一条 chunk 路径，`RemoveAt` 也应合并 | 非 bug，刻意保留：它是结构 Remove/Destroy 热路径，统一形式每次多一次 shift/mask，热路径规则不许加分支。`CompactRemoveRows`、行拷贝与 cell 引用已统一 | wave 2 `3111d75` 审阅决定；`ArchetypeTests` swap-remove fuzz 与 chunked destroy tests |
-| `ComponentStore<T>` Set-apply 循环缓存 `(arch, colIdx, byteOffset, isChunked)` 并分派 `SetComponentAtFlat` / `SetComponentAtTyped` | 与 chunk 统一重复，应只缓存 `(arch, colIdx)` 并删掉 `SetComponentAtFlat`/`GetColumnByteOffset`（审阅 X36(b)） | 非 bug，刻意保留：这是 CommandStream Set 热路径（Hero Movement 走它），合并要每行多一个 `IsChunked` 分支和一次偏移读取；要改先用 `CommandBufferGame.Perf` 与 Hero 门禁量过 | wave 2 lane 报告的 skipped 项；`CommandStream.ComponentStore.cs` Set apply 两个循环走读 |
-| `Archetype` 组件列查找 | 若缓存"上次查询的组件/列"，并发只读查询会互相改写 | 非 bug：查找是 readonly 的 `_componentIdToColumnIndex` 直索引数组，构造后不变，没有可变的 last-lookup 缓存。曾用反射钉"`_lastComponentId` 字段不存在"的 `ChunkTests`（`e604ef5` 修并发读之后加的）于 2026-11-30 删除：字段改名后它会空过 | `Archetype.cs` `TryGetComponentIndex`/`GetComponentIndexFast` 走读 |
-| `ChunkView.GetSpan<T>` 在 Release 不检查 `T` | 缺组件应像 `World.Get` 一样抛点名实体/类型的异常 | 非 bug，显式快路径合同：两种存储模式在 Release 都抛 `IndexOutOfRangeException`，Debug 先断言；可选组件用 `TryGetSpan<T>` | `ChunkColumnIndexTests.GetSpan_of_a_missing_component_throws_IndexOutOfRange_in_both_storage_modes`（`#if !DEBUG`） |
-| 精确尺寸缓冲与存储不走 `ArrayGrowth` | `WorldStateSnapshot` 捕获/恢复缓冲、`_destroyRowMarks`、`FrameDelta`、`FrameLookup` rehash、Archetype 存储与段数组仍各自 resize，是 X49 漏网 | 非 bug，刻意排除：`ArrayGrowth` 只管追加型缓冲；精确尺寸缓冲按需求定长，`FrameDelta` 增长属禁改区（`Reallocate` 已倍增），哈希表 rehash 有自己的负载规则，Archetype 存储的增长形状决定 chunk 布局。`WorldStateSnapshot.GrowDiscarding` 与 ArrayPool 租用的 override 数组只借用 `NextLength` 算长度 | `ArrayGrowth.cs` 类注释；wave 2 lane 报告 |
-| `GetRecordFast` 名字带 `Fast` | 名字不诚实，应改名 | 非 bug：wave 1 起其 XML 已写明真实合同（调用方已证明存活，只省重复检查），改名只换字面量与 ldstr，无收益 | wave 2 X28 复审 |
-| `HardeningEdgeCaseTests.Replay_create_with_huge_entity_id_without_validate_fails_without_growing_storage` | 未经 `Validate` 的 Replay 遇到超大 entity id 必须抛某个特定异常类型 | 非 bug：合同只有内存安全——会失败、不是 `OutOfMemoryException`、`EntityCapacity` 不增长到该 id；异常类型不是合同（原测试钉 `IndexOutOfRangeException`，2026-11-30 放宽）。鬼实体泄漏见 `FrameDeltaAttackSurfaceTests.Replay_without_validate_accepts_create_without_reserve_and_leaks_ghost` | 该测试本身 |
+
+### 构建与工具
+
+| 位置 | 猜想 | 结论 | 验证 |
+|---|---|---|---|
 | `Directory.Build.props` 的 IDE0051/IDE0052 | 这些 IDE 分析器只在编辑器里生效，`dotnet build` 不会因未用 private 成员失败，所以 `deadcode.ps1` 需要 `/warnaserror` 重建 | 不成立：`EnforceCodeStyleInBuild` + `WarningsAsErrors` 使未用 private 成员在普通 `dotnet build` 报错；`deadcode.ps1` 因此删掉重建阶段，只扫 internal/public 与分析器漏看的成员 | 2026-11-30 wave 3：加一个未用 private 方法，构建报错 |
+
+### 已退役的层级（历史）
+
+| 位置 | 猜想 | 结论 | 验证 |
+|---|---|---|---|
+| `HierarchyTable.RemoveDestroyed`（历史非 bug，能力退役） | `_firstChild` 未重置，ID 复用继承旧链 | 非 bug。先保存 slot 再把 `_firstChild[id]` 置 NoSlot，局部 slot 继续释放链 | `HierarchyTable.RemoveDestroyed` 代码走读 |
+| `World.Destroy` hierarchy（历史非 bug，级联已退役） | 子树中间节点清理不全 | 非 bug。后序遍历，child 先 `RemoveDestroyed`，parent 后处理 | hierarchy cascade tests |
+| `HierarchyTable.ClearHierarchyState` + surviving parent（历史非 bug，能力退役） | parent 的 stale child slot 之后会被复用并指向无关活实体 | 非 bug。该 parent slot 没有被 `FreeChildSlot`，因此不会复用；方法只释放被清实体自己的 child-list slots，并先把自己的 `_firstChild` 断开 | `ClearHierarchyState` 与 `RemoveDestroyed` 对照走读；当时 `World.Clear` XML 明示 stale-slot 边界（`World.Clear` 已于 2026-11-30 删除，本行仅作历史） |
 
 ## 决策
 

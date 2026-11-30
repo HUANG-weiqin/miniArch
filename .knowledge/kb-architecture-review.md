@@ -105,7 +105,7 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 - 用户层 `MiniArch.Query` 是 struct facade：`GetChunks()` 零拷贝、`ForEachChunk` / `ForEachChunkParallel`；`OrderByComponent<T>` 每次枚举从 `ArrayPool` 租 `(值, Entity)` 缓冲，相等键按 `Entity.Id` 排；`OrderByEntityId` 不用池，而是在 `QueryCache` 上缓存排好的数组，以长度 + 按 chunk 算的 fingerprint 校验（未命中分配新数组）
 - 两类 chunk 迭代入口：
   - `ForEachChunk(ChunkAction)` / `ForEachChunkParallel(ChunkAction)`：基于 delegate，缓存 delegate 时零分配
--   `ForEachChunk<TForEach>(ref TForEach)` / `ForEachChunkParallel<TForEach>(TForEach)`：基于 `IChunkForEach` struct 接口（`Query.cs:288`），JIT 特化去虚化、零分配。`ref` 路径支持 stateful accumulator；by-value 路径供并行 worker 拷贝（不能用 `in` 因 Parallel.For lambda 不允许捕获 ref-like 参数）
+-   `ForEachChunk<TForEach>(ref TForEach)` / `ForEachChunkParallel<TForEach>(TForEach)`：基于 `IChunkForEach` struct 接口（`Query.cs:226`），JIT 特化去虚化、零分配。`ref` 路径支持 stateful accumulator；by-value 路径供并行 worker 拷贝（不能用 `in` 因 Parallel.For lambda 不允许捕获 ref-like 参数）
 - `ForEachChunkParallel` 总是按行分区（2026-11-30）：粒度 `ceil(rows / ProcessorCount)`，片段不跨 chunk，空 chunk 不回调；分区写进按调用线程 + job 类型租用的状态自有 buffer，稳态零分配（详见 `kb-parallel-query.md`）
 - 代码位置：`Core/QueryCache.cs`（`QueryCache` internal class）+ `Query.cs`（`MiniArch.Query` facade + `IChunkForEach`）+ `World.QueryCache.cs`
 
