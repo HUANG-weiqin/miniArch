@@ -2,7 +2,7 @@
 title: CommandStream Game Steady-State Perf
 module: CommandBufferGame.Perf
 description: Independent MiniArch CommandStream vs Friflo vs Arch command-buffer + reused-world steady game benchmark
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 # CommandStream Game Steady-State Perf
 
@@ -13,7 +13,7 @@ updated: 2026-11-17
   - 模拟长期稳定游戏 tick：query 读取、record 命令、submit/playback 应用到复用 world。
   - 输出吞吐、checksum、live count、GC、heap delta，以及 query/record/apply 阶段占比。
 - 这个模块不负责：
-  - 替代 `perf/CommandBuffer.Perf` 的 microbenchmark。
+  - 微基准：旧的 `tools/perf/CommandBuffer.Perf` microbenchmark 已于 2026-11-30 删除；CommandStream 分阶段热点用 `tools/perf/CommandStream.Profile`，BenchmarkDotNet 微基准用 `tests/MiniArch.Benchmarks -- command-buffer --full`（见 `kb-perf-harnesses.md`）。
   - 证明 ECS 行为正确；行为正确性仍由单元测试覆盖。
 
 ## 架构
@@ -31,7 +31,8 @@ updated: 2026-11-17
 
 ## 决策
 
-- 新建独立项目，而不是扩展旧 `CommandBuffer.Perf`：旧项目偏 microbenchmark，且包含 world 重建等不适合真实稳态对比的因素。
+- 新建独立项目，而不是扩展当时的 `tools/perf/CommandBuffer.Perf`（历史；该项目已于 2026-11-30 删除）：旧项目偏 microbenchmark，且包含 world 重建等不适合真实稳态对比的因素。
+- 2026-11-30 起本项目在 `miniArch.sln` 内（每个被跟踪的 csproj 都在，`tools/scripts/build.ps1` 强制）；它曾经的契约测试 `CommandBufferGamePerfTests` 随 MiniArch.Tests 只依赖 `src/MiniArch` 而删除。
 - Friflo/Arch 使用 NuGet 包版本，保证结果可复现；源码路径只用于核对 API 行为。
 - 不使用 `List.RemoveAt(0)` 等 benchmark 容器伪影；销毁目标来自 projectile query scratch buffer。
 - Arch 的 CommandBuffer 创建返回 buffered entity，不能直接作为后续真实 handle 保存；因此新 projectile 通过后续 query 参与生命周期，而不是外部队列追踪。

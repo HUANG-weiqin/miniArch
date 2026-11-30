@@ -17,7 +17,7 @@ updated: 2026-11-30
 |---|---|
 | **入门 / 导航** | `kb-design-rationale.md`（**新人必读**：为什么是这样而不是那样）、`kb-glossary.md`（术语表）、`kb-perf-harnesses.md`（perf harness 消歧）、`kb-lockstep-playbook.md`（帧同步端到端 spine）、`kb-code-review-findings.md`（**审阅前必读**：已修复 bug 索引 + 已排除的非 bug 猜想） |
 | Workspace（仓库导航/脚本/流程） | `kb-repo-overview.md`、`kb-profiling-workflow.md`、`kb-throughput-workflow.md` |
-| MiniArch.Core（ECS 运行时） | `kb-core-ecs.md`、`kb-architecture-review.md`、`kb-chunk-storage.md`、`kb-cache-optimization.md`、`kb-partition-prototype-report.md` |
+| MiniArch.Core（ECS 运行时） | `kb-core-ecs.md`、`kb-architecture-review.md`、`kb-chunk-storage.md`（一种 chunk 表示：flat 存储即 chunk 0，零拷贝晋升）、`kb-cache-optimization.md`、`kb-partition-prototype-report.md` |
 | MiniArch.Core CommandStream | `kb-command-stream.md`（typed/wire 共用规则、回滚时间线、异步冻结所有权）、`kb-deferred-create-design.md` |
 | MiniArch.Core Query | `kb-query-invalidation.md`、`kb-parallel-query.md` |
 | 声明式查询层价值验证（非语言实现） | `kb-query-language-value.md`（QueryPlan.ValueLab 正反例 + GodBrave 实际查询、既有规则 IR 与编译摊销；区分优化层价值与 SQL 文本必要性） |
@@ -26,9 +26,9 @@ updated: 2026-11-30
 | 已移除的内置层级 / 迁移 | `kb-hierarchy-runtime.md`（扁平实体、旧层级存档和 opcode 的明确拒绝边界） |
 | MiniArch.Diagnostics（诊断工具） | `kb-ecs-diagnostics.md`（WorldDiff、WorldValidator、EntityDump、WorldDigest） |
 | MiniArch（用户 API 分层） | `kb-component-bucket-index-mvp-report.md`（ComponentBucketQuery MVP 最终报告——确定性 per-key scan、调用者提供 span 模式、零 core 入侵、正确性模型与性能矩阵）、`kb-frame-read-models.md`（Frame Read Models ValueLab / **FrameLookup&lt;TKey&gt; 已发布**：compact CSR 最小形态可用；逐 row DirectForEach、chunk-run、LinkedRow、DenseInt、EntityArray 均 No-Go；hot bucket/entity-only 禁用区间）、`kb-managed-entity-sidecar-evaluation.md`（Entity -> managed object sidecar 价值验证 No-Go：打败 dictionary 但未优于 competent dense user，serialization 不进 v1） |
-| MiniArch.Tests（测试组织） | `kb-test-workflow.md` |
-| MiniArch.Benchmarks（对比数据） | `kb-ecs-comparison.md` |
-| HeroPipeline.Tests | 合并到 `kb-hero-pipeline-regression.md` "PipelineBenchmarkTests" 段 |
+| MiniArch.Tests（测试组织） | `kb-test-workflow.md`（只引用 `src/MiniArch`；测试地图、sln 成员强制、`deadcode.ps1`、PublicApiSentinel 含构造函数） |
+| MiniArch.Benchmarks（对比数据 + throughput/profile-query/command-buffer 运行模式） | `kb-ecs-comparison.md`、`kb-perf-harnesses.md`、`kb-throughput-workflow.md` |
+| HeroPipeline.Tests | `kb-hero-pipeline-regression.md`（只剩 HeroComing.Perf 用的 pipeline 代码 + `ActionOwnerTests`；`PipelineBenchmarkTests` 已于 2026-11-30 删除） |
 | HeroComing.Perf（回归门禁） | `kb-hero-pipeline-regression.md` |
 | **浸没测试（必读）** | **`kb-soak-test.md`**（**🚨 这个测试存在！所有 miniArch 改动后应运行** — 长周期随机操作正确性验证器，已发现 6 个 Submit/Replay 不一致 bug（B1-B6），另有 B7-B17 来自代码审阅 / 用户报告） |
 | **多 host 同步浸没测试** | **`kb-lockstep-soak.md`**（🚨 N host placeholder lockstep 收敛验证 — 补齐单 host soak 无法覆盖的 placeholder 模式（`new CommandStream(world, deferredEntities: true)`）多 host 交错收敛性） |
@@ -40,6 +40,7 @@ updated: 2026-11-30
 | CommandBufferGame.Perf（CommandStream 真实游戏稳态压测；项目名沿用历史 `CommandBuffer`） | `kb-commandstream-game-perf.md` |
 | RollbackState.Perf（CaptureState/RestoreState 耗时 + 稳态分配门） | `kb-snapshot-persistence.md`、`kb-perf-harnesses.md` |
 | WatchApi.Perf（Watch API 专项吞吐/分配） | `kb-change-tracking.md`、`kb-perf-harnesses.md` |
+| 其余 tools/perf（DestroyMany、S10Simd、ComponentBucketIndex、CommandStream.Profile、三个 ValueLab；已删 harness 的替代工具） | `kb-perf-harnesses.md` |
 | samples/BulletLockstep.Demo（多 host 弹幕游戏集成测试） | `kb-bullet-lockstep-demo.md`（8 个 slice（2-9）：placeholder lockstep / archetype 迁移 / 显式 Boss 场景清理 / chunked / 持久化 / 回滚；不是全部公共能力的穷尽证明） |
 
 ## 快速入口

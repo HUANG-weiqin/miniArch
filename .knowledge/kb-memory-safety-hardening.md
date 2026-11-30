@@ -35,7 +35,7 @@ updated: 2026-11-30
   │                                  v5 关系计数必须为 0（旧非零文件拒绝）
   │                                  CRC32 校验（v4 格式）
   ├── CommandStream 录制 ──────────→ ReserveBatchBufSpace 溢出检测
-  │                                  GrowPendingBatchFor 无限循环防护
+  │                                  追加缓冲统一走 ArrayGrowth（倍增，上限 Array.MaxLength）
   │                                  ArrayPool 降级（stackalloc > 256B）
   └── Public API ──────────────────→ ArgumentNullException.ThrowIfNull
                                       Debug.Assert（预热路径仅在 DEBUG 生效）
@@ -44,12 +44,11 @@ updated: 2026-11-30
 ```
 存储层内部
   ├── ComputeSegmentEntityCapacity ─→ perEntity=0 除零守卫
-  │                                    ArrayMaxLength / perEntity 限制（2^30 钳位是死代码，已删）
-  ├── Archetype ctor / EnsureCapacity ─→ flat 容量夹到一段；超过一段即晋升（无单块超大数组）
-  ├── ComputeColumnLayout ──────────── checked { } 块包装
-  ├── CopyFlatColumnsTo / CopyToPackedBackup ── checked((uint)(count * size))
-  ├── ComputePackedBackupLayout ────── checked 累加列字节数
-  └── EnsureEntityCapacity ─────────── cap * 2 溢出防护（已存在路径）
+  │                                    Array.MaxLength / perEntity 限制（2^30 钳位是死代码，已删）
+  ├── Archetype ctor / EnsureCapacity ─→ flat 容量夹到一段；超过一段即零拷贝晋升（无单块超大数组）
+  ├── ComputeColumnLayout ──────────── checked { } 块包装（flat、段、packed backup 共用）
+  ├── CopyRows（扩容 / Clone / packed backup 的唯一块拷贝）── checked((uint)(rows * size))
+  └── EnsureEntityCapacity / EnsureFreeIdCapacity ── ArrayGrowth.EnsureLength（2·cap 用 long 计算后夹到 Array.MaxLength）
 ```
 
 ### 分层
@@ -72,7 +71,7 @@ updated: 2026-11-30
 | 场景 | 旧行为 | 新行为 | 测试 |
 |------|--------|--------|------|
 | `perEntity=0` | 除零崩溃 | 返回 65536 段容量 | —（`ComputeSegmentEntityCapacity` 隐式验证） |
-| `segCapacity=16, perEntity>134MB` | `16*perEntity` 溢出 | segCap → 1，总大小 ≤ ArrayMaxLength | —（计算路径变更，构造不可行） |
+| `segCapacity=16, perEntity>134MB` | `16*perEntity` 溢出 | segCap → 1，总大小 ≤ `Array.MaxLength` | —（计算路径变更，构造不可行） |
 | `entityCount * elemSize` | 溢出绕回 → 小 buffer | `checked((uint)(...))` → `OverflowException` | —（构造需 268M+ entity 不可行） |
 | `_batchBufLen + size` | 溢出绕回 → 小 buffer | 显式 `if` 守卫 + cap | —（`ReserveBatchBufSpace` 隐式验证） |
 | `ReadVarint` LEB128 > int.MaxValue | `result` 负数 → 后续 `IndexOutOfRange` | "exceeds int.MaxValue" 提前抛出 | ✅ `Deserialize_rejects_entity_id_exceeding_int_maxvalue` |
@@ -100,7 +99,7 @@ updated: 2026-11-30
 | Snapshot `archetypeCount = 300K` | 30 万次循环分配 | 上限 262144 | ✅ `SnapshotLoad_rejects_excessive_archetype_count` |
 | Snapshot 非零关系计数 | 旧层级数据若被跳过会静默丢失 | v5 保留计数字段但只接受 0；非零在构造 World 前拒绝 | 历史 `SnapshotLoad_rejects_excessive_hierarchy_link_count` 仅证明旧上限，不能替代新的非零拒绝回归 |
 | Snapshot 负元数据 | — | `< 0` 一律拒绝 | ✅ `SnapshotLoad_rejects_negative_metadata_counts` |
-| CommandStream buffer 倍增 | 无上限 → `OutOfMemoryException` | `GrowPendingBatchFor` 上限 `0x40000000` | —（构造需~4GB 中间状态不可行） |
+| CommandStream buffer 倍增 | 无上限 → `OutOfMemoryException` | 当时 `GrowPendingBatchFor` 上限 `0x40000000`；2026-11-30 起所有追加缓冲经 `ArrayGrowth.NextLength`：`2·current` 用 long 计算再夹到 `Array.MaxLength`，不会溢出为负或无限循环（`ArrayGrowthTests`） | —（构造需~4GB 中间状态不可行） |
 
 ### API 空参数
 

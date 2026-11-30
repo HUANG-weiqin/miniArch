@@ -10,6 +10,8 @@ updated: 2026-11-30
 > **阅读边界（2026-11-17 校准）：** 本页是当时的攻击面分析与加固记录，**不是当前代码导览**。下文所有 `文件:行号` 与部分成员名（如 `WriteColumnOrderedTo`、`GetColumnBytes`、`FeedColumnData`/`FeedRowData`、`_csEntries`）是 2026-07 的快照，其中一些符号已被后续重构删除或改名。要定位现行实现，请用符号名 `rg` 搜索或看对应模块的 `kb-*.md`；本页的结论与验证证据仍然有效。
 >
 > **2026-11-30 补充：** M3.2 所依赖的 `CreateManyGroup`（CreateMany API 整体删除）和 M8.3 所依赖的 `PreScanForCapacity`（Replay 预扫描整体删除）都已不存在，这两条只剩历史意义。现行等价防线是 Replay 预留时只接受匹配的 free-list 槽或下一个新槽、`_records` 按倍增增长，见 `kb-memory-safety-hardening.md` 与 `kb-changelog.md` §2026-11-30。
+>
+> **2026-11-30 wave 2 补充：** 下文的 `_chunkCapacity`/chunk capacity 现为 `World(initialArchetypeCapacity)`；`ConvertToChunked` 已换成零拷贝的 `PromoteToChunked`，`RestoreFlatBackup` 换成 `RestorePackedBackup`，各处 `N * elemSize` 列拷贝合并进 `Archetype.CopyRows`（仍是 `checked((uint)(rows * size))`）；`GetSegmentAndLocal` 现名 `GetChunkAndLocal`；`ArrayMaxLength` 常量换成 `Array.MaxLength`。M1.6/M1.8 的倍增溢出防护现由唯一的 `ArrayGrowth.NextLength`（上限 `Array.MaxLength`）承担，`GrowPendingBatchFor` 的 `0x40000000`、`ReserveBatchBufSpace` 的 `0x7FFFFFC7` 等魔数已删除（`ReserveBatchBufSpace` 的 `int.MaxValue - size` 显式检查保留）。M9.1 里的公开 `ChunkView.TryGetComponentIndex<T>`/`UnsafeGetComponentSpanAt<T>` 已删除，可选组件改用 `ChunkView.TryGetSpan<T>`；`GetSpan<T>` 在 Release 两种存储模式缺组件时都抛 `IndexOutOfRangeException`（Debug 断言保留）。
 
 # Hardening Roadmap
 

@@ -50,7 +50,7 @@ CanonicalChecksum = SHA256(P(World))
 
 v5 payload 依次包含：
 
-1. chunk capacity、slot count、schema count、archetype count、关系计数（固定 0）；
+1. initial archetype capacity（`World` 构造参数 `initialArchetypeCapacity`；2026-11-30 前称 chunk capacity，字段位置与字节不变）、slot count、schema count、archetype count、关系计数（固定 0）；
 2. 每个 slot 的 version；
 3. schema table：**非空 archetype 实际用到的**组件类型，含精确 identity 与 canonical schema shape；
 4. **非空** archetype 的 signature、升序 entity id 与字段级 component values；
@@ -145,12 +145,12 @@ CRC 只检测传输/存储损坏，不提供 schema migration 或兼容能力。
 
 | API（唯一公开入口） | 观察边界 | 适用场景 |
 |---|---|---|
-| `world.Checksum()` | slot versions、非空 archetypes、按物理 row 保持 entity-to-component 关联的字段值；排除 chunk capacity、空 archetype、free list | 同 mutation/replay 路径的 rollback parity；保留物理 row 投影 |
-| `world.CanonicalChecksum()` | 精确 `SHA256(P(World))`：chunk capacity、全部 slot versions、非空 archetype 及其 schema、固定为 0 的关系计数、有序 free list | 判断完整持久化状态是否一致；跨进程/注册顺序比较 |
+| `world.Checksum()` | slot versions、非空 archetypes、按物理 row 保持 entity-to-component 关联的字段值；排除 initial archetype capacity、空 archetype、free list | 同 mutation/replay 路径的 rollback parity；保留物理 row 投影 |
+| `world.CanonicalChecksum()` | 精确 `SHA256(P(World))`：initial archetype capacity、全部 slot versions、非空 archetype 及其 schema、固定为 0 的关系计数、有序 free list | 判断完整持久化状态是否一致；跨进程/注册顺序比较 |
 
 `Checksum()` 保留 path-sensitive 行为：archetype 内 entity id 与 component values 都按同一物理 row 顺序写入，因此不会丢失“值属于哪个实体”的关联。逻辑值相同而 storage history 不同的 worlds 仍可能得到不同结果。它现在也使用字段计划，不再 hash raw component memory。
 
-`CanonicalChecksum()` 仍包含 chunk capacity、所有 slot versions、固定为 0 的关系计数与有序 free list，所以它不是“忽略存储形状的业务逻辑等价”hash；但它**不观察空 archetype**：只收录 `EntityCount > 0` 的原型及其用到的 schema。于是 `RestoreState`（或先创建后销毁某种组合）留下的空原型不会改变 canonical 结果，回退后的 World 与从未回退过的 World 在 canonical 口径下内容一致，rollback parity 对两个 checksum 都成立。两者仍不可互换：`Checksum()` 保留物理 row 投影并排除 free list。
+`CanonicalChecksum()` 仍包含 initial archetype capacity、所有 slot versions、固定为 0 的关系计数与有序 free list，所以它不是“忽略存储形状的业务逻辑等价”hash；但它**不观察空 archetype**：只收录 `EntityCount > 0` 的原型及其用到的 schema。于是 `RestoreState`（或先创建后销毁某种组合）留下的空原型不会改变 canonical 结果，回退后的 World 与从未回退过的 World 在 canonical 口径下内容一致，rollback parity 对两个 checksum 都成立。两者仍不可互换：`Checksum()` 保留物理 row 投影并排除 free list。
 
 两个 checksum 都使用 SHA-256；它们不能替代版本/schema 协商，也不保证应用层 float 运算跨平台确定。两者是两个观察概念（物理投影 vs 逻辑持久化状态），2026-11-30 审阅明确保留二者（X01 未做），只删除了 `WorldSnapshot` 上重复的公开静态入口。
 
@@ -202,10 +202,10 @@ ring[4].Dispose();
 - 持久化的 owner 是逻辑字段，不是 `Chunk._data`；raw bytes 同时携带字段值与 CLR padding，不能作为稳定协议。
 - stable identity 和 schema shape 都是协议的一部分；runtime component id 仅用于本进程 storage。
 - Save、Load、canonical checksum 共用一个 component plan；Save 与 canonical checksum再共用一个 world traversal，避免两个“canonical”定义漂移。
-- 收录 allocator 状态（全部 slot versions、有序 free list）与 chunk capacity，因为目标是精确持久化/重存字节稳定，而不是只表示活实体；runtime free list 只存 id，`RepushFreeEntry(expectedVersion)` 以 record 核代际后保序移动，stale 取消不得影响新代 id。但不收录空 archetype：空原型不承载活数据，它的存在只反映创建/回退历史，写进协议会让内容相同的世界产生不同存档字节。
+- 收录 allocator 状态（全部 slot versions、有序 free list）与 initial archetype capacity，因为目标是精确持久化/重存字节稳定，而不是只表示活实体；runtime free list 只存 id，`RepushFreeEntry(expectedVersion)` 以 record 核代际后保序移动，stale 取消不得影响新代 id。但不收录空 archetype：空原型不承载活数据，它的存在只反映创建/回退历史，写进协议会让内容相同的世界产生不同存档字节。
 - v5 是破坏性替换，不保留 v3/v4 reader：错误地“兼容”旧 raw 格式会重新引入 padding 与注册顺序依赖。
 - ~~`ComputeChecksum` 公共签名保留~~（**2026-11-30 推翻**）：`WorldSnapshot.ComputeChecksum/ComputeCanonicalChecksum` 是 `World.Checksum()/CanonicalChecksum()` 的第二个公开入口，按"概念唯一"改为 internal（破坏性变更）。`Checksum()` 仍只保留原有观察投影，其 component bytes 也必须 canonical。
-- v5 字节由格式哨兵钉住（`V5FormatSentinelTests`）：世界 `new World(chunkCapacity: 4)`，4 个非空原型乱序创建、物理行序 ≠ id 序、回收 slot 版本 > 1、free list `[14,4,0,2]`、毒化 padding 与 0xFF bool，覆盖 enum/InlineArray/fixed buffer/嵌套 struct/全部 primitive；同时断言 `CanonicalChecksum == SHA256(save[..^4])` 与 CRC，并有 Load 回环测试（ids/versions/值/free-list 顺序/下一次分配）。**重生成规则**：只在有意改变格式时重生成（设置 `MINIARCH_V5_SENTINEL_OUT` 导出当前字节），并同时提升格式版本；升级目标框架/CoreLib 会改变字节（schema shape 嵌入字段类型 AQN）。
+- v5 字节由格式哨兵钉住（`V5FormatSentinelTests`）：世界 `new World(initialArchetypeCapacity: 4)`（wave 2 只改了命名参数，金标准字节与 fixture 未动），4 个非空原型乱序创建、物理行序 ≠ id 序、回收 slot 版本 > 1、free list `[14,4,0,2]`、毒化 padding 与 0xFF bool，覆盖 enum/InlineArray/fixed buffer/嵌套 struct/全部 primitive；同时断言 `CanonicalChecksum == SHA256(save[..^4])` 与 CRC，并有 Load 回环测试（ids/versions/值/free-list 顺序/下一次分配）。**重生成规则**：只在有意改变格式时重生成（设置 `MINIARCH_V5_SENTINEL_OUT` 导出当前字节），并同时提升格式版本；升级目标框架/CoreLib 会改变字节（schema shape 嵌入字段类型 AQN）。
 - `ComponentSchema.Export/Import` 保留（2026-11-30 所有者决定；审阅曾提议删除并一度删掉，已原样恢复）。Import 的托管检查与存储共用 `ComponentLayout.IsManaged`（因此接受指针字段 struct），显式拒绝 `Nullable<T>`/`void`；名称长度用 BCL `Read/Write7BitEncodedInt`（字节不变）。
 
 ## 认知模型
@@ -231,7 +231,7 @@ ring[4].Dispose();
 
 - 不要通过清零 padding 来“修复”持久化；padding 根本不属于协议。
 - 不要在 snapshot schema/order 中写 `ComponentType.Value`；它由进程内注册顺序分配。
-- 不要根据“World 里是否存在空原型”推断 `CanonicalChecksum` 会变——canonical 忽略它们；也不要把 canonical 当成“忽略存储形状的 hash”，chunk capacity、slot table 与 free-list 顺序仍严格观察。
+- 不要根据“World 里是否存在空原型”推断 `CanonicalChecksum` 会变——canonical 忽略它们；也不要把 canonical 当成“忽略存储形状的 hash”，initial archetype capacity、slot table 与 free-list 顺序仍严格观察。
 - 不要通过 `Add/Set/Remove` 回放 Load；必须直接重建 slot、archetype row 与 allocator 状态。
 - schema identity 变化会使旧文件不可读；v5 没有 migration registry。需要迁移时由应用在 MiniArch 边界外显式转换。
 - `struct` 不等于可持久化：managed references、native pointers、overlap 和 AutoLayout 都会被拒绝（Auto 在任意深度于存储准入即被拒，包括 `DateTime`/`ValueTuple` 字段）。

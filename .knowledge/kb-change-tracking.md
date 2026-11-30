@@ -159,7 +159,7 @@ dotnet run -c Release --project tools/perf/WatchApi.Perf -- --entity-count 10000
 - `src/MiniArch/IChangeHandler.cs`：`IChangeHandler<TComponent, TValue>`（`Project` + `OnChange(..., in TValue, in TValue)`）。
 - `src/MiniArch/ITransitionHandler.cs`：`ITransitionHandler` 接口 + `TransitionKind` 枚举。
 - `src/MiniArch/Core/World.cs`：`World.Watch<TComponent, TValue, THandler>()`、`World.Watch<THandler>(QueryDescription)` 入口。
-- 测试：`WatchApiTests`（含 `TransitionWatch_new_Snapshot_and_Diff_forget_previous_members`、`ChangeWatch_new_Snapshot_forgets_entities_that_left_the_query`）、`WatchProjectedTests`、`ChangeQueryTests`；性能 `tools/perf/WatchApi.Perf`。
+- 测试：每种 watch 一个文件（2026-11-30 合并旧 `WatchApiTests`/`WatchProjectedTests`/`ChangeQueryTests`/`ChangeQueryFilterTests`/`ChangeTrackingInfrastructureTests`/`ChangeTrackingReplayTests`，`BUG_` 测试名全部保留）：`UserApi/ChangeWatchTests`（恒等与投影 `ChangeWatch`、显式 filter、replay baseline，含 `ChangeWatch_new_Snapshot_forgets_entities_that_left_the_query`）、`UserApi/TransitionWatchTests`（含 `TransitionWatch_new_Snapshot_and_Diff_forget_previous_members`）；与快照组合见 `Persistence/ChangeTrackingSnapshotTests`；性能 `tools/perf/WatchApi.Perf`。
 
 ## 坑点
 

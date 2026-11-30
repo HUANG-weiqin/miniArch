@@ -31,7 +31,7 @@ Archetype (单块 byte[] 或多 Segment，按列排布所有组件数据)
   ├── 内联 edge cache: _addDestinationCache / _removeDestinationCache (Archetype?[] 直索引)
   └── ChunkView (public readonly struct 视图，屏蔽单块/多 Segment 差异)
   ↓
-QueryCache (archetype/chunk 快照 + 两段式失效: archetypeCount + per-archetype segment count)
+QueryCache (archetype/chunk 快照 + 两段式失效: archetypeCount + per-archetype ChunkCount)
   ↓
 World (拆分为 5 个 partial 文件，三层 archetype 查找，编排一切)
   ↓
@@ -57,7 +57,9 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
   - chunked：`Segment[] _segments`，每 segment 固定容量（目标 ~2 MB/segment），单向晋升不回退
   - `IsChunked` 是派生属性：`=> _segments is not null`（不再存 `_isChunked` 字段）
   - `AddEntity = AllocateRows(1) + WriteEntityAt`：分配/写入分离，消除 `EnsureCapacity` 切换模式导致的二次检测 bug 类
-  - `ConvertToChunked` 统一拷贝路径（原零拷贝 fast path 已删）：总是恰好产生一个标准 Segment（flat 不超过一段），其余段由 `GrowChunked(required - Capacity)` 追加
+  - **一种 chunk 表示**（2026-11-30）：flat 数组就是 chunk 0，全局行 `r` 在两种模式下都在 chunk `r >> shift`；`ChunkCount`/`GetChunk*` 让读路径与冷路径不分模式，只有 `RemoveAt` 与单 cell 访问这类热路径保留 `IsChunked` 分支
+  - `PromoteToChunked` 零拷贝晋升：flat 先长到恰好一段，再直接成为 segment 0（推翻旧"统一拷贝路径"），其余段由 `GrowChunked(required - Capacity)` 追加
+  - 冷路径按存储块写一次：`CopyRows`（chunk / packed backup 之间）、`CopyRowsFrom`（Clone）、`CopyRow`（compact 与单实体 Clone）；chunked 平坦实体缓存已删除，读者按 chunk 读
 - `ChunkView`（public readonly struct）对用户屏蔽底层模式差异，`ForEachChunkParallel` 也透明
 - 代码位置：`Archetype.cs`（字段/metadata）+ `Archetype.Storage.cs`（存储操作）+ `Archetype.TestHooks.cs`（`*ForTesting` 内部方法，与生产职责分离）
 ### 3. Archetype lookup（三层）
@@ -95,12 +97,12 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 
 ### 6. Query 系统
 - World 用唯一的 `Dictionary<QueryDescription, QueryCache>` 复用查询；miss 时才将 `Type` 集合编译为 `QueryFilter`，由 `QueryCache` 保存匹配数据及 archetype/chunk view 结果。发布与失效细节见 `kb-query-invalidation.md`。
-- **两段式失效**（`Core/QueryCache.cs:103-126`）：
+- **两段式失效**（`Core/QueryCache.cs` `EnsureRefreshed`）：
   - 快路径：`World.ArchetypeCount == _lastArchetypeCount` → 不扫
   - 慢路径 A：archetype 数量变 → `Refresh` / `RebuildCache`（全量匹配；World 的有序 archetype snapshot 会在中间插入，不能只扫尾部）
-  - 慢路径 B：matched archetype segment count 变（chunked 增长）→ `RefreshViewsOnly`（不重做 match，只重建 ChunkView）
+  - 慢路径 B：matched archetype 的 `ChunkCount` 变（chunked 追加段）→ `RefreshViewsOnly`（不重做 match，只重建 ChunkView）；晋升不改变 `ChunkCount`，flat view 指向的 chunk 0 晋升后仍有效
 - `Matches`：mask 预过滤 + `Signature.Contains` fallback for id ≥ 512
-- 用户层 `MiniArch.Query` 是 struct facade：`GetChunks()` 零拷贝、`ForEachChunk` / `ForEachChunkParallel`、`OrderByEntityId` + `OrderByComponent<T>` 走 `ArrayPool`
+- 用户层 `MiniArch.Query` 是 struct facade：`GetChunks()` 零拷贝、`ForEachChunk` / `ForEachChunkParallel`；`OrderByComponent<T>` 每次枚举从 `ArrayPool` 租 `(值, Entity)` 缓冲，相等键按 `Entity.Id` 排；`OrderByEntityId` 不用池，而是在 `QueryCache` 上缓存排好的数组，以长度 + 按 chunk 算的 fingerprint 校验（未命中分配新数组）
 - 两类 chunk 迭代入口：
   - `ForEachChunk(ChunkAction)` / `ForEachChunkParallel(ChunkAction)`：基于 delegate，缓存 delegate 时零分配
 -   `ForEachChunk<TForEach>(ref TForEach)` / `ForEachChunkParallel<TForEach>(TForEach)`：基于 `IChunkForEach` struct 接口（`Query.cs:288`），JIT 特化去虚化、零分配。`ref` 路径支持 stateful accumulator；by-value 路径供并行 worker 拷贝（不能用 `in` 因 Parallel.For lambda 不允许捕获 ref-like 参数）
@@ -183,7 +185,7 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 
 结论：减少同一状态的重复保存，不把不同观察合同硬并成一条通用路径。用户本轮只批准第 1 项；第 2、3 项保留为讨论记录，未实施、也不进入本轮计划。
 
-1. **已实施：World 的 Query 缓存由两张表减为一张。** `GetAdvancedQuery` 直接按描述复用 QueryCache；删除中间 filter 字典、一套 COW 发布循环和无 caller 的 filter 键等值/哈希成员。Filter 仍作为匹配数据存在，公共 API、两段失效与结果顺序不变；World 清理与 fresh-world slot guard 改查剩余缓存。并发等价描述共享和 query-only World 初始化拒绝已有合同测试，详细 owner/验证入口以 `kb-query-invalidation.md` 为准。
+1. **已实施：World 的 Query 缓存由两张表减为一张。** `GetAdvancedQuery`（2026-11-30 改名 `GetOrCreateQueryCache`）直接按描述复用 QueryCache；删除中间 filter 字典、一套 COW 发布循环和无 caller 的 filter 键等值/哈希成员。Filter 仍作为匹配数据存在，公共 API、两段失效与结果顺序不变；World 清理与 fresh-world slot guard 改查剩余缓存。并发等价描述共享和 query-only World 初始化拒绝已有合同测试，详细 owner/验证入口以 `kb-query-invalidation.md` 为准。
 2. **未选，本轮不做：为 Load 增加调用方字节预算。** `WorldSnapshot.Load(Stream)` 在解析前读到 EOF；风险单一入口见 `kb-code-review-findings.md` 的当前未修风险。候选为带 `maxBytes` 的重载，在复制阶段对 seekable/non-seekable 流执行同一预算，再复用原 CRC、dry validation 和 construction；预算含 header 与 CRC，不改 v5 格式。不凭空定 256/512 MiB 默认 cap，不改流式解析器。保留旧重载就仍保留无实用预算的入口，不能宣称风险已全局关闭；输入字节预算也不等于峰值 RAM 保证。验证边界：合法长度恰好成功、少 1 字节拒绝、非 seekable 超限停止、调用方 stream 不被关闭，以及既有往返/CRC 回归。
 3. **（2026-11-30 已以更强形式实施：模式改为构造参数，见 `kb-command-stream.md`；以下为当时的讨论记录）未选，且需单独批准破坏性合同：CommandStream 一帧内模式不变。** 当时 `DeferredEntities` 是自由 setter；仓内非初始化赋值只见于测试，但 true→false 后输出 real-id Snapshot 已有回归，不能当死路径删除。候选只允许空帧选模式，非空帧拒绝实际值变更；复用 `_frameTimeline`，不新增 mode 类型。这样可去掉 deferred Snapshot 的 immediate-batch 混用扫描，以及 real-id Snapshot 为帧中切换执行的 placeholder 转换；`ResolveDeferredCreates` 还清理旧 replay tracking，不能机械删掉此责任。两种 Create/输出语义及 async 始终 real-id 仍保留；取消 placeholder 的 emit 过滤不能删除。验证需覆盖双向拒绝、空帧/Clear 后允许、取消的 allocator parity、own/peer slot 解析与 async real-id 输出。外部调用未知，适合作为下一主版本候选，不作为 7.2 补丁。
 
@@ -223,7 +225,7 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 ## 做得好的地方
 
 - **两层 archetype lookup**：Signature dict（权威）+ Mask dict（canonical-only，零分配 Replay 路径），每层职责单一
-- **两段式 query 失效**：archetypeCount 粗扫 + per-archetype segment count 细扫
+- **两段式 query 失效**：archetypeCount 粗扫 + per-archetype `ChunkCount` 细扫
 - **CommandStream typed store**：替代旧 entry stream 后反超 Friflo，详见 `kb-command-stream.md` vs Friflo 段
 - **FrameDelta packed byte format**：单一 buffer + varint + tag，零拷贝网络发送
 - **唯一的 `MoveEntity`**：无异常区、可内联，Add/Remove/raw Add 共用；`RemoveAt(row, records)` 自己修正被移动 record，调用方不再各自修正

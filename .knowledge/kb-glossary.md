@@ -16,7 +16,7 @@ updated: 2026-11-30
 | **Archetype** | 拥有相同组件集合的所有实体的分组。miniArch 按 archetype 做 SoA 存储。 |
 | **Entity** | `(id, version)` 二元组。`id` 是 slot 索引，`version` 用于区分同 slot 的不同代际实体。 |
 | **Component** | `unmanaged` struct 数据。miniArch 只支持值类型组件（含托管引用的组件在构造时 fail fast）。 |
-| **Chunk / ChunkView** | Archetype 存储的 public readonly struct 视图。单块模式下 ChunkView 包裹整个 Archetype；分段模式下每个 Segment 一个 ChunkView。 |
+| **Chunk / ChunkView** | 一个 chunk 的 public readonly struct 视图（chunk index ≥ 0）。flat（单块）原型只有一个 chunk，即 chunk 0；分段原型每个 Segment 一个 chunk。可选组件用 `TryGetSpan<T>`。 |
 | **Query** | 按组件集合过滤 archetype 的机制。`QueryDescription`（filter）→ `Query`（archetype+chunk 快照）→ 迭代。 |
 | **Signature** | 排序的 `ComponentType[]` + 缓存的 512-bit mask。作为 archetype 字典 key。 |
 
@@ -49,7 +49,7 @@ updated: 2026-11-30
 
 | 术语 | 定义 |
 |------|------|
-| **两段式失效** | Query 快照的两阶段增量检查：快路径 `archetypeCount == _lastArchetypeCount`（int compare）；慢路径 per-archetype segment count 变化时只重建 ChunkView。详见 `kb-query-invalidation.md`。 |
+| **两段式失效** | Query 快照的两阶段增量检查：快路径 `archetypeCount == _lastArchetypeCount`（int compare）；慢路径 per-archetype `ChunkCount` 变化时只重建 ChunkView。详见 `kb-query-invalidation.md`。 |
 | **Tag（标签/标记）** | MiniArch 中没有独立的"标签"或"标记"概念。标签就是零大小的 `unmanaged` 组件（如 `readonly record struct PlayerTag`）。用 `With<T>()` 即可查询，无需 `WithTag<T>()`。零大小组件在 `ComponentSizeCache` 中 size=0，存储层不为其分配列空间。 |
 | **canonical mask** | `ComponentMask` 的 popcount == component count 的状态（所有 id < 512）。只有 canonical mask 进 `_archetypeByMask` 字典。 |
 | **Edge cache** | Archetype 上按 componentId 直索引的 `Archetype?[]`，缓存 Add/Remove 操作的目标 archetype。O(1) 查找，稀疏 id 时数组可能膨胀。 |
@@ -68,4 +68,4 @@ updated: 2026-11-30
 |------|------|
 | **HeroComing.Perf** | 唯一的回归门禁工具。30s 固定时长吞吐量测试；门禁用 `--check-baseline`，人工刷新基线用 `--update-baseline`。当前阈值 Movement ≥1642 / Attack ≥997 rounds/s（详见 [kb-hero-pipeline-regression.md](kb-hero-pipeline-regression.md)）。 |
 | **rounds/s** | 每秒完整游戏帧数（500 players + 500 enemies，含 query+command+submit 全链路）。 |
-| **cycles/s** | PipelineBenchmarkTests 的 per-operation cycle 计数。与 rounds/s 是不同 harness，不可跨工具比较。 |
+| **cycles/s**（历史） | 已删除的 HeroPipeline `PipelineBenchmarkTests`（2026-11-30 删除）的 per-operation cycle 计数。旧数字只在 git 历史里有意义，不与 rounds/s 比较。 |

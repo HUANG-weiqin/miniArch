@@ -202,9 +202,9 @@ Watch 不向 World 注册、不拦截 `Set`/`Add`/`Remove`、不维护 per-type 
 
 ---
 
-### 2.12 概念唯一收敛（2026-11-30 审阅）
+### 2.12 概念唯一收敛（2026-11-30 审阅，wave 1-3）
 
-**结论**：同一事物只留一种表示；删除冗余本身就是收益（推翻 2026-10-15"冷路径重复缺乏收益证据就不改"的清单，见 `kb-changelog.md` 2026-11-30 条）。每项的细节在模块页，这里只记"为什么是这样"：
+**结论**：同一事物只留一种表示；删除冗余本身就是收益（推翻 2026-10-15"冷路径重复缺乏收益证据就不改"的清单，见 `kb-changelog.md` 2026-11-30 两条）。每项的细节在模块页，这里只记"为什么是这样"：
 
 | 决定 | 理由 | 详见 |
 |---|---|---|
@@ -213,13 +213,20 @@ Watch 不向 World 注册、不拦截 `Set`/`Add`/`Remove`、不维护 per-type 
 | real-id delta 不能 Replay 回 producer | producer 仍持有 reservation，原豁免让同一帧在 producer 上应用两次；producer 用 Submit | `kb-command-stream.md` |
 | Replay 在目标 cell 内解析 Entity 字段 | 删除 per-op scratch/`fixed`/`try-finally`；代价是不可解析 placeholder 在写入后才抛（Replay 本非事务，`Validate` 预先拒绝） | `kb-command-stream.md` |
 | 预算 pass 与 writer 共用 `VisitPendingEntities<TSink>` | 只统一会随模式漂移的 pending 遍历；store/Destroy 循环两侧各一份直接循环（每条目一次调用，统一需虚转发，不值得） | `kb-command-stream.md` |
-| flat 存储以一段为上限 | 晋升只看增长目标、`ConvertToChunked` 只出一段，使非空 chunk 布局只取决于峰值行数（Submit/Replay/Clone/Load 一致） | `kb-chunk-storage.md` |
+| flat 存储以一段为上限 | 晋升只看增长目标、晋升只出一段，使非空 chunk 布局只取决于峰值行数（Submit/Replay/Clone/Load 一致） | `kb-chunk-storage.md` |
+| 一种 chunk 表示：flat 是 chunk 0，零拷贝晋升（wave 2） | flat 不超过一段后，"flat"只是"只有一个 chunk"；`NonChunkedSegmentIndex(-1)`/`NonChunkedShape` 这类特殊值、晋升时的整块拷贝、flat/chunked 各写一遍的冷路径（扩容、Clone、compact、packed backup）都成了同一事实的第二种写法。热路径 `RemoveAt` 保留两半 | `kb-chunk-storage.md` |
+| 删除 chunked 平坦实体缓存（wave 2） | 拼接数组是存储的派生副本，要 generation、失效点和并行发布锁；读者按 chunk 读即可（§4 有删除前的测量） | `kb-chunk-storage.md` §3.5 |
+| `OrderByComponent` 相等键按 `Entity.Id`（wave 2） | 相等键的顺序原本取决于物理行序与排序算法，同一逻辑状态在源 World 与 Load 后的 World 上顺序不同；Id 是活实体的唯一键，加上它比较就是全序。降序 = 反转 comparison，`IComparer`/`Descending` 重载与 `ComparisonCache` 是同一能力的第二、三种写法 | `kb-core-ecs.md` |
+| `ChunkView.TryGetSpan<T>` 取代 `TryGetComponentIndex<T>` + `UnsafeGetComponentSpanAt<T>`（wave 2） | 一个"取可选列"的能力只留一个入口，且列号不再能跨原型误用；`GetSpan` 两种模式都在 Release 不检查 | `kb-chunk-storage.md` §2.5 |
+| 删除 Query 公开内省与 internal 冗余入口（wave 2） | `Query.RefreshCount`、`QueryDescription.RequiredTypes/ExcludedTypes/AnyTypes`（`IsExact` 改 internal）、`Query.Advanced`、`QueryCache.Create`/`MatchedArchetypes`、`QueryComponentSet` 相等成员只服务测试或重复了已有路径 | `kb-query-invalidation.md` |
+| `ArrayGrowth` 是追加型缓冲唯一的增长策略（wave 2） | 十几处手写的"翻倍 + 魔数上限"是同一策略的多份拷贝；精确尺寸缓冲、`FrameDelta`、`FrameLookup` rehash 与 Archetype 存储刻意不用它 | `kb-core-ecs.md` 决策 |
+| `chunkCapacity` → `initialArchetypeCapacity`（wave 2） | 名字诚实：它只是每个新原型预分配的行数，chunk 大小由组件大小决定。v5 字段字节不变 | `kb-chunk-storage.md` §2.2 |
 | 一个 liveness 谓词、一个 `MoveEntity`、一个分配器 owner | 6 份 liveness 拷贝、3 份 moved-record 修正、不可达 try/catch（阻止内联）都是同一事实的多份实现 | `kb-core-ecs.md` |
 | 并行 Query 按行分区 | view 是存储形状不是工作量；异常类型/上下文隔离不再随 CPU 数变化 | `kb-parallel-query.md` |
 | 唯一的 checksum 入口 `World.Checksum()`/`CanonicalChecksum()` | `WorldSnapshot.Compute*` 静态方法是同一能力的第二个公开入口；两种 checksum 本身是两个概念（物理 vs 逻辑），保留 | `kb-snapshot-persistence.md` |
 | 删除 `WorldStats`/`GetStats`、`ArchetypeInfo`、`EntityAccessor.Set`、`ComponentBucketQuery.TryGet/Count`、`FrameDelta.FromWire/HasEntity`、`EntitySlot.HasValue` | 都是已有成员的第二种表示（`EntityCount`、`Components`、可写 `Get` 引用、`Get(key, default)`、`Deserialize`、`Value != default`） | `kb-changelog.md` 2026-11-30 |
 
-**明确未做**：不合并 `Checksum`/`CanonicalChecksum`（两个观察域）；不改名 `Snapshot`（`Compile→Snapshot` 是早先刻意的改名）；不删顺序 `ForEachChunk`（与并行版成对）；保留 `ComponentSchema.Export/Import`（所有者决定）；不动 v5 canonical 字节、FrameDelta wire 格式与 `FrameDelta.WriteDataUnsafe` 的内层 `Grow` 安全网。
+**明确未做**：不合并 `Checksum`/`CanonicalChecksum`（两个观察域）；不改名 `Snapshot`（`Compile→Snapshot` 是早先刻意的改名）；不删顺序 `ForEachChunk`（与并行版成对）；保留 `ComponentSchema.Export/Import`（所有者决定）；不动 v5 canonical 字节、FrameDelta wire 格式与 `FrameDelta.WriteDataUnsafe` 的内层 `Grow` 安全网。wave 2 另外刻意保留：`Archetype.RemoveAt` 的 flat/chunked 两半（结构热路径，不加分支）；ComponentStore 的 Set-apply 循环与 `SetComponentAtFlat`/`GetColumnByteOffset`（Hero Movement 走的 Set 热路径，统一要每行多一个 `IsChunked` 分支和偏移读取，未经测量不改）；`GetRecordFast` 不改名（XML 已写明真实合同，改名只换字面量）。
 
 ## 3. 常见误判优化
 
@@ -312,7 +319,7 @@ Watch 不向 World 注册、不拦截 `Set`/`Add`/`Remove`、不维护 per-type 
 
 **为什么看起来对**：单独 microbench 中，内部 typed-ref loop 确实能打赢天真的 `span[row]` 写法；如果用户反复写 `pos[row] = new(... pos[row] ... vel[row] ...)`，去掉重复索引和 bounds check 会有明显收益。
 
-**代表性验证（2026-07-09）**：补了 query-pressure 三方对比，要求 MiniArch 最优 API 必须比 Arch/Friflo 最优 API 高 **≥10%** 才有公共 API 价值。命令：`dotnet run -c Release --project tests/MiniArch.Benchmarks -- query-pressure --entity-count 100000 --duration 5 --warmup 1 --repetitions 3`。
+**代表性验证（2026-07-09）**：补了 query-pressure 三方对比，要求 MiniArch 最优 API 必须比 Arch/Friflo 最优 API 高 **≥10%** 才有公共 API 价值。命令：`dotnet run -c Release --project tests/MiniArch.Benchmarks -- query-pressure --entity-count 100000 --duration 5 --warmup 1 --repetitions 3`（2026-11-30 核对：仓库历史里的 `MiniArch.Benchmarks` 从未有 `query-pressure` 分派，这组数字无法用当前仓库复现，只作历史记录；重新验证时用 `throughput` / `FrifloGameScenarios.Perf` 另写 harness）。
 
 | 场景 | Mini typed-ref | Mini span-opt | 对手最优 | 结论 |
 |---|---:|---:|---:|---|
@@ -337,7 +344,7 @@ HeroComing.Perf 真实场景也验证过：把同一机制试套到 `CollisionSy
 
 | 擦除点 | 位置 | 逆向为什么缺信息 |
 |---|---|---|
-| 值被覆盖或丢弃 | `ApplyRawSet`、`RemoveBoxed`、`KillEntityRecord` | delta 只带新值；旧值、被删组件和被销毁实体的整行数据只存在于 apply 前的 World |
+| 值被覆盖或丢弃 | `ApplyRawSet`、`RemoveComponent`（原 `RemoveBoxed`）、`KillEntityRecord` | delta 只带新值；旧值、被删组件和被销毁实体的整行数据只存在于 apply 前的 World |
 | 隐式效果 | 层级时代的级联（`CollectDestroySubtree`）与隐式解除旧父已随 2026-10-10 扁平化移除；现存批量路径 `World.Destroy(ReadOnlySpan<Entity>)`／`Destroy(in QueryDescription)` 仍一次改 N 行（`Archetype.ResetCount()`/`CompactRemoveRows`），且不经过 wire | 1 条调用产生 N 个效果，逐条 op 的 wire 里没有这些效果 |
 | 条件 no-op | Replay 的 Destroy 先判 `IsAlive`；`Remove` 目标无该组件时静默返回（`World.StructuralChange`） | delta 不说明效果是否真的发生 |
 | 物理行序可观察 | `Archetype.RemoveAt` swap-remove、`CompactRemoveRows` hole-fill；Query 顺序契约 = 存储顺序 | 语义级"重建实体"会 append 到末尾，行序不同 → 重模拟分叉；必须记录 row 并做反向 swap |
@@ -375,7 +382,7 @@ HeroComing.Perf 真实场景也验证过：把同一机制试套到 `CollisionSy
 |---|---|---|
 | ✅ 已实施：`CaptureState` 只拷活行（flat 与 chunked 统一为一种 packed backup） | `RollbackState.Perf` 改前→改后 capture µs：steady 100k 168→88；flat 原型峰值 60k 后 1k 活 86→30；chunked 原型峰值 400k 后 1k 活 1311→191。steady 1k 不变（1.1） | 死行不可观察；与 canonical 字节无关 |
 | ✅ 已实施：`RestoreState` 去掉 `RecalculateReservedCount()`，直接置 0 | 与上行合计 capture+restore：steady 100k 310→176 µs；chunked 峰值场景 1847→418 µs | 见 `kb-code-review-findings.md` 非 bug 表 |
-| 删除 chunked 平坦实体缓存（`_cachedFlatEntities` + generation + 锁），实体枚举改按段（QueryCache 已有每段 ChunkView） | 1M 实体 chunked 原型每帧 1 次 Create+Destroy 后 `foreach (var e in query)`：1582 µs vs 静态 939 µs；按 chunk 遍历稳定约 430 µs | 段顺序 = 缓存拼接顺序，Query 顺序契约不变；同时删掉一份派生状态与并行发布锁 |
+| ✅ 已实施（wave 2，`3111d75`）：删除 chunked 平坦实体缓存（`_cachedFlatEntities` + generation + 锁），实体枚举改按 chunk | 删除前 probe：1M 实体 chunked 原型每帧 1 次 Create+Destroy 后 `foreach (var e in query)`：1582 µs vs 静态 939 µs；按 chunk 遍历稳定约 430 µs。这组数字来自 scratch probe（不在仓库内）；改后 A/B 待主会话补录，可用工具见 `kb-perf-harnesses.md` | 段顺序 = 缓存拼接顺序，Query 顺序契约不变；同时删掉一份派生状态与并行发布锁 |
 | Checksum/CanonicalChecksum/Save 外包缓冲 sink（每 16 KB 调一次 `AppendData`/`Write`） | 10K 实体：CanonicalChecksum 3.8 → 1.35 ms，Checksum 3.3 → 0.95 ms；三种输出 SHA256 逐字节一致 | 不碰 `BuildCanonicalLayout` |
 | `FrameDelta.Validate` 复用集合（现每次 new 4 个 `HashSet<Entity>` + 每 Create 一个 `HashSet<int>`） | 8 op 每次 1.8 KB，512 op 每次约 91 KB；复用后 0 B | 无回调、不重入 |
 

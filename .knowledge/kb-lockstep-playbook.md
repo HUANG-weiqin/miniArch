@@ -88,7 +88,7 @@ var stream = new CommandStream(world, deferredEntities: true);  // Create() 返�
 | 场景 | API | 详见 |
 |------|-----|------|
 | 同 delta 序列的 peer 间校验（标准 lockstep rollback 投影） | `world.Checksum()` | `kb-snapshot-persistence.md` Checksum 段 |
-| 应具有精确 v5 persistence state 的 world 间校验 | `world.CanonicalChecksum()` | 同上；包含 chunk capacity、全部 slots 与 free-list 顺序，不包含空原型 |
+| 应具有精确 v5 persistence state 的 world 间校验 | `world.CanonicalChecksum()` | 同上；包含 initial archetype capacity（原称 chunk capacity）、全部 slots 与 free-list 顺序，不包含空原型 |
 | 只要求业务 entity 等价，允许持久化细节不同 | `WorldDiff.Compare()` + 所需 domain digest | `kb-ecs-diagnostics.md` |
 
 ## 尚未解决的网络问题（OUT OF SCOPE）

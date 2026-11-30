@@ -208,7 +208,7 @@ dotnet run -c Release --project tools/lockstep-soak/MiniArch.LockstepSoak -- --f
 
 - 必须 `-c Release`（与 NuGet 包一致）
 - `entity-floor` 必须 < `entity-cap`，否则 cap/floor 调节矛盾
-- 不加进 `miniArch.sln`（独立 `dotnet run` 工具，与 soak 一致）
+- 在 `miniArch.sln` 内（`soak` solution folder，与 `MiniArch.Soak` 一起；2026-11-30 推翻此前"不加进 sln"的决定：每个被跟踪的 csproj 都必须在 sln 里，`tools/scripts/build.ps1` 在构建前检查），仍以独立 `dotnet run -c Release --project tools/lockstep-soak/MiniArch.LockstepSoak` 运行
 - 旧 `ActiveHierarchyForTesting` 属于退役层级探针，不是当前工具依赖。
 
 ## 发布门禁（发布负责人决定）

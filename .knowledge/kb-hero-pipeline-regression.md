@@ -1,8 +1,8 @@
 ---
 title: Hero Pipeline Regression Test
 module: HeroComing.Perf
-description: First-class regression gate for architecture changes — 30s timed throughput test; PipelineBenchmarkTests history reference (old --track-observer / --compare-old-value-tracking removed with old change tracking API)
-updated: 2026-11-17
+description: First-class regression gate for architecture changes — 30s timed throughput test over the HeroPipeline.Tests pipeline code (old --track-observer / --compare-old-value-tracking removed with old change tracking API)
+updated: 2026-11-30
 ---
 # Hero Pipeline Regression Test
 
@@ -36,7 +36,7 @@ updated: 2026-11-17
 ## 架构
 
 - `tools/perf/HeroComing.Perf/Program.cs`：单文件控制台应用
-- 引用 `tests/HeroPipeline.Tests/HeroPipeline.Tests.csproj` 获取 pipeline 代码
+- 引用 `tests/HeroPipeline.Tests/HeroPipeline.Tests.csproj` 获取 pipeline 代码。该项目现在只剩 pipeline 代码（`EcsBaseline/`、`GameplayEcs/` 等）和 `ActionOwnerTests`（2 个测试）；2026-11-30 删除了无断言的 `PipelineBenchmarkTests`、未用的 fixtures/bootstraps 与孤立 `.uid`，都是引用类型，组件值类型的预注册顺序不变。未用的 `Trigger*`/`TurnSerial*` **值类型**刻意保留：删除会平移组件 id，必须配 Hero 门禁单独做
 - 500 players + 500 enemies on 100x100 grid
 - 默认运行只测量并打印结果，不写 baseline
 - `--check-baseline`：读取本页阈值并作为门禁比较，低于阈值时进程返回非 0
@@ -79,18 +79,6 @@ dotnet run -c Release --project tests\MiniArch.Benchmarks -- profile-query --sce
 > 历史数据（2026-07-08）：ExplicitDiff 达到 ManualDense 的 0.977–1.003× throughput，验证了 dense shadow diff 路线可行。此结论已融入 `ChangeWatch` 实现。<br/>
 > 当时 baseline：Movement 1983.4 / Attack 1193.4，内存 OK。
 
-### PipelineBenchmarkTests（历史参考，非门禁）
+### PipelineBenchmarkTests（已删除）
 
-这是 per-operation cycle 计数的微基准（门禁是 HeroComing.Perf 的 rounds/s，详见 `kb-perf-harnesses.md`）。
-
-| Benchmark | Cycles/sec |
-|-----------|-----------|
-| Movement | 48,883 |
-| Simple Attack | 25,946 |
-| Attack + Trigger | 17,320 |
-| Full Card Play + Collision | 13,678 |
-| Full Card Play to Armor | 13,685 |
-
-**架构**：`tests/HeroPipeline.Tests/PipelineBenchmarkTests.cs` + `Fixtures/CoreTestFixture.cs`。源码按原始命名空间（`Hero.*`）原样拷贝，使用 `Microsoft.NET.Sdk` 而非 `Godot.NET.Sdk`。数据日期 2026-05-29。**不跨工具比较 cycles/s 与 rounds/s**。
-
-> 注：上表各测试命名仍为 `_20Seconds`（如 `Movement_20Seconds`），但实际运行时长约 3 秒（`sw.ElapsedMilliseconds < 3000`）。该命名是历史遗留，数值无变化时仍可用于 before/after 对比，但不应理解为 20 秒测量周期。
+2026-11-30 删除（`ff822dc`）：它没有断言，测的 per-operation cycles/s 不是门禁，与 rounds/s 也不可比。旧表（2026-05-29，Movement 48,883 cycles/s 等）只在 git 历史里（`git show ff822dc^:tests/HeroPipeline.Tests/PipelineBenchmarkTests.cs`）；现在没有替代它的微基准，需要 per-operation 分析时用 `kb-profiling-workflow.md` 的 CPU 采样。

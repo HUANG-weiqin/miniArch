@@ -144,7 +144,7 @@ updated: 2026-11-30
 - component 不再喂 raw memory。缓存的字段计划按 field name ordinal 展开 nested unmanaged structs、fixed buffers 与 inline arrays，primitive 固定宽度 little-endian，bool 规范化为 0/1，完全忽略 CLR padding/offset/pack。
 - schema shape 同时进入 payload，字段增删/改名/改类型和 nested/array shape 变化都会改变或拒绝 checksum。
 
-**保证**：相同组件类型与完整持久化状态，即使 CLR padding 内容或 component 注册顺序不同，也得到相同 v5 bytes 与 canonical checksum。它观察 chunk capacity、slot table、固定为 0 的关系计数和 ordered free list；**不观察 empty archetype**（只收录非空原型及其用到的 schema），因此仍不是忽略存储形状的“业务逻辑等价”hash。
+**保证**：相同组件类型与完整持久化状态，即使 CLR padding 内容或 component 注册顺序不同，也得到相同 v5 bytes 与 canonical checksum。它观察 initial archetype capacity（原称 chunk capacity，字节不变）、slot table、固定为 0 的关系计数和 ordered free list；**不观察 empty archetype**（只收录非空原型及其用到的 schema），因此仍不是忽略存储形状的“业务逻辑等价”hash。
 
 **测试链接**：
 - `tests/MiniArch.Tests/Persistence/WorldSnapshotTests.cs`（padding poison、注册顺序、fresh-process、round-trip、schema corruption）
@@ -155,7 +155,7 @@ updated: 2026-11-30
 - `src/MiniArch/Core/WorldSnapshot.cs`（internal `ComputeCanonicalChecksum` / `WriteCanonicalWorld` / component plan；公开入口是 `World.CanonicalChecksum()`）
 - `tests/MiniArch.Tests/Persistence/V5FormatSentinelTests.cs`（固定 Save 字节、`CanonicalChecksum`、`Checksum` 的金标准）
 
-`Checksum()` 是另一个有意保留的 rollback/lockstep 投影：它排除 chunk capacity、empty archetypes 和 free list，且保留 component physical-row order。两者都是可用的 rollback parity 工具（canonical 自 2026-09-28 起也不再因空原型而分歧）；区别只在于观察边界，不要把它们当成同一个 hash 互换。
+`Checksum()` 是另一个有意保留的 rollback/lockstep 投影：它排除 initial archetype capacity、empty archetypes 和 free list，且保留 component physical-row order。两者都是可用的 rollback parity 工具（canonical 自 2026-09-28 起也不再因空原型而分歧）；区别只在于观察边界，不要把它们当成同一个 hash 互换。
 
 ### 8. Soak 实证
 
@@ -182,14 +182,15 @@ updated: 2026-11-30
 **机制**：Query 先按 archetype 身份集合排序，再按各 archetype 的物理行顺序遍历：
 - `_archetypeSnapshot` 在新 archetype 发布时排序插入。比较器先把每个签名内的组件类型身份按 ordinal 排序，再比较身份序列；v5 可持久化类型采用精确 `AssemblyQualifiedName`。`Signature` 的运行时组件 ID 仍负责存储和匹配，不充当迭代排序键。
 - `QueryCache.RebuildCache` 按 `_world.Archetypes` 的顺序建立匹配 archetype 与 chunk views；稳态枚举不执行类型身份排序。
-- 同一 archetype 内 entity 按存储行顺序遍历；新实体 append，删除时 swap-remove。各访问路径（foreach / GetChunks / GetArchetypeSpan）保持同序。
+- 同一 archetype 内 entity 按存储行顺序遍历；新实体 append，删除时 swap-remove。各访问路径（foreach / GetChunks / 内部按 chunk 读的 `GetArchetypeSpan` 读者）保持同序；所有读者都按 chunk 读同一份存储（平坦实体缓存 2026-11-30 删除）。
+- `OrderByComponent<T>` 的相等键按 `Entity.Id` 排（2026-11-30），所以有序查询的结果不依赖存储历史，源 World 与 Load 后的 World 一致（`UserQueryTests.BUG_OrderByComponent_ties_*`）。
 
 **保证与边界**：同一 v5 World 状态和本 World 后续结构变更序列下，即使其他 World 的存档先加载并改变共享 registry 的 ID 分配，默认 Query 顺序仍相同；依赖这一顺序的 `Destroy(query)` 也不会因此改变 free-list 演化。不同的本 World 结构变更历史仍可产生不同物理行顺序；不承诺跨版本类型身份兼容，也不改变 FrameDelta 对注册顺序的要求。
 
 **代码位置**：
 - `src/MiniArch/Core/World.QueryCache.cs`（PublishArchetypeSnapshot——稳定身份排序插入）
 - `src/MiniArch/Core/QueryCache.cs`（RebuildCache——按 World 顺序重建）
-- `src/MiniArch/Core/World.EntityLifecycle.cs`（Clear/Destroy(query)——消费 Query 顺序）
+- `src/MiniArch/Core/World.EntityLifecycle.cs`（Destroy(query)——消费 Query 顺序）
 - `src/MiniArch/Core/Archetype.Storage.cs`（AddEntity/RemoveAt——物理行顺序）
 
 **测试链接**：

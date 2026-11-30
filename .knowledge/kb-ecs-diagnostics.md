@@ -61,7 +61,7 @@ updated: 2026-11-30
 - `Position`/`Velocity` 等测试组件在各测试文件中各自定义为 `file readonly record struct`，不是共享的
 - `WorldValidator` 不报告合法的 pending reservation（2026-11-30 起；推翻原"slot > occupied + free 时发 Warning"）：只检查 `slot count == occupied + free + reserved`，不等时报 `ReservedCountMismatch`。因此 `CommandStream.Create` 之后、提交之前 `IsValid` 为 true（`Pending_reservations_are_legal_state`）
 - `ValidationCode` 的整数值在 2026-11-30 重新编号（例如 2 原是 `FreeListOccupied`、现为 `FreeListOutOfRange`）；持久化或日志里的整数码要按名字迁移
-- `WorldDigest.Total` 包含 `PerArchetype` 物理 row-order hash；batch destroy 与普通 loop 可能得到相同 entity state / free-list / component values 但不同 dense storage row order。精确比较 v5 persistence state 可用 `World.CanonicalChecksum()`；它会忽略 row order/CLR padding 和空原型，但仍观察 chunk capacity、全部 slots 和 free-list 顺序。若这些持久化细节允许不同，应使用 `WorldDiff.Compare()` 与所需的 Occupancy/FreeList/PerComponent 域，不要把 canonical hash 当成纯业务逻辑 hash。
+- `WorldDigest.Total` 包含 `PerArchetype` 物理 row-order hash；batch destroy 与普通 loop 可能得到相同 entity state / free-list / component values 但不同 dense storage row order。精确比较 v5 persistence state 可用 `World.CanonicalChecksum()`；它会忽略 row order/CLR padding 和空原型，但仍观察 initial archetype capacity（原称 chunk capacity）、全部 slots 和 free-list 顺序。若这些持久化细节允许不同，应使用 `WorldDiff.Compare()` 与所需的 Occupancy/FreeList/PerComponent 域，不要把 canonical hash 当成纯业务逻辑 hash。
 - `WorldDigest.PerArchetype` / `Total` 忽略空原型（`PerComponent` 同样跳过）；但 key 编号只按非空原型稠密递增（identity 顺序），所以“新增一个空原型”不会再让既有 key 整体错位，而“改变非空原型集合”仍会。
 - 2026-11-30 前保存的 digest 值与现在的不可比（canonical 值 + AQN 身份 + 新哈希流）；digest 只在同一版本内对比。
 - `EntityDump.Describe` 仍有自己的内联 liveness 判断（按 `records.Length` 而非 slot 数检查范围），尚未迁到 `World.TryGetLocation`；结果正确，但是第二份谓词（后续清理候选）。
