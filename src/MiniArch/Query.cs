@@ -100,11 +100,6 @@ public readonly struct Query
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ReadOnlySpan<ChunkView> GetChunks() => _query.GetChunkViewSpan();
 
-    /// <summary>
-    /// Gets the refresh count (diagnostic).
-    /// </summary>
-    public int RefreshCount => _query.RefreshCount;
-
     // ================================================================
     //  Chunk-level iteration (sequential + parallel)
     // ================================================================

@@ -60,9 +60,9 @@ public sealed class QueryFilterTests
             .WithAny<TagA>()
             .WithAny<TagB>();
 
-        Assert.Equal(new[] { typeof(Position) }, description.RequiredTypes);
-        Assert.Equal(new[] { typeof(Velocity) }, description.ExcludedTypes);
-        Assert.Equal(new[] { typeof(TagA), typeof(TagB) }, description.AnyTypes);
+        Assert.Equal(new[] { typeof(Position) }, description.GetRequiredTypes().ToArray());
+        Assert.Equal(new[] { typeof(Velocity) }, description.GetExcludedTypes().ToArray());
+        Assert.Equal(new[] { typeof(TagA), typeof(TagB) }, description.GetAnyTypes().ToArray());
     }
 
     [Fact]
@@ -92,9 +92,9 @@ public sealed class QueryFilterTests
             .Without<Velocity>()
             .WithAny<TagA>();
 
-        Assert.Equal(new[] { typeof(Position) }, description.RequiredTypes);
-        Assert.Equal(new[] { typeof(Velocity) }, description.ExcludedTypes);
-        Assert.Equal(new[] { typeof(TagA) }, description.AnyTypes);
+        Assert.Equal(new[] { typeof(Position) }, description.GetRequiredTypes().ToArray());
+        Assert.Equal(new[] { typeof(Velocity) }, description.GetExcludedTypes().ToArray());
+        Assert.Equal(new[] { typeof(TagA) }, description.GetAnyTypes().ToArray());
     }
 
     [Fact]
@@ -117,9 +117,9 @@ public sealed class QueryFilterTests
         var withA = root.With<TagA>();
         var withB = root.With<TagB>();
 
-        Assert.Empty(root.RequiredTypes);
-        Assert.Equal(new[] { typeof(TagA) }, withA.RequiredTypes);
-        Assert.Equal(new[] { typeof(TagB) }, withB.RequiredTypes);
+        Assert.Empty(root.GetRequiredTypes().ToArray());
+        Assert.Equal(new[] { typeof(TagA) }, withA.GetRequiredTypes().ToArray());
+        Assert.Equal(new[] { typeof(TagB) }, withB.GetRequiredTypes().ToArray());
     }
 
     [Fact]
@@ -185,7 +185,7 @@ public sealed class QueryFilterTests
 
         Assert.Equal(exact, exactThenAny);
         Assert.Equal(exact.GetHashCode(), exactThenAny.GetHashCode());
-        Assert.Empty(exactThenAny.AnyTypes);
+        Assert.Empty(exactThenAny.GetAnyTypes().ToArray());
     }
 
     private static int GetCachedQueryCount(World world)

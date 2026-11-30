@@ -285,7 +285,7 @@ public sealed partial class World : IDisposable
     {
         AssertNotDisposed();
 
-        if (filter.RequiredTypes.Count == 0 && filter.ExcludedTypes.Count == 0 && filter.AnyTypes.Count == 0)
+        if (filter.GetRequiredTypes().IsEmpty && filter.GetExcludedTypes().IsEmpty && filter.GetAnyTypes().IsEmpty)
         {
             throw new ArgumentException(
                 "TransitionWatch filter requires at least one component. " +

@@ -13,26 +13,11 @@ public readonly struct QueryDescription : IEquatable<QueryDescription>
     private readonly bool _exact;
 
     /// <summary>
-    /// Gets required component types.
-    /// </summary>
-    public IReadOnlyList<Type> RequiredTypes => _required.GetTypes();
-
-    /// <summary>
-    /// Gets excluded component types.
-    /// </summary>
-    public IReadOnlyList<Type> ExcludedTypes => _excluded.GetTypes();
-
-    /// <summary>
-    /// Gets any-match component types.
-    /// </summary>
-    public IReadOnlyList<Type> AnyTypes => _any.GetTypes();
-
-    /// <summary>
     /// Gets whether this description uses exact archetype matching.
     /// When true, only archetypes whose component set exactly equals
     /// the required set (no more, no less) are matched.
     /// </summary>
-    public bool IsExact => _exact;
+    internal bool IsExact => _exact;
 
     /// <summary>
     /// Adds a required type.
@@ -124,8 +109,6 @@ public readonly struct QueryDescription : IEquatable<QueryDescription>
         private readonly Type[]? _types;
 
         public ReadOnlySpan<Type> AsSpan() => _types ?? Array.Empty<Type>();
-
-        internal Type[] GetTypes() => _types?.ToArray() ?? Array.Empty<Type>();
 
         public QueryDescriptionTypeSet Add(Type type)
         {

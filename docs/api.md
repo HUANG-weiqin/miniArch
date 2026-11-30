@@ -83,7 +83,6 @@ public readonly record struct Entity(int Id, int Version)
 | `OrderByEntityId()` | Sorted ascending by entity ID |
 | `OrderByEntityIdDescending()` | Sorted descending by entity ID |
 | `OrderByComponent<T>(Comparison<T>)` | Sorted by component value, equal values by entity ID; reverse the comparison for descending order |
-| `RefreshCount` | Times the cached result has been invalidated |
 
 > **See also:** [IChunkForEach](#ichunkforeach-zero-alloc-chunk-iteration) for the struct-generic pattern.
 
