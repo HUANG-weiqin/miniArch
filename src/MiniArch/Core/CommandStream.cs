@@ -91,14 +91,6 @@ public sealed partial class CommandStream
     private byte[] _preflightPresence = [];
     private int _preflightEpoch;
 
-    // Consume-side embedded-placeholder scan cache (T2.5). Per component type id:
-    // 0 = verdict unknown, 1 = no Entity references, 2 = has Entity references.
-    // Monotonic per stream —component layouts are process-stable, so entries are
-    // written once and never cleared. Entity-bearing LayoutKind.Auto (or another
-    // genuinely unresolved layout) throws at verdict time —before any id
-    // reservation or world mutation.
-    private byte[] _scanFieldKind = [];
-
     // ── EntitySlot tracking ──────────────────────────────────────────
     // Registration array indexed by placeholder seq. Each entry is a linked
     // list of Slot objects that want to be notified when this seq is resolved.
@@ -367,19 +359,18 @@ public sealed partial class CommandStream
     }
 
     /// <summary>
-    /// Walks a batch linked-list chain with last-wins deduplication.
-    /// Writes indices of non-removed, deduplicated <see cref="BatchedComponent"/> entries
-    /// into <paramref name="indices"/> and returns the count.
-    /// The caller must ensure <paramref name="indices"/> is large enough (upper bound is
-    /// the raw component count for this batch — deduplication can only reduce it).
-    /// Shared by materialization, clone, and placeholder preflight/resolution so those
-    /// pending consumers observe the same effective last-wins values.
+    /// Walks a batch chain head-first (newest write first) and writes the index
+    /// of each component type's effective last-wins value into
+    /// <paramref name="indices"/>, skipping removed entries; returns the count.
+    /// <paramref name="indices"/> must hold at least the batch's raw component
+    /// count. Materialization, clone, the placeholder preflight and placeholder
+    /// resolution all go through it, so they see the same effective values.
     /// </summary>
     private static int DeduplicateBatchChain(
         BatchedComponent[] comps, int headIdx,
         Span<int> indices)
     {
-        ulong b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, b7 = 0;
+        var seen = new MaskBuilder();
         var idx = 0;
         var current = headIdx;
         while (current >= 0)
@@ -390,7 +381,7 @@ public sealed partial class CommandStream
                 var id = comp.Type.Value;
                 if (id < 512)
                 {
-                    if (TrySetBit(ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, id))
+                    if (seen.TrySet(id))
                     {
                         indices[idx] = current;
                         idx++;
@@ -408,10 +399,10 @@ public sealed partial class CommandStream
     }
 
     /// <summary>
-    /// High component-id fallback shared by every head-first pending-batch
-    /// consumer. Returns true when a newer non-removed value of the same type
-    /// already appeared before <paramref name="currentIdx"/>. IDs below 512 use
-    /// the fixed bitset fast path instead.
+    /// High component-id fallback for <see cref="DeduplicateBatchChain"/>.
+    /// Returns true when a newer non-removed value of the same type already
+    /// appeared before <paramref name="currentIdx"/>. IDs below 512 use the
+    /// <see cref="MaskBuilder"/> bitset instead.
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool HasNewerEffectiveComponentType(
@@ -730,12 +721,7 @@ public sealed partial class CommandStream
         // last-wins component values. Superseded values are dead batch data and
         // must not make an otherwise valid frame fail resolution.
         var resolveSpan = new ReadOnlySpan<Entity>(resolveMap);
-        var maxRawCount = 0;
-        for (var i = 0; i < _frozen.PendingBatchCount; i++)
-        {
-            if (!_frozen.BatchCanceled[i])
-                maxRawCount = Math.Max(maxRawCount, _frozen.BatchCompCounts[i]);
-        }
+        var maxRawCount = MaxLiveBatchComponentCount();
 
         int[]? pooledIndices = null;
         Span<int> indices = maxRawCount <= 64
@@ -773,6 +759,21 @@ public sealed partial class CommandStream
     }
 
     // ── Helpers ───────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Largest raw component count over the non-cancelled pending batches: the
+    /// index-buffer size a per-batch <see cref="DeduplicateBatchChain"/> loop needs.
+    /// </summary>
+    private int MaxLiveBatchComponentCount()
+    {
+        var max = 0;
+        for (var i = 0; i < _frozen.PendingBatchCount; i++)
+        {
+            if (!_frozen.BatchCanceled[i])
+                max = Math.Max(max, _frozen.BatchCompCounts[i]);
+        }
+        return max;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void EnsureCapacity<T>(ref T[] array, int count, int defaultSize = 16)

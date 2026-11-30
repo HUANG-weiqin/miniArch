@@ -396,17 +396,6 @@ public sealed partial class CommandStream
     // ResolveDeferredCreates, a rejection consumes no allocator id/version
     // (the pre-T2.5 preflight boundary) and prevents source/replica divergence.
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void EnsureScanFieldKind(int id)
-    {
-        var arr = _scanFieldKind;
-        if ((uint)id < (uint)arr.Length)
-            return;
-        var newLen = arr.Length == 0 ? 64 : arr.Length;
-        while (newLen <= id) newLen *= 2;
-        Array.Resize(ref _scanFieldKind, newLen);
-    }
-
     /// <summary>
     /// True when <paramref name="embedded"/> is a placeholder created by this
     /// frame's deferred Create (same stream, not cancelled) —still legal at
@@ -449,119 +438,50 @@ public sealed partial class CommandStream
 
     /// <summary>
     /// Scans every non-cancelled pending batch's effective last-wins component
-    /// values, rejecting cancelled/unknown embedded placeholder refs and
-    /// unresolvable layouts. Only Entity-field-bearing component types are
-    /// value-scanned (per-type verdict cached in <see cref="_scanFieldKind"/>);
-    /// the batch chain is walked head-first so only the newest non-removed value
-    /// of each type is examined —matching materialize/emit last-wins semantics
-    /// without a second dedup pass. Shared by <see cref="PreflightEntityReferences"/>
-    /// (Validate) and the consume entry points (Submit/Snapshot/async handoff).
+    /// values (<see cref="DeduplicateBatchChain"/>), rejecting cancelled/unknown
+    /// embedded placeholder refs and unresolvable layouts. Superseded values are
+    /// dead batch data and are not scanned. Runs from
+    /// <see cref="PreflightEntityReferences"/> only for flagged frames and for
+    /// Validate, so it is off the placeholder-free hot path.
     /// </summary>
-    /// <remarks>
-    /// Performance: the hot loop is fully inlined (no helper calls per component)
-    /// — one bounds-checked byte read for the per-type verdict, then a value scan
-    /// only for Entity-field-bearing types. The verdict array is monotonic, so the
-    /// steady-state cost is one L1 read + one branch per batch component.
-    /// </remarks>
     private void RejectBatchEmbeddedPlaceholders()
     {
-        var pending = _frozen.Pending;
-        var comps = pending.Comps;
-        var buf = pending.Buf;
-        var batchCanceled = pending.Canceled;
-        var batchEntities = pending.Entities;
-        var kinds = _scanFieldKind;
+        var maxRawCount = MaxLiveBatchComponentCount();
+        if (maxRawCount == 0)
+            return;
 
-        for (var batchIdx = 0; batchIdx < pending.Count; batchIdx++)
+        int[]? pooledIndices = null;
+        Span<int> indices = maxRawCount <= 64
+            ? stackalloc int[maxRawCount]
+            : (pooledIndices = ArrayPool<int>.Shared.Rent(maxRawCount)).AsSpan(0, maxRawCount);
+        try
         {
-            if (batchCanceled[batchIdx])
-                continue;
-
-            var entity = batchEntities[batchIdx];
-            var current = pending.Heads[batchIdx];
-
-            // Last-wins: the chain head is the newest write; the first
-            // non-removed value of each Entity-field-bearing type is the
-            // effective one —older duplicates are superseded.
-            ulong s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0, s6 = 0, s7 = 0;
-            while (current >= 0)
+            for (var i = 0; i < _frozen.PendingBatchCount; i++)
             {
-                ref var comp = ref comps[current];
-                if (!comp.Removed)
+                if (_frozen.BatchCanceled[i])
+                    continue;
+
+                var count = DeduplicateBatchChain(
+                    _frozen.BatchComps, _frozen.BatchHeads[i], indices[.._frozen.BatchCompCounts[i]]);
+                for (var j = 0; j < count; j++)
                 {
-                    var id = comp.Type.Value;
-                    var kind = (uint)id < (uint)kinds.Length ? kinds[id] : (byte)0;
-                    if (kind == 0)
-                    {
-                        kind = JudgeAndCacheFieldKind(id, ref kinds);
-                        kinds = _scanFieldKind;
-                    }
-
-                    if (kind == 2)
-                    {
-                        if (id < 512)
-                        {
-                            if (IsSeen(ref s0, ref s1, ref s2, ref s3,
-                                       ref s4, ref s5, ref s6, ref s7, id))
-                            {
-                                current = comp.Next;
-                                continue;
-                            }
-                        }
-                        else if (HasNewerEffectiveComponentType(
-                                     comps, pending.Heads[batchIdx], current, id))
-                        {
-                            current = comp.Next;
-                            continue;
-                        }
-
-                        // Inline value scan: only Entity-field-bearing values reach
-                        // here; real references (the hot case) cost one read + one
-                        // branch before the continue.
-                        var offsets = EntityFieldResolver.GetOffsets(comp.Type);
-                        var data = buf.AsSpan(comp.Offset, comp.Size);
-                        foreach (var off in offsets)
-                        {
-                            var embedded = MemoryMarshal.Read<Entity>(data[off..]);
-                            if (!embedded.IsPlaceholder)
-                                continue;
-                            if (IsValidDeferredPlaceholder(embedded))
-                                continue;
-                            throw new InvalidOperationException(
-                                $"Component type id {comp.Type.Value} on entity {entity} references " +
-                                $"cancelled or unknown placeholder {embedded}.");
-                        }
-                    }
+                    ref var component = ref _frozen.BatchComps[indices[j]];
+                    // Throws for an unresolvable Entity-bearing layout (for
+                    // example LayoutKind.Auto), the same contract as Validate().
+                    var offsets = EntityFieldResolver.GetOffsets(component.Type);
+                    if (offsets.IsEmpty)
+                        continue;
+                    RejectEmbeddedPlaceholders(
+                        new ReadOnlySpan<byte>(_frozen.BatchBuf, component.Offset, component.Size),
+                        component.Type, offsets, _frozen.BatchEntities[i]);
                 }
-                current = comp.Next;
             }
         }
-    }
-
-    private byte JudgeAndCacheFieldKind(int id, ref byte[] kinds)
-    {
-        // GetOffsets resolves and caches all nested Entity offsets; it throws
-        // only when an Entity-bearing layout cannot be resolved (for example
-        // LayoutKind.Auto), with the same contract as Validate().
-        var kind = EntityFieldResolver.GetOffsets(new ComponentType(id)).IsEmpty ? (byte)1 : (byte)2;
-        EnsureScanFieldKind(id);
-        _scanFieldKind[id] = kind;
-        kinds = _scanFieldKind;
-        return kind;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsSeen(ref ulong s0, ref ulong s1, ref ulong s2, ref ulong s3,
-        ref ulong s4, ref ulong s5, ref ulong s6, ref ulong s7, int id)
-    {
-        if (id < 64)      { var bit = 1UL << id;        if ((s0 & bit) != 0) return true; s0 |= bit; return false; }
-        if (id < 128)     { var bit = 1UL << (id - 64);  if ((s1 & bit) != 0) return true; s1 |= bit; return false; }
-        if (id < 192)     { var bit = 1UL << (id - 128); if ((s2 & bit) != 0) return true; s2 |= bit; return false; }
-        if (id < 256)     { var bit = 1UL << (id - 192); if ((s3 & bit) != 0) return true; s3 |= bit; return false; }
-        if (id < 320)     { var bit = 1UL << (id - 256); if ((s4 & bit) != 0) return true; s4 |= bit; return false; }
-        if (id < 384)     { var bit = 1UL << (id - 320); if ((s5 & bit) != 0) return true; s5 |= bit; return false; }
-        if (id < 448)     { var bit = 1UL << (id - 384); if ((s6 & bit) != 0) return true; s6 |= bit; return false; }
-        var b7 = 1UL << (id - 448);                      if ((s7 & b7) != 0) return true; s7 |= b7; return false;
+        finally
+        {
+            if (pooledIndices is not null)
+                ArrayPool<int>.Shared.Return(pooledIndices);
+        }
     }
 
     // ── Snapshot / SubmitAndSnapshotAsync ─────────────────────────────

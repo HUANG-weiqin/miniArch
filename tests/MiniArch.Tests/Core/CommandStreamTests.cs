@@ -2494,7 +2494,6 @@ public sealed class CommandStreamTests
             "_lastStoreId1",
             "_lastStore1",
             "_hasStoreCommands",
-            "_scanFieldKind",
             "_trackedBySeq",
             "_trackedMaxSeq",
             "_replayTrackedBySeq",
@@ -3869,124 +3868,73 @@ public sealed class DeferredCreateTests
         return Convert.ToHexString(SHA256.HashData(span));
     }
 
-    // ── TrySetBit regression (ids outside 0..511) ─────────────────────
+    // ── MaskBuilder.TrySet regression (ids outside 0..511) ────────────
 
     /// <summary>
-    /// <see cref="CommandStream.TrySetBit"/> must NOT accept <c>id >= 512</c>.
-    /// Previously the last branch (<c>id &lt; 448</c>) fell through to
-    /// <c>TrySetBitInLane(ref b7, id - 448)</c> without a 512 guard. Since C#
-    /// masks ulong shift counts to the lower 6 bits, <c>1UL &lt;&lt; (id - 448)</c>
-    /// wraps for <c>id - 448 >= 64</c>, aliasing ids 512..575 into bits 0..63
-    /// of b7 — the same range as 448..511.
+    /// <see cref="MaskBuilder.TrySet"/> (the last-wins "seen" set behind
+    /// DeduplicateBatchChain) must NOT accept <c>id >= 512</c>. C# masks ulong
+    /// shift counts to the lower 6 bits, so an unguarded <c>1UL &lt;&lt; (id - 448)</c>
+    /// would alias ids 512..575 into bits 0..63 of B7, the same range as 448..511.
     /// </summary>
     [Fact]
-    public void TrySetBit_rejects_ids_512_and_above()
+    public void MaskBuilder_TrySet_rejects_ids_512_and_above()
     {
-        ulong b0 = 0, b1 = 0, b2 = 0, b3 = 0;
-        ulong b4 = 0, b5 = 0, b6 = 0, b7 = 0;
+        var seen = new MaskBuilder();
 
-        // id 512: first value past the 512-bit boundary
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 512));
-        Assert.Equal(0UL, b7);  // must not alias to bit 0 of b7
-
-        // id 513: verify it doesn't alias to bit 1 of b7 either
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 513));
-        Assert.Equal(0UL, b7);
-
-        // id 575: last value before id - 448 = 127, still wraps
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 575));
-        Assert.Equal(0UL, b7);
-
-        // id 576: id - 448 = 128 => 1UL << 128 => 1UL << 0 (wraps 64-bit)
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 576));
-        Assert.Equal(0UL, b7);
-
-        // id 1024: far outside, should also be rejected
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 1024));
-        Assert.Equal(0UL, b7);
+        foreach (var id in new[] { 512, 513, 575, 576, 1024 })
+        {
+            Assert.False(seen.TrySet(id));
+            Assert.Equal(0UL, seen.B7); // must not alias into bits of B7
+        }
+        Assert.Equal(default(ComponentMask), seen.ToMask());
     }
 
     /// <summary>
-    /// Ensures that valid ids in the 448..511 range (the lane that was
-    /// vulnerable to aliasing) still work correctly after the fix.
+    /// Valid ids in the 448..511 lane (the one exposed to aliasing) still set
+    /// their bits, and a later id 512 leaves them untouched.
     /// </summary>
     [Fact]
-    public void TrySetBit_accepts_ids_448_to_511()
+    public void MaskBuilder_TrySet_accepts_ids_448_to_511()
     {
-        ulong b0 = 0, b1 = 0, b2 = 0, b3 = 0;
-        ulong b4 = 0, b5 = 0, b6 = 0, b7 = 0;
+        var seen = new MaskBuilder();
 
-        // Set bit 448 (bit 0 of b7)
-        Assert.True(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 448));
-        Assert.Equal(1UL << 0, b7);
+        Assert.True(seen.TrySet(448));
+        Assert.Equal(1UL << 0, seen.B7);
 
-        // Set bit 511 (bit 63 of b7)
-        Assert.True(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 511));
-        Assert.Equal((1UL << 0) | (1UL << 63), b7);
+        Assert.True(seen.TrySet(511));
+        Assert.Equal((1UL << 0) | (1UL << 63), seen.B7);
 
-        // Set bit 480 (bit 32 of b7) — middle of the lane
-        Assert.True(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 480));
-        Assert.Equal((1UL << 0) | (1UL << 32) | (1UL << 63), b7);
+        Assert.True(seen.TrySet(480));
+        Assert.Equal((1UL << 0) | (1UL << 32) | (1UL << 63), seen.B7);
 
-        // id 512 again after valid bits are set — must NOT touch b7
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 512));
-        Assert.Equal((1UL << 0) | (1UL << 32) | (1UL << 63), b7);
+        Assert.False(seen.TrySet(512));
+        Assert.Equal((1UL << 0) | (1UL << 32) | (1UL << 63), seen.B7);
     }
 
     /// <summary>
-    /// Verifies that TrySetBit correctly returns false (already set)
-    /// for duplicate calls, including the boundary at 511.
+    /// TrySet returns false for an id that is already set, including at the
+    /// lane boundaries.
     /// </summary>
     [Fact]
-    public void TrySetBit_detects_already_set_at_boundaries()
+    public void MaskBuilder_TrySet_detects_already_set_at_boundaries()
     {
-        ulong b0 = 0, b1 = 0, b2 = 0, b3 = 0;
-        ulong b4 = 0, b5 = 0, b6 = 0, b7 = 0;
+        var seen = new MaskBuilder();
 
-        // Set id 0 (first bit in b0)
-        Assert.True(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 0));
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 0));
+        foreach (var id in new[] { 0, 63, 447, 511 })
+        {
+            Assert.True(seen.TrySet(id));
+            Assert.False(seen.TrySet(id));
+        }
 
-        // Set id 63 (last bit in b0)
-        Assert.True(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 63));
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 63));
-
-        // Set id 447 (last bit in b6)
-        Assert.True(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 447));
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 447));
-
-        // Set id 511 (last valid bit in b7)
-        Assert.True(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 511));
-        Assert.False(CommandStream.TrySetBit(
-            ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, 511));
-
-        // Verify all expected bits are set
-        Assert.Equal((1UL << 0) | (1UL << 63), b0);
-        Assert.Equal(1UL << 63, b6);
-        Assert.Equal(1UL << 63, b7);
+        Assert.Equal((1UL << 0) | (1UL << 63), seen.B0);
+        Assert.Equal(1UL << 63, seen.B6);
+        Assert.Equal(1UL << 63, seen.B7);
     }
 
     /// <summary>
-    /// Regression: mask corruption for ComponentType.Value >= 512 simulated
-    /// through the MaskBuilder + ComponentMask APIs. This mirrors what
-    /// MaterializeFromBatchBuffer does with TrySetBit, and verifies that
-    /// setting a high id does not alias into the 448..511 range.
+    /// Regression: mask corruption for ComponentType.Value >= 512 through
+    /// <see cref="MaskBuilder.SetBit"/> (what MaterializeFromBatchBuffer uses to
+    /// build the archetype mask): a high id must not alias into the 448..511 range.
     /// </summary>
     [Fact]
     public void MaskBuilder_setting_high_id_does_not_alias_into_b7()
@@ -3996,17 +3944,14 @@ public sealed class DeferredCreateTests
         // Set a bit well past 511 — must not touch any b7 bits.
         builder.SetBit(512);
         Assert.Equal(0UL, builder.B7);
-        Assert.Equal(0, builder.BitsSet); // BitsSet tracks only 0..511
 
         // Set a real bit in b7 (id 448) to confirm the lane still works.
         builder.SetBit(448);
         Assert.Equal(1UL << 0, builder.B7);
-        Assert.Equal(1, builder.BitsSet);
 
-        // Set id 512 again — must not affect b7 or BitsSet.
+        // Set id 512 again — must not affect b7.
         builder.SetBit(512);
         Assert.Equal(1UL << 0, builder.B7);
-        Assert.Equal(1, builder.BitsSet);
     }
 
     [Fact]

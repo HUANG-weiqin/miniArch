@@ -50,17 +50,16 @@ public sealed partial class CommandStream
                 ? stackalloc int[idx]
                 : (pooledOffsets = ArrayPool<int>.Shared.Rent(idx)).AsSpan(0, idx);
 
-            ulong b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, b7 = 0;
+            var builder = new MaskBuilder();
             for (var i = 0; i < idx; i++)
             {
                 ref var comp = ref comps[indices[i]];
                 typesFromBatch[i] = comp.Type;
                 offsets[i] = comp.Offset;
-                TrySetBit(ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, comp.Type.Value);
+                builder.SetBit(comp.Type.Value);
             }
 
-            var mask = new ComponentMask(b0, b1, b2, b3, b4, b5, b6, b7);
-            var archetype = ResolveArchetype(mask, typesFromBatch[..idx]);
+            var archetype = ResolveArchetype(builder.ToMask(), typesFromBatch[..idx]);
 
             unsafe
             {
@@ -656,32 +655,6 @@ public sealed partial class CommandStream
         _lastMask = mask;
         _lastMaskArchetype = archetype;
         return archetype;
-    }
-
-    // ── Bit helpers ───────────────────────────────────────────────────
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static bool TrySetBit(ref ulong b0, ref ulong b1, ref ulong b2, ref ulong b3,
-                                  ref ulong b4, ref ulong b5, ref ulong b6, ref ulong b7, int id)
-    {
-        if (id < 64)      return TrySetBitInLane(ref b0, id);
-        if (id < 128)     return TrySetBitInLane(ref b1, id - 64);
-        if (id < 192)     return TrySetBitInLane(ref b2, id - 128);
-        if (id < 256)     return TrySetBitInLane(ref b3, id - 192);
-        if (id < 320)     return TrySetBitInLane(ref b4, id - 256);
-        if (id < 384)     return TrySetBitInLane(ref b5, id - 320);
-        if (id < 448)     return TrySetBitInLane(ref b6, id - 384);
-        if (id < 512)     return TrySetBitInLane(ref b7, id - 448);
-        return false;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool TrySetBitInLane(ref ulong lane, int bitIndex)
-    {
-        var bit = 1UL << bitIndex;
-        if ((lane & bit) != 0) return false;
-        lane |= bit;
-        return true;
     }
 
 }
