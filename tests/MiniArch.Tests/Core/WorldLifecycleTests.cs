@@ -166,7 +166,7 @@ public sealed class WorldLifecycleTests
         Assert.Equal(new Velocity(3, 4), info.Archetype.GetComponentAt<Velocity>(info.Archetype.GetComponentIndex(velocityId), info.RowIndex));
 
         var positionQuery = CreateQuery<Position>(world);
-        var matchedArchetypes = positionQuery.MatchedArchetypes;
+        var matchedArchetypes = positionQuery.GetArchetypeSpan().ToArray();
         Assert.Single(matchedArchetypes);
         Assert.Same(info.Archetype, matchedArchetypes[0]);
     }
@@ -200,7 +200,7 @@ public sealed class WorldLifecycleTests
         Assert.Equal(new C1(1), info.Archetype.GetComponentAt<C1>(info.Archetype.GetComponentIndex(c1), info.RowIndex));
         Assert.Equal(new C16(16), info.Archetype.GetComponentAt<C16>(info.Archetype.GetComponentIndex(c16), info.RowIndex));
 
-        var matchedArchetypes = CreateQuery<C1>(world).MatchedArchetypes;
+        var matchedArchetypes = CreateQuery<C1>(world).GetArchetypeSpan().ToArray();
         Assert.Single(matchedArchetypes);
         Assert.Same(info.Archetype, matchedArchetypes[0]);
     }
@@ -245,7 +245,7 @@ public sealed class WorldLifecycleTests
 
         var query = CreateQuery<Position, Velocity>(world);
 
-        Assert.Single(query.MatchedArchetypes);
+        Assert.Single(query.GetArchetypeSpan().ToArray());
         Assert.Equal(1, query.GetArchetypeSpan().Length);
     }
 
@@ -261,20 +261,20 @@ public sealed class WorldLifecycleTests
 
         var query = CreateQuery<Position, Velocity>(world);
 
-        Assert.Single(query.MatchedArchetypes);
+        Assert.Single(query.GetArchetypeSpan().ToArray());
         Assert.Equal(1, query.GetArchetypeSpan().Length);
     }
 
     private static MiniQueryCache CreateQuery<T>(World world) where T : unmanaged
     {
         var description = new QueryDescription().With<T>();
-        return MiniQueryCache.Create(world, in description);
+        return world.GetOrCreateQueryCache(in description);
     }
 
     private static MiniQueryCache CreateQuery<T1, T2>(World world) where T1 : unmanaged where T2 : unmanaged
     {
         var description = new QueryDescription().With<T1>().With<T2>();
-        return MiniQueryCache.Create(world, in description);
+        return world.GetOrCreateQueryCache(in description);
     }
 
     [Fact]
@@ -651,7 +651,7 @@ public sealed class WorldLifecycleTests
             entities[i] = CreateWideEntity(world, i);
 
         Assert.True(archetype.IsChunked);
-        Assert.True(archetype.SegmentCount > 1);
+        Assert.True(archetype.ChunkCount > 1);
         return world;
     }
 

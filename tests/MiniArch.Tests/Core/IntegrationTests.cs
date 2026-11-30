@@ -21,15 +21,15 @@ public sealed class IntegrationTests
 
         var positionId = ComponentRegistry.Shared.GetOrCreate<Position>();
         var description = new QueryDescription().With<Position>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
 
         Assert.True(world.TryGetLocation(entity, out var location));
         Assert.Equal(1, location.Archetype!.Signature.Count);
         Assert.Contains(positionId, location.Archetype.Signature.AsSpan().ToArray());
 
-        Assert.Equal(2, query.MatchedArchetypes.Count);
+        Assert.Equal(2, query.GetArchetypeSpan().Length);
         // Both matching archetypes contribute a chunk (one empty, one with 1 entity).
-        Assert.Single(query.MatchedArchetypes, c => c.EntityCount == 1);
+        Assert.Single(query.GetArchetypeSpan().ToArray(), c => c.EntityCount == 1);
 
         Assert.Equal(entity, location.Archetype.GetEntity(location.RowIndex));
         Assert.Equal(new Position(9, 9), location.Archetype.GetComponentAt<Position>(location.Archetype.GetComponentIndex(positionId), location.RowIndex));

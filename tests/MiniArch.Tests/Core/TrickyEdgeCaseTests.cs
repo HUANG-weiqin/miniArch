@@ -284,10 +284,10 @@ public sealed class TrickyEdgeCaseTests
         var world = new World();
         world.Create(new Position(1, 2));
         var description = new QueryDescription().With<Position>().Without<Position>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
 
-        Assert.Empty(query.MatchedArchetypes);
-        Assert.Empty(query.MatchedArchetypes);
+        Assert.Empty(query.GetArchetypeSpan().ToArray());
+        Assert.Empty(query.GetArchetypeSpan().ToArray());
     }
 
     [Fact]
@@ -296,9 +296,9 @@ public sealed class TrickyEdgeCaseTests
         var world = new World();
         world.CreateEmpty();
         var description = new QueryDescription().WithAny<Position>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
 
-        Assert.Empty(query.MatchedArchetypes);
+        Assert.Empty(query.GetArchetypeSpan().ToArray());
     }
 
     [Fact]
@@ -310,7 +310,7 @@ public sealed class TrickyEdgeCaseTests
         world.Create(new Position(5, 6), new Velocity(7, 8));
         world.CreateEmpty(); // empty entity, should not match
         var description = new QueryDescription().WithAny<Position>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
 
         Assert.Equal(2, CountEntities(query));
     }
@@ -328,7 +328,7 @@ public sealed class TrickyEdgeCaseTests
 
         var description = new QueryDescription().With<Position>();
         var defaultQuery = world.Query(in description);
-        var advancedQuery = MiniQueryCache.Create(world, in description);
+        var advancedQuery = world.GetOrCreateQueryCache(in description);
 
         var defaultCount = 0;
         foreach (var _ in defaultQuery) defaultCount++;
@@ -350,7 +350,7 @@ public sealed class TrickyEdgeCaseTests
         }
 
         var description = new QueryDescription().With<Position>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
         Assert.Equal(entities.Length, CountEntities(query));
 
         foreach (var entity in entities) world.Destroy(entity);
@@ -358,8 +358,8 @@ public sealed class TrickyEdgeCaseTests
         Assert.Equal(0, CountEntities(query));
         // The matching archetype's chunk remains in the snapshot even when empty.
         // This is harmless: all iterator paths skip Count == 0 chunks.
-        Assert.Single(query.MatchedArchetypes);
-        Assert.Equal(0, query.MatchedArchetypes[0].EntityCount);
+        Assert.Single(query.GetArchetypeSpan().ToArray());
+        Assert.Equal(0, query.GetArchetypeSpan().ToArray()[0].EntityCount);
     }
 
     [Fact]
@@ -373,7 +373,7 @@ public sealed class TrickyEdgeCaseTests
         }
 
         var description = new QueryDescription().With<Position>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
 
         Assert.Equal(entities.Length, CountEntities(query));
 
@@ -394,14 +394,14 @@ public sealed class TrickyEdgeCaseTests
     {
         var world = new World();
         var description = new QueryDescription().With<Position>();
-        var query1 = MiniQueryCache.Create(world, in description);
-        Assert.Empty(query1.MatchedArchetypes);
+        var query1 = world.GetOrCreateQueryCache(in description);
+        Assert.Empty(query1.GetArchetypeSpan().ToArray());
 
         world.Create(new Position(1, 2));
-        var query2 = MiniQueryCache.Create(world, in description);
+        var query2 = world.GetOrCreateQueryCache(in description);
 
         Assert.Same(query1, query2);
-        Assert.Single(query2.MatchedArchetypes);
+        Assert.Single(query2.GetArchetypeSpan().ToArray());
     }
 
     // ══════════════════════════════════════════════════════—
@@ -464,7 +464,7 @@ public sealed class TrickyEdgeCaseTests
         }
 
         var description = new QueryDescription().With<Position>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
         Assert.Equal(entities.Length, CountEntities(query));
 
         world.Remove<Position>(entities[0]);
@@ -515,9 +515,9 @@ public sealed class TrickyEdgeCaseTests
         world.Remove<Position>(entity);
 
         var description = new QueryDescription().With<Position>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
 
-        Assert.NotEmpty(query.MatchedArchetypes);
+        Assert.NotEmpty(query.GetArchetypeSpan().ToArray());
         Assert.Equal(0, CountEntities(query));
     }
 
@@ -589,7 +589,7 @@ public sealed class TrickyEdgeCaseTests
         }
 
         var description = new QueryDescription().With<Position>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
         Assert.Equal(1, query.GetArchetypeSpan().Length);
     }
 

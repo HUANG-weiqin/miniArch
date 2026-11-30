@@ -35,7 +35,7 @@ public sealed class ComplexQueryBenchmarkScenarioTests
             .With<Velocity>()
             .With<Health>()
             .With<Team>();
-        var withAll = MiniQueryCache.Create(state.World, in withAllDescription);
+        var withAll = state.World.GetOrCreateQueryCache(in withAllDescription);
 
         var withWithoutDescription = new QueryDescription()
             .With<Position>()
@@ -43,7 +43,7 @@ public sealed class ComplexQueryBenchmarkScenarioTests
             .With<Health>()
             .With<Team>()
             .Without<ExcludedTag>();
-        var withWithout = MiniQueryCache.Create(state.World, in withWithoutDescription);
+        var withWithout = state.World.GetOrCreateQueryCache(in withWithoutDescription);
 
         var withAnyDescription = new QueryDescription()
             .With<Position>()
@@ -52,7 +52,7 @@ public sealed class ComplexQueryBenchmarkScenarioTests
             .With<Team>()
             .WithAny<AnyTagA>()
             .WithAny<AnyTagB>();
-        var withAny = MiniQueryCache.Create(state.World, in withAnyDescription);
+        var withAny = state.World.GetOrCreateQueryCache(in withAnyDescription);
 
         Assert.Equal(90, CountEntities(withAll));
         Assert.Equal(70, CountEntities(withWithout));
@@ -69,10 +69,10 @@ public sealed class ComplexQueryBenchmarkScenarioTests
             .With<Velocity>()
             .With<Health>()
             .With<Team>();
-        var query = MiniQueryCache.Create(state.World, in description);
+        var query = state.World.GetOrCreateQueryCache(in description);
 
         var inspectedChunkCount = 0;
-        foreach (var archetype in query.MatchedArchetypes)
+        foreach (var archetype in query.GetArchetypeSpan().ToArray())
         {
             if (archetype.EntityCount == 0)
             {
@@ -116,7 +116,7 @@ public sealed class ComplexQueryBenchmarkScenarioTests
     private static int CountEntities(MiniQueryCache query)
     {
         var total = 0;
-        foreach (var archetype in query.MatchedArchetypes)
+        foreach (var archetype in query.GetArchetypeSpan().ToArray())
         {
             total += archetype.EntityCount;
         }

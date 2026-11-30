@@ -38,7 +38,7 @@ static class Program
         Console.WriteLine($"Entities/archetype: {EntitiesPerArchetype}");
         Console.WriteLine($"Duration:          {DurationSeconds}s per engine");
         Console.WriteLine($"Structural changes/iter: {StructuralChangesPerIteration}");
-        Console.WriteLine($"Iteration:         entity-by-entity via internal GetEntityStorageUnsafe()");
+        Console.WriteLine($"Iteration:         entity-by-entity via internal Archetype.GetChunkEntities()");
         Console.WriteLine();
 
         var miniResult = RunMiniArch();
@@ -68,7 +68,7 @@ static class Program
 
         var descs = CreateMiniDescriptions();
         for (int i = 0; i < ArchetypeCount; i++)
-            queries[i] = MiniQueryCache.Create(world, in descs[i]);
+            queries[i] = world.GetOrCreateQueryCache(in descs[i]);
 
         PopulateMiniArch(world, entities);
 
@@ -170,10 +170,12 @@ static class Program
         for (int ai = 0; ai < archetypes.Length; ai++)
         {
             var archetype = archetypes[ai];
-            int count = archetype.EntityCount;
-            var ents = archetype.GetEntityStorageUnsafe(); // internal unsafe storage, not public GetEntities()
-            for (int r = 0; r < count; r++)
-                checksum += ents[r].Id;
+            for (int chunk = 0; chunk < archetype.ChunkCount; chunk++)
+            {
+                var ents = archetype.GetChunkEntities(chunk); // internal storage, chunk by chunk
+                for (int r = 0; r < ents.Length; r++)
+                    checksum += ents[r].Id;
+            }
         }
         return checksum;
     }

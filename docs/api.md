@@ -82,8 +82,7 @@ public readonly record struct Entity(int Id, int Version)
 | `ForEachChunkParallel<TForEach>(TForEach)` | Multi-threaded via struct job |
 | `OrderByEntityId()` | Sorted ascending by entity ID |
 | `OrderByEntityIdDescending()` | Sorted descending by entity ID |
-| `OrderByComponent<T>(Comparison<T>)` | Sorted by component value (batch-linear scan) |
-| `OrderByComponentDescending<T>(Comparison<T>)` | Descending variant |
+| `OrderByComponent<T>(Comparison<T>)` | Sorted by component value, equal values by entity ID; reverse the comparison for descending order |
 | `RefreshCount` | Times the cached result has been invalidated |
 
 > **See also:** [IChunkForEach](#ichunkforeach-zero-alloc-chunk-iteration) for the struct-generic pattern.
@@ -98,14 +97,12 @@ public readonly record struct Entity(int Id, int Version)
 public int Count { get; }
 public ReadOnlySpan<Entity> GetEntities()
 public Span<T> GetSpan<T>() where T : unmanaged
-public bool TryGetComponentIndex<T>(out int columnIndex) where T : unmanaged
-public Span<T> UnsafeGetComponentSpanAt<T>(int columnIndex) where T : unmanaged
+public bool TryGetSpan<T>(out Span<T> span) where T : unmanaged
 ```
 
-`UnsafeGetComponentSpanAt<T>` is an opt-in hot-path API. The index must come from
-`TryGetComponentIndex<T>` on the same chunk/archetype and is invalid after any
-structural change. Debug builds reject a mismatched index; Release builds leave it
-unchecked. Prefer `GetSpan<T>` unless profiling proves the cached-index path matters.
+`GetSpan<T>` requires the chunk's archetype to contain `T`: Debug builds assert it,
+Release builds leave it unchecked and fail with `IndexOutOfRangeException`. Use
+`TryGetSpan<T>` for a component that only some matched archetypes have.
 
 ---
 
@@ -482,7 +479,7 @@ struct SumJob : IChunkForEach
 - `default(Entity)` is invalid; real entities start at `Version = 1`
 - `World.IsAlive(entity)` is the authoritative validity check
 - `Destroy(Entity)` removes only that entity; bulk `Destroy(span)` and `Destroy(query)` remove their explicitly selected entities, not entities reached through component `Entity` references
-- `UnsafeGetComponentSpanAt<T>` trusts a same-archetype cached column index in Release and must be locally justified by profiling
+- `ChunkView.GetSpan<T>` does not check in Release that the chunk has `T`; use `TryGetSpan<T>` for optional components
 - `CommandStream.Add<T>` is strict at consume time: adding a component already present on a surviving entity throws when that operation is applied; earlier commands in the same submit may already have mutated the World (call `Validate()` first for component-presence preflight)
 - `Set<T>()` throws if the entity does not have the component; use `Add<T>()` to add a new component
 - `WorldSnapshot` only supports unmanaged component types

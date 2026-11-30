@@ -450,9 +450,9 @@ public sealed class MiniComplexQueryWorldState
         WithAllWithoutQuery = BenchmarkWorldFactory.BuildMiniWithAllWithoutQuery(world);
         WithAllAnyQuery = BenchmarkWorldFactory.BuildMiniWithAllAnyQuery(world);
 
-        _ = WithAllQuery.MatchedArchetypes;
-        _ = WithAllWithoutQuery.MatchedArchetypes;
-        _ = WithAllAnyQuery.MatchedArchetypes;
+        _ = WithAllQuery.GetArchetypeSpan().ToArray();
+        _ = WithAllWithoutQuery.GetArchetypeSpan().ToArray();
+        _ = WithAllAnyQuery.GetArchetypeSpan().ToArray();
     }
 
     public MiniWorld World;
@@ -501,7 +501,7 @@ public sealed class MiniWideQueryWorldState
         ManaType = MiniArch.Core.ComponentRegistry.Shared.GetOrCreate<Mana>();
         WideQuery = BenchmarkWorldFactory.BuildMiniWideQuery(world);
 
-        _ = WideQuery.MatchedArchetypes;
+        _ = WideQuery.GetArchetypeSpan().ToArray();
     }
 
     public MiniWorld World;
@@ -558,7 +558,7 @@ public static partial class BenchmarkWorldFactory
             .With<Health>()
             .With<Team>();
 
-        return MiniQueryCache.Create(world, in description);
+        return world.GetOrCreateQueryCache(in description);
     }
 
     internal static MiniQueryCache BuildMiniWideQuery(MiniWorld world)
@@ -571,7 +571,7 @@ public static partial class BenchmarkWorldFactory
             .With<Acceleration>()
             .With<Mana>();
 
-        return MiniQueryCache.Create(world, in description);
+        return world.GetOrCreateQueryCache(in description);
     }
 
     internal static ArchQueryDescription BuildArchWideDescription()
@@ -589,7 +589,7 @@ public static partial class BenchmarkWorldFactory
             .With<Team>()
             .Without<ExcludedTag>();
 
-        return MiniQueryCache.Create(world, in description);
+        return world.GetOrCreateQueryCache(in description);
     }
 
     internal static MiniQueryCache BuildMiniWithAllAnyQuery(MiniWorld world)
@@ -602,7 +602,7 @@ public static partial class BenchmarkWorldFactory
             .WithAny<AnyTagA>()
             .WithAny<AnyTagB>();
 
-        return MiniQueryCache.Create(world, in description);
+        return world.GetOrCreateQueryCache(in description);
     }
 
     internal static ArchQueryDescription BuildArchWithAllDescription()

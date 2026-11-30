@@ -540,8 +540,8 @@ public sealed class CommandBufferCloneTests
         // Both worlds should have exactly 2 entities with Position
         var q1Desc = new QueryDescription().With<Position>();
         var q2Desc = new QueryDescription().With<Position>();
-        var q1 = CountEntities(MiniQueryCache.Create(world1, in q1Desc));
-        var q2 = CountEntities(MiniQueryCache.Create(world2, in q2Desc));
+        var q1 = CountEntities(world1.GetOrCreateQueryCache(in q1Desc));
+        var q2 = CountEntities(world2.GetOrCreateQueryCache(in q2Desc));
         Assert.Equal(2, q1);
         Assert.Equal(q1, q2);
     }
@@ -568,15 +568,15 @@ public sealed class CommandBufferCloneTests
         // Both worlds: source with Velocity only, clone with Velocity only
         var q1vDesc = new QueryDescription().With<Velocity>();
         var q2vDesc = new QueryDescription().With<Velocity>();
-        var q1v = CountEntities(MiniQueryCache.Create(world1, in q1vDesc));
-        var q2v = CountEntities(MiniQueryCache.Create(world2, in q2vDesc));
+        var q1v = CountEntities(world1.GetOrCreateQueryCache(in q1vDesc));
+        var q2v = CountEntities(world2.GetOrCreateQueryCache(in q2vDesc));
         Assert.Equal(2, q1v);
         Assert.Equal(q1v, q2v);
 
         var q1pDesc = new QueryDescription().With<Position>();
         var q2pDesc = new QueryDescription().With<Position>();
-        var q1p = CountEntities(MiniQueryCache.Create(world1, in q1pDesc));
-        var q2p = CountEntities(MiniQueryCache.Create(world2, in q2pDesc));
+        var q1p = CountEntities(world1.GetOrCreateQueryCache(in q1pDesc));
+        var q2p = CountEntities(world2.GetOrCreateQueryCache(in q2pDesc));
         Assert.Equal(0, q1p);
         Assert.Equal(q1p, q2p);
     }

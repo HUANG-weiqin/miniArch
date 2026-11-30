@@ -892,7 +892,7 @@ public sealed class WorldSnapshotTests
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
         arch.AddSegmentForTesting();
-        Assert.True(arch.SegmentCount >= 2, $"expected >=2 segments, got {arch.SegmentCount}");
+        Assert.True(arch.ChunkCount >= 2, $"expected >=2 segments, got {arch.ChunkCount}");
 
         var checksumPre = world.Checksum();
         var snapshot = world.CaptureState();
@@ -922,7 +922,7 @@ public sealed class WorldSnapshotTests
         Assert.Equal(EntityCount, world.EntityCount);
 
         // The archetype is still chunked with the same segment layout after restore.
-        Assert.True(arch.SegmentCount >= 2);
+        Assert.True(arch.ChunkCount >= 2);
     }
 
     [Fact]
@@ -940,7 +940,7 @@ public sealed class WorldSnapshotTests
         var arch = info.Archetype!;
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
-        var segmentsAtCapture = arch.SegmentCount;
+        var segmentsAtCapture = arch.ChunkCount;
 
         var snapshot = world.CaptureState();
 
@@ -949,8 +949,8 @@ public sealed class WorldSnapshotTests
         const int PredictedCount = 5000;
         var predicted = new Entity[PredictedCount];
         for (var i = 0; i < predicted.Length; i++)
-            predicted[i] = world.Create(new BigPayload(2));        Assert.True(arch.SegmentCount > segmentsAtCapture,
-            $"prediction should have grown segments from {segmentsAtCapture}, got {arch.SegmentCount}");
+            predicted[i] = world.Create(new BigPayload(2));        Assert.True(arch.ChunkCount > segmentsAtCapture,
+            $"prediction should have grown segments from {segmentsAtCapture}, got {arch.ChunkCount}");
 
         world.RestoreState(snapshot);
 
@@ -1430,7 +1430,7 @@ public sealed class WorldSnapshotTests
         for (var i = 1; i < segmentCapacity * 3; i++)
             entities.Add(world.Create(new BigPayload(i), new Health(i)));
         Assert.True(archetype.IsChunked);
-        Assert.True(archetype.SegmentCount >= 3);
+        Assert.True(archetype.ChunkCount >= 3);
 
         var liveCount = segmentCapacity + 37;
         world.Destroy(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(entities)[liveCount..]);

@@ -292,8 +292,7 @@ public static class CommandBufferSharedScenarios
         var seen = new HashSet<(int Id, int Version)>();
         var snapshots = new List<string>();
         var description = new QueryDescription();
-        var query = MiniArch.Core.QueryCache.Create(world, in description);
-        var chunks = query.GetArchetypeSpan();
+        var chunks = world.Query(in description).GetChunks();
 
         for (var chunkIndex = 0; chunkIndex < chunks.Length; chunkIndex++)
         {

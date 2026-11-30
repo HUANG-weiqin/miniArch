@@ -1,4 +1,4 @@
-﻿using System.Diagnostics.CodeAnalysis;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -161,7 +161,7 @@ public sealed partial class World
     {
         AssertNotDisposed();
 
-        var query = GetAdvancedQuery(in description);
+        var query = GetOrCreateQueryCache(in description);
         var archetypes = query.GetArchetypeSpan();
         if (archetypes.Length == 0)
             return;
@@ -176,12 +176,10 @@ public sealed partial class World
 
         EnsureFreeIdCapacity(_freeIdCount + totalKill);
 
-        for (var ai = 0; ai < archetypes.Length; ai++)
+        foreach (var archetype in archetypes)
         {
-            var archetype = archetypes[ai];
-            var entities = archetype.GetEntities();
-
-            KillEntityRecords(entities);
+            for (var chunk = 0; chunk < archetype.ChunkCount; chunk++)
+                KillEntityRecords(archetype.GetChunkEntities(chunk));
             archetype.ResetCount();
         }
     }

@@ -658,11 +658,13 @@ internal static class ThroughputCaseFactory
         for (var archetypeIndex = 0; archetypeIndex < archetypes.Length; archetypeIndex++)
         {
             var archetype = archetypes[archetypeIndex];
-            var count = archetype.EntityCount;
-            var entities = archetype.GetEntityStorageUnsafe();
-            for (var row = 0; row < count; row++)
+            for (var chunk = 0; chunk < archetype.ChunkCount; chunk++)
             {
-                checksum += entities[row].Id;
+                var entities = archetype.GetChunkEntities(chunk);
+                for (var row = 0; row < entities.Length; row++)
+                {
+                    checksum += entities[row].Id;
+                }
             }
         }
 

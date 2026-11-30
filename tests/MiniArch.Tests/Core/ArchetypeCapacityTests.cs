@@ -71,7 +71,7 @@ public sealed class ArchetypeCapacityTests
 
         Assert.True(archetype.IsChunked);
         Assert.Equal(262_144, archetype.SegmentCapacity);
-        Assert.Equal(3, archetype.SegmentCount);
+        Assert.Equal(3, archetype.ChunkCount);
     }
 
     // BUG: Clone and Load allocate an archetype's rows with one AllocateRows

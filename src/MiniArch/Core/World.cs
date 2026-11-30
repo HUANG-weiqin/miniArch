@@ -393,7 +393,7 @@ public sealed partial class World : IDisposable
         var sourceInfo = RequireLocation(source);
         var archetype = sourceInfo.Archetype!;
         var entity = CreateInArchetype(archetype, out var destRow);
-        archetype.CopySharedComponentsFrom(sourceInfo.Archetype!, sourceInfo.RowIndex, destRow);
+        archetype.CopyRow(sourceInfo.RowIndex, destRow);
         return entity;
     }
 

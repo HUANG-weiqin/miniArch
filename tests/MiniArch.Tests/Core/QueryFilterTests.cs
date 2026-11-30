@@ -22,7 +22,7 @@ public sealed class QueryFilterTests
             .WithAny<TagA>()
             .WithAny<TagB>();
 
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
 
         var position = ComponentRegistry.Shared.GetOrCreate<Position>();
         var velocity = ComponentRegistry.Shared.GetOrCreate<Velocity>();
@@ -45,8 +45,8 @@ public sealed class QueryFilterTests
         var firstDescription = new QueryDescription().WithAny<TagA>().WithAny<TagB>();
         var secondDescription = new QueryDescription().WithAny<TagB>().WithAny<TagA>();
 
-        var first = MiniQueryCache.Create(world, in firstDescription);
-        var second = MiniQueryCache.Create(world, in secondDescription);
+        var first = world.GetOrCreateQueryCache(in firstDescription);
+        var second = world.GetOrCreateQueryCache(in secondDescription);
 
         Assert.Same(first, second);
     }
@@ -104,8 +104,8 @@ public sealed class QueryFilterTests
         var firstDescription = new QueryDescription().With<Position>();
         var secondDescription = new QueryDescription().With<Position>();
 
-        var first = MiniQueryCache.Create(world, in firstDescription);
-        var second = MiniQueryCache.Create(world, in secondDescription);
+        var first = world.GetOrCreateQueryCache(in firstDescription);
+        var second = world.GetOrCreateQueryCache(in secondDescription);
 
         Assert.Same(first, second);
     }
@@ -134,7 +134,7 @@ public sealed class QueryFilterTests
 
         Assert.Equal(0, GetCachedQueryCount(world));
 
-        _ = MiniQueryCache.Create(world, in description);
+        _ = world.GetOrCreateQueryCache(in description);
         Assert.Equal(1, GetCachedQueryCount(world));
     }
 
@@ -148,7 +148,7 @@ public sealed class QueryFilterTests
             .WithAny<TagB>()
             .Exact();
 
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
 
         Assert.Equal(0, query.Filter.Any.Count);
         Assert.True(query.Filter.Exact);
@@ -161,8 +161,8 @@ public sealed class QueryFilterTests
         var exactDesc = new QueryDescription().With<Position>().Exact();
         var nonExactDesc = new QueryDescription().With<Position>();
 
-        var exactQuery = MiniQueryCache.Create(world, in exactDesc);
-        var nonExactQuery = MiniQueryCache.Create(world, in nonExactDesc);
+        var exactQuery = world.GetOrCreateQueryCache(in exactDesc);
+        var nonExactQuery = world.GetOrCreateQueryCache(in nonExactDesc);
 
         Assert.NotSame(exactQuery, nonExactQuery);
     }

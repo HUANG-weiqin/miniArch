@@ -291,7 +291,7 @@ public static class QueryProfilingRunner
 
         return scenario switch
         {
-            QueryProfilingScenario.WithAll => MiniQueryCache.Create(world, in description),
+            QueryProfilingScenario.WithAll => world.GetOrCreateQueryCache(in description),
             QueryProfilingScenario.WithAllWithout => BuildWithoutQuery(world, description),
             QueryProfilingScenario.WithAllAny => BuildAnyQuery(world, description),
             _ => throw new ArgumentOutOfRangeException(nameof(scenario))
@@ -301,13 +301,13 @@ public static class QueryProfilingRunner
     private static MiniQueryCache BuildWithoutQuery(MiniWorld world, QueryDescription description)
     {
         var filtered = description.Without<ExcludedTag>();
-        return MiniQueryCache.Create(world, in filtered);
+        return world.GetOrCreateQueryCache(in filtered);
     }
 
     private static MiniQueryCache BuildAnyQuery(MiniWorld world, QueryDescription description)
     {
         var filtered = description.WithAny<AnyTagA>().WithAny<AnyTagB>();
-        return MiniQueryCache.Create(world, in filtered);
+        return world.GetOrCreateQueryCache(in filtered);
     }
 
     private static int Execute(MiniQueryCache query)
@@ -316,10 +316,14 @@ public static class QueryProfilingRunner
         var archetypes = query.GetArchetypeSpan();
         for (var archetypeIndex = 0; archetypeIndex < archetypes.Length; archetypeIndex++)
         {
-            var entities = archetypes[archetypeIndex].GetEntities();
-            for (var row = 0; row < entities.Length; row++)
+            var archetype = archetypes[archetypeIndex];
+            for (var chunk = 0; chunk < archetype.ChunkCount; chunk++)
             {
-                checksum += entities[row].Id;
+                var entities = archetype.GetChunkEntities(chunk);
+                for (var row = 0; row < entities.Length; row++)
+                {
+                    checksum += entities[row].Id;
+                }
             }
         }
 
@@ -343,10 +347,14 @@ public static class QueryProfilingRunner
         var archetypes = query.GetArchetypeSpan();
         for (var archetypeIndex = 0; archetypeIndex < archetypes.Length; archetypeIndex++)
         {
-            var entities = archetypes[archetypeIndex].GetEntities();
-            for (var row = 0; row < entities.Length; row++)
+            var archetype = archetypes[archetypeIndex];
+            for (var chunk = 0; chunk < archetype.ChunkCount; chunk++)
             {
-                checksum += entities[row].Id;
+                var entities = archetype.GetChunkEntities(chunk);
+                for (var row = 0; row < entities.Length; row++)
+                {
+                    checksum += entities[row].Id;
+                }
             }
         }
 
