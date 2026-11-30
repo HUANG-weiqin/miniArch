@@ -1321,10 +1321,10 @@ public sealed partial class World : IDisposable
     }
 
     /// <summary>
-    /// Computes the legacy SHA-256 lockstep projection of live entity state.
-    /// It excludes chunk capacity and free-list state, and skips empty
-    /// archetypes. Its physical-row projection is suitable for rollback parity.
-    /// Returns 32 raw bytes; use
+    /// Computes the SHA-256 rollback/lockstep projection of live state: slot
+    /// versions, then non-empty archetypes in physical row order (entity ids
+    /// and component field values). It excludes chunk capacity, empty
+    /// archetypes and the free list. Returns 32 raw bytes; use
     /// <c>Convert.ToHexString(world.Checksum())</c> for a hex string.
     /// </summary>
     public byte[] Checksum() => Core.WorldSnapshot.ComputeChecksum(this);

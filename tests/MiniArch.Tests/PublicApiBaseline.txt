@@ -89,8 +89,6 @@ interface: MiniArch.Core.ICreateManyWriter`7 where T1 : struct, System.ValueType
 interface: MiniArch.Core.ICreateManyWriter`8 where T1 : struct, System.ValueType, T2 : struct, System.ValueType, T3 : struct, System.ValueType, T4 : struct, System.ValueType, T5 : struct, System.ValueType, T6 : struct, System.ValueType, T7 : struct, System.ValueType, T8 : struct, System.ValueType
   Method: Write(System.Int32 index, MiniArch.Entity entity, out T1& c1, out T2& c2, out T3& c3, out T4& c4, out T5& c5, out T6& c6, out T7& c7, out T8& c8) -> System.Void
 class: MiniArch.Core.WorldSnapshot
-  Method: ComputeCanonicalChecksum(MiniArch.World world) -> System.Byte[]
-  Method: ComputeChecksum(MiniArch.World world) -> System.Byte[]
   Method: Load(System.IO.Stream stream) -> MiniArch.World
   Method: Save(System.IO.Stream stream, MiniArch.World world) -> System.Void
 struct: MiniArch.Core.WorldStateSnapshot

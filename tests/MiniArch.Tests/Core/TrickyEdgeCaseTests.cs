@@ -994,8 +994,6 @@ public sealed class TrickyEdgeCaseTests
 
         Assert.Throws<ObjectDisposedException>(() => world.Checksum());
         Assert.Throws<ObjectDisposedException>(() => world.CanonicalChecksum());
-        Assert.Throws<ObjectDisposedException>(() => WorldSnapshot.ComputeChecksum(world));
-        Assert.Throws<ObjectDisposedException>(() => WorldSnapshot.ComputeCanonicalChecksum(world));
     }
 
     [Fact]

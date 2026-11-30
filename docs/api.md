@@ -33,6 +33,8 @@
 | `CaptureState()` | Save mutable state into an opaque handle for in-place rollback |
 | `RestoreState(WorldStateSnapshot)` | Revert world to a previously captured state |
 | `GetStats()` | Returns `WorldStats` |
+| `Checksum()` | SHA-256 rollback/lockstep projection: slot versions, then non-empty archetypes in physical row order (entity ids and field values); excludes chunk capacity, empty archetypes and the free list |
+| `CanonicalChecksum()` | SHA-256 over the exact v5 `WorldSnapshot.Save` payload without its CRC trailer: chunk capacity, slot versions, non-empty archetypes and their schemas, ordered free list |
 | `GetArchetypeStats()` | Returns per-archetype statistics |
 | `Dispose()` | Release resources |
 
@@ -410,8 +412,8 @@ or `EntitySlot.Value` safe to reuse across the rollback. A `Snapshot()` → `Cle
 |---|---|
 | `Save(Stream, World)` | Write a canonical version-5 snapshot followed by CRC32 |
 | `Load(Stream)` | Strictly validate a v5 snapshot and return a new `World` |
-| `ComputeChecksum(World)` | Compute the legacy physical-row rollback projection hash, preserving entity-component association |
-| `ComputeCanonicalChecksum(World)` | Compute SHA-256 over the exact v5 payload, excluding its CRC trailer; the payload covers non-empty archetypes only |
+
+`World.Checksum()` and `World.CanonicalChecksum()` are the checksum entry points.
 
 Version 5 encodes unmanaged component **fields**, not raw CLR struct memory. Primitive
 values use fixed-width little-endian encoding; padding, offsets, alignment, declaration

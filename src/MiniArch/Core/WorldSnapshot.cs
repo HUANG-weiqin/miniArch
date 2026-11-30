@@ -96,14 +96,9 @@ public static class WorldSnapshot
         }
     }
 
-    /// <summary>
-    /// Computes the legacy lockstep projection checksum. It includes slot
-    /// versions, non-empty archetypes, and component values,
-    /// but excludes chunk capacity, empty archetypes, and the free list.
-    /// </summary>
-    public static byte[] ComputeChecksum(World world)
+    /// <summary>Implements <see cref="World.Checksum"/>.</summary>
+    internal static byte[] ComputeChecksum(World world)
     {
-        ArgumentNullException.ThrowIfNull(world);
         world.AssertNotDisposed();
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var sink = new HashSink(hash);
@@ -139,17 +134,13 @@ public static class WorldSnapshot
             }
         }
 
-        WriteInt32(ref sink, 0); // Preserve the flat v5 checksum layout.
+        WriteInt32(ref sink, 0); // Former hierarchy relation count, always 0; kept so Checksum() values stay unchanged.
         return hash.GetCurrentHash();
     }
 
-    /// <summary>
-    /// Computes SHA256 over the exact canonical version-5 snapshot payload,
-    /// including its magic and version but excluding the CRC32 trailer.
-    /// </summary>
-    public static byte[] ComputeCanonicalChecksum(World world)
+    /// <summary>Implements <see cref="World.CanonicalChecksum"/>.</summary>
+    internal static byte[] ComputeCanonicalChecksum(World world)
     {
-        ArgumentNullException.ThrowIfNull(world);
         world.AssertNotDisposed();
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         var sink = new HashSink(hash);
