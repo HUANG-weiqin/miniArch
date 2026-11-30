@@ -2,7 +2,7 @@
 title: Glossary
 module: Meta
 description: Terms and acronyms used across the miniArch knowledge base
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 # Glossary
 
@@ -39,7 +39,7 @@ updated: 2026-11-17
 | **FrameDelta** | 帧增量数据，packed `byte[]` + varint op 流。buffer 本身就是 wire format，零拷贝网络发送。 |
 | **Lockstep** | 帧同步：所有 peer 执行相同的命令序列，状态在确定性下保持一致。miniArch 提供录制+序列化+重放+checksum，不提供传输层。 |
 | **GGPO** | Good Game Peaceful Online — 乐观回滚网络架构。本地预测执行，冲突时回滚到权威状态重放。miniArch 的 `CaptureState/RestoreState` 支持此模式。 |
-| **Placeholder entity** | `Entity(-1, seq)` — 多 host lockstep 下 `DeferredEntities=true` 时 `Create()` 返回的临时 id。replay 端各自建 `seq→local real` 映射。 |
+| **Placeholder entity** | `Entity(-1, seq)` — 多 host lockstep 下以 `new CommandStream(world, deferredEntities: true)` 构造的流 `Create()` 返回的临时 id（模式在构造时固定）。replay 端各自建 `seq→local real` 映射。 |
 | **Varint / LEB128** | 可变长度整数编码。小数值用 1 字节，大数值用更多字节。entity id 通常 < 65536 → 2-3 字节代替 8 字节。 |
 | **Replay** | 在目标 world 上按字节流时序执行 `FrameDelta` 中的所有操作。 |
 | **Submit** | 在源 world 上直接执行 `CommandStream` 录制的命令（不走 delta 序列化）。 |

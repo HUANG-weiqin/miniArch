@@ -2,7 +2,7 @@
 title: Architecture Mechanistic Review
 module: MiniArch.Core
 description: Mechanistic insight of the entire miniArch ECS library — one-line truths, subsystem breakdown, data flows, known issues, and design tensions. Links to per-subsystem kb pages for depth.
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 # Architecture Mechanistic Review
 
@@ -44,7 +44,8 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 ### 1. 实体身份 (Entity / Version / FreeList)
 - `Entity = (id, version)` 二元组；World 维护 `_records: EntityRecord[]`（唯一 version 权威）与 `_freeIds: int[]`（有序 LIFO id 栈）。不再存冗余 `RecycledEntity`/`FreeEntityEntry` version。
 - 分配：free-list pop 后从对应 record 读 version，或 `_entitySlotCount++`；销毁：`record.Version++` + 清空 location + free-list push id。LIFO 顺序不能由 records 推导；`RepushFreeEntry(expectedVersion)` 先核 record 的当前代际再保序移动，stale 取消不得扰动新代 id。
-- 两套 id 分配 API：`AcquireEntityIdUnsafe`（lock-free，主线程路径）vs `ReserveDeferredEntity`（加锁，CommandStream / 异步 snapshot 路径）
+- 分配器操作只有一个 owner，且全部在单一写线程上运行（World 无内部同步）：`AcquireEntityId`（Create 路径）、`ReserveEntity`（CommandStream 预留与 placeholder Replay）、`KillEntityRecord(s)`、`TryReleaseReserved`、`RepushFreeEntry`、`TryRemoveFromFreeList`；`EnsureFreeIdCapacity` 是 free-list 唯一增长路径。带锁的 `ReserveDeferredEntity` 与 `_entityIdLock` 于 2026-11-30 删除（无生产调用者）
+- liveness 只有一个谓词 `TryGetLocation`；需要抛错的入口经 `RequireLocation` → 冷路径 `ThrowNotAlive`（从未创建 / slot 空 / 版本已更新三分诊断）
 - 代码位置：`World.EntityLifecycle.cs`
 
 ### 2. 存储 (Archetype)
@@ -52,11 +53,11 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 - 读取/写入：`Unsafe.As<byte, T>(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_data), columnOffset + row * elementSize))`
 - `_componentIdToColumnIndex: int[]`：component id → 列索引 direct map
 - **双存储模式**（详见 `kb-chunk-storage.md`）：
-  - 非 chunked：单 `_data: byte[]` + `_entities: Entity[]`，doubling 直到 `_capacity * 2 > _segmentCapacity`
+  - 非 chunked：单 `_data: byte[]` + `_entities: Entity[]`，容量恒 ≤ 一段（ctor 夹取）；翻倍目标 `max(required, 2·cap)` 超过一段即晋升（2026-11-30），因此非空 chunk 布局只取决于峰值行数
   - chunked：`Segment[] _segments`，每 segment 固定容量（目标 ~2 MB/segment），单向晋升不回退
   - `IsChunked` 是派生属性：`=> _segments is not null`（不再存 `_isChunked` 字段）
   - `AddEntity = AllocateRows(1) + WriteEntityAt`：分配/写入分离，消除 `EnsureCapacity` 切换模式导致的二次检测 bug 类
-  - `ConvertToChunked` 统一拷贝路径（原零拷贝 fast path 已删）：总是分配标准 Segment，逐段拷贝实体和列数据
+  - `ConvertToChunked` 统一拷贝路径（原零拷贝 fast path 已删）：总是恰好产生一个标准 Segment（flat 不超过一段），其余段由 `GrowChunked(required - Capacity)` 追加
 - `ChunkView`（public readonly struct）对用户屏蔽底层模式差异，`ForEachChunkParallel` 也透明
 - 代码位置：`Archetype.cs`（字段/metadata）+ `Archetype.Storage.cs`（存储操作）+ `Archetype.TestHooks.cs`（`*ForTesting` 内部方法，与生产职责分离）
 ### 3. Archetype lookup（三层）
@@ -74,7 +75,7 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 ### 4. Signature & ComponentMask
 - Signature：不可变排序 `ComponentType[]` + 缓存的 hash + 缓存的 512-bit mask
 - `CreateNormalized` escape hatch：跳过排序/拷贝，直接持有调用方传入的数组——前置条件严苛，文档明示
-- ComponentMask：8 × ulong（id 0..511），手写 8-way 分支 JIT 友好；`MaskBuilder` 是 mutable counterpart，`BitsSet` 跟踪 canonical 性
+- ComponentMask：8 × ulong（id 0..511），手写 8-way 分支 JIT 友好；`MaskBuilder` 是 mutable counterpart（`SetBit`/`TrySet`；`TrySet` 是唯一的 512-bit 去重集合）；canonical 判定由 `World.IsMaskCanonical(mask, count)` 用 popcount 完成（`BitsSet` 已于 2026-11-30 删除）
 - Edge Cache：内联在 Archetype 上的 `Archetype?[] _addDestinationCache` / `_removeDestinationCache`，按 componentId 直索引
 
 ### 4b. 回滚快照池（2026-07-25 generation lease）
@@ -103,7 +104,7 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 - 两类 chunk 迭代入口：
   - `ForEachChunk(ChunkAction)` / `ForEachChunkParallel(ChunkAction)`：基于 delegate，缓存 delegate 时零分配
 -   `ForEachChunk<TForEach>(ref TForEach)` / `ForEachChunkParallel<TForEach>(TForEach)`：基于 `IChunkForEach` struct 接口（`Query.cs:288`），JIT 特化去虚化、零分配。`ref` 路径支持 stateful accumulator；by-value 路径供并行 worker 拷贝（不能用 `in` 因 Parallel.For lambda 不允许捕获 ref-like 参数）
-- `ForEachChunkParallel` 在 chunks < threads 时自动按 entity 子区间拆分，`[ThreadStatic] t_partitions` 避免每次分配
+- `ForEachChunkParallel` 总是按行分区（2026-11-30）：粒度 `ceil(rows / ProcessorCount)`，片段不跨 chunk，空 chunk 不回调；分区写进按调用线程 + job 类型租用的状态自有 buffer，稳态零分配（详见 `kb-parallel-query.md`）
 - 代码位置：`Core/QueryCache.cs`（`QueryCache` internal class）+ `Query.cs`（`MiniArch.Query` facade + `IChunkForEach`）+ `World.QueryCache.cs`
 
 ### 7. 扁平实体（原 Hierarchy 已移除）
@@ -115,7 +116,8 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 - per-component-type typed store（`ComponentStore<T>`：main `StoreEntry<T>[]`）append-only 录制
 - created entity 走 pending batch（per-batch 单链表 `_batchHeads` → `BatchedComponent.Next`），materialize 时稳定排序+去重达到 last-wins
 - `Submit()` 直接写 typed value 到 World（零序列化）；`Snapshot()` 编译成 `FrameDelta`；`SubmitAndSnapshotAsync()` 双 buffer 池（`_spareFrozen` ↔ `_pendingFrozen`）稳态零分配
-- `DeferredEntities` flag：`false`（默认）`Create()` 立即分配 real id；`true` 返回 placeholder（多 host lockstep）
+- entity-id 模式是构造参数 `CommandStream(World, bool deferredEntities = false)`，生命周期内固定：`false` 时 `Create()` 立即分配 real id；`true` 返回 placeholder（多 host lockstep）。只有一种创建方式（`Create` + `Add`；`CreateMany` 于 2026-11-30 删除）
+- real-id delta 不能 Replay 回其 producer World（reservation 仍被持有，mutation 前拒绝）；producer 用 Submit 应用自己的帧
 - `CommandStream` 不支持并发调用；Query 的并行只读迭代是正交能力
 - 历史：per-entity 去重的 `CommandBuffer` 于 2026-06-26 YAGNI 删除；并行 recorder 及只为共享两种策略存在的 public base 于 2026-08-29 删除
 
@@ -124,17 +126,18 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 - 非层级 opcode 的既有数值/格式保持；旧 `0x04`/`0x05` 关系操作明确拒绝，不重编号、不当 no-op（迁移边界见 `kb-hierarchy-runtime.md`）
 - Varint codec显式拒绝 5 字节 / 32 位溢出
 - `AsSpan()` 直接 `new(_buffer, 0, _length)` —— 零拷贝网络发送
-- `FromWire()` 一次性分配 + 走读计数；`Deserialize(wire)` 实例方法复用 `_buffer`，容量足时零 GC 分配
-- 两种 entity-id 模式（placeholder vs real），wire format 相同，由 `CommandStream.DeferredEntities` flag 控制 producer 行为
+- `Deserialize(wire)` 是唯一的 wire→delta 入口：实例方法复用 `_buffer`，容量足时零 GC 分配（静态 `FromWire` 于 2026-11-30 删除，现为测试 helper）；操作数是 `OperationCount`（原 `DeltaCount`）
+- `EnsureCapacity`（snapshot 预分配）与写入期 `Grow` 共用一个至少翻倍的 `Reallocate`，复用 target 的增长是几何级的
+- 两种 entity-id 模式（placeholder vs real），wire format 相同，由 CommandStream 的构造参数 `deferredEntities` 决定 producer 行为
 
 ### 10. World（编排者）
 - 拆分为 5 个 partial 文件：
-  - `World.cs`：字段 + TryGet/Get/Has + Clone + Replay + archetype lookup + Checksum/CaptureState/RestoreState + snapshot bridge methods（`SetSnapshot*`、`WriteFreeList`/`ReadFreeList`/`CopyFreeIdsFrom`、`FreeList`、`ValidateSnapshotEntitySlot`）
+  - `World.cs`：字段 + TryGet/Get/Has + Clone + Replay + archetype lookup + Checksum/CanonicalChecksum（唯一公开 checksum 入口）/CaptureState/RestoreState + snapshot bridge methods（`SetSnapshot*`、`WriteFreeList`/`ReadFreeList`、`FreeList`、`ValidateSnapshotEntitySlot`；`CopyFreeIdsFrom` 已删，Clone 用 `SetSnapshotFreeList(source.FreeList)`）
   - `World.EntityLifecycle.cs`：Create/Destroy + free list + 版本管理
   - `World.Create.cs`：手工维护的泛型 Create 重载 + 每 World archetype 缓存
   - `World.QueryCache.cs`：Query 缓存管理 + `GetSingleton<T>`
   - `World.StructuralChange.cs`：Add/Set/Remove（当前语义：`Add` strict throw，`Set` 缺失时抛异常，`Remove` 缺失时 no-op；详见 `kb-design-rationale.md` §2.9）
-- 结构变更核心：查 `EntityRecord` → 算目标签名 → edge cache → `MoveEntityCore`（带 catch rollback）+ `FinishMoveEntity` 分离，便于批量 materialize 复用
+- 结构变更核心：查 `EntityRecord` → 算目标签名 → edge cache（命中内联，未命中走 NoInlining 创建并 `CacheEdge` 双向写入）→ 唯一的 AggressiveInlining `MoveEntity(entity, sourceInfo, destination)`。2026-11-30 删除了不可达的 try/catch 回滚（异常区阻止内联），合并 `MoveEntityCore`/`FinishMoveEntity`/`MoveEntityFromBytes`
 
 ### 已删除的子系统
 - **CommandBuffer**（2026-06-26）：per-entity 去重的录制器，被 CommandStream 取代。详见 `kb-command-stream.md` 的历史段落
@@ -182,11 +185,11 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 
 1. **已实施：World 的 Query 缓存由两张表减为一张。** `GetAdvancedQuery` 直接按描述复用 QueryCache；删除中间 filter 字典、一套 COW 发布循环和无 caller 的 filter 键等值/哈希成员。Filter 仍作为匹配数据存在，公共 API、两段失效与结果顺序不变；World 清理与 fresh-world slot guard 改查剩余缓存。并发等价描述共享和 query-only World 初始化拒绝已有合同测试，详细 owner/验证入口以 `kb-query-invalidation.md` 为准。
 2. **未选，本轮不做：为 Load 增加调用方字节预算。** `WorldSnapshot.Load(Stream)` 在解析前读到 EOF；风险单一入口见 `kb-code-review-findings.md` 的当前未修风险。候选为带 `maxBytes` 的重载，在复制阶段对 seekable/non-seekable 流执行同一预算，再复用原 CRC、dry validation 和 construction；预算含 header 与 CRC，不改 v5 格式。不凭空定 256/512 MiB 默认 cap，不改流式解析器。保留旧重载就仍保留无实用预算的入口，不能宣称风险已全局关闭；输入字节预算也不等于峰值 RAM 保证。验证边界：合法长度恰好成功、少 1 字节拒绝、非 seekable 超限停止、调用方 stream 不被关闭，以及既有往返/CRC 回归。
-3. **未选，且需单独批准破坏性合同：CommandStream 一帧内模式不变。** 当前 `DeferredEntities` 是自由 setter；仓内非初始化赋值只见于测试，但 true→false 后输出 real-id Snapshot 已有回归，不能当死路径删除。候选只允许空帧选模式，非空帧拒绝实际值变更；复用 `_frameTimeline`，不新增 mode 类型。这样可去掉 deferred Snapshot 的 immediate-batch 混用扫描，以及 real-id Snapshot 为帧中切换执行的 placeholder 转换；`ResolveDeferredCreates` 还清理旧 replay tracking，不能机械删掉此责任。两种 Create/输出语义及 async 始终 real-id 仍保留；取消 placeholder 的 emit 过滤不能删除。验证需覆盖双向拒绝、空帧/Clear 后允许、取消的 allocator parity、own/peer slot 解析与 async real-id 输出。外部调用未知，适合作为下一主版本候选，不作为 7.2 补丁。
+3. **（2026-11-30 已以更强形式实施：模式改为构造参数，见 `kb-command-stream.md`；以下为当时的讨论记录）未选，且需单独批准破坏性合同：CommandStream 一帧内模式不变。** 当时 `DeferredEntities` 是自由 setter；仓内非初始化赋值只见于测试，但 true→false 后输出 real-id Snapshot 已有回归，不能当死路径删除。候选只允许空帧选模式，非空帧拒绝实际值变更；复用 `_frameTimeline`，不新增 mode 类型。这样可去掉 deferred Snapshot 的 immediate-batch 混用扫描，以及 real-id Snapshot 为帧中切换执行的 placeholder 转换；`ResolveDeferredCreates` 还清理旧 replay tracking，不能机械删掉此责任。两种 Create/输出语义及 async 始终 real-id 仍保留；取消 placeholder 的 emit 过滤不能删除。验证需覆盖双向拒绝、空帧/Clear 后允许、取消的 allocator parity、own/peer slot 解析与 async real-id 输出。外部调用未知，适合作为下一主版本候选，不作为 7.2 补丁。
 
 第 1 项验收包括等价/并发/热路零分配/fresh-world guard 的定向回归，以及 Release build/test、Hero baseline gate 与适用 soak。门禁只约束回退，不把删除一层查表宣称为已测得的吞吐提升。
 
-**不列为架构优先项的小清理**：`WorldClone` 可复用 `SetSnapshotFreeList(source.FreeList)` 后删除单 caller 的 `CopyFreeIdsFrom`；`FrameLookup` 的 `_capacity` / `_rowCapacity` 可分别由 `_keys.Length` / `_flatRows.Length` 推导。前者须保留 free-list 顺序，后者须保留 key/row 两个容量维度并验证热路径，不能为删字段合并两种容量。
+**不列为架构优先项的小清理**（2026-11-30 均已完成）：`WorldClone` 改用 `SetSnapshotFreeList(source.FreeList)`，删除 `CopyFreeIdsFrom`；`FrameLookup` 的 `_capacity` / `_rowCapacity` 删除，改由 `_keys.Length` / `_flatRows.Length` 推导（key/row 两个容量维度仍分开）。
 
 **本轮明确不做**：
 - 不把 typed Submit 改成 serialize + Replay；已有双路径的理由见 `kb-command-stream.md`。
@@ -213,7 +216,7 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 | 大文件 vs partial 拆分 | partial 5 文件 | 按职责分组，保持编译单元聚焦 |
 | 直索引 edge cache vs bounded cache | 直索引 `Archetype?[]` | O(1) 查找，简单可靠；稀疏 id 场景的代价已被承认 |
 | CommandBuffer per-entity 去重 vs CommandStream typed store | CommandStream（独存） | 实测更快，去重语义无真实消费者，YAGNI |
-| FrameDelta IR 折叠 vs 简单拼接 | 简单 byte 拼接 | 折叠状态机的复杂度转嫁到跨帧 id 回收 bug 上得不偿失；Array.Copy 简洁正确 |
+| FrameDelta IR 折叠 vs 原样时序 op 序列 | 不折叠 | 折叠状态机的复杂度转嫁到跨帧 id 回收 bug 上得不偿失。多帧按顺序逐帧 Replay；曾有的字节拼接 `Concat` API 早已删除 |
 | Submit 直接 Apply vs 统一走 Replay | 双路径 | Submit 是本地 canonical 路径无 Replay 不变式；详见 `kb-command-stream.md` |
 | `WithTag<T>()` vs `With<T>()` 标签查询 | `With<T>()`（独存） | MiniArch 没有独立标签概念，零大小组件就是标签，`With<T>()` 可查询。`WithTag<T>()` 是纯冗余 API 面，YAGNI 拒绝（详见 `kb-glossary.md` "Tag" 条目） |
 
@@ -223,7 +226,7 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 - **两段式 query 失效**：archetypeCount 粗扫 + per-archetype segment count 细扫
 - **CommandStream typed store**：替代旧 entry stream 后反超 Friflo，详见 `kb-command-stream.md` vs Friflo 段
 - **FrameDelta packed byte format**：单一 buffer + varint + tag，零拷贝网络发送
-- **`MoveEntityCore` + `FinishMoveEntity` 分离**：带 catch rollback，便于批量 materialize 复用
+- **唯一的 `MoveEntity`**：无异常区、可内联，Add/Remove/raw Add 共用；`RemoveAt(row, records)` 自己修正被移动 record，调用方不再各自修正
 - **`[SkipLocalsInit]` / `AggressiveInlining` / `Unsafe.As<byte,T>`** 系统化性能卫生
 - **Add/Set alias 文档化**、`Unsafe`/`Try` 前缀一致——命名诚实贯穿全库
 

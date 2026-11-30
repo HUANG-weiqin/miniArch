@@ -18,7 +18,7 @@ miniArch 有 **多套性能测试工具**，以下矩阵记录主要工具。它
 | **PipelineBenchmarkTests** | `tests/HeroPipeline.Tests` | HeroPipeline 微基准（per-operation cycle 计数） | cycles/s | Movement 48883 / Attack 25946 | ❌ 历史参考（已合并到 `kb-hero-pipeline-regression.md`） | `kb-hero-pipeline-regression.md` |
 | **SubmitAndSnapshotAsync 内联测量** | `kb-cache-optimization.md` "SubmitAndSnapshotAsync 双缓冲池化" | CommandStream async submit+snapshot 稳态吞吐 | rounds/s | Movement-Stream 1818 / Attack-Stream 1101 | ❌ 优化验证 | `kb-cache-optimization.md` |
 | **GameTickSim.Perf** | `tools/perf/GameTickSim.Perf` | 场景化三方对比（MiniArch vs Arch vs DefaultEcs） | ticks/s | 见各场景 | ❌ 竞品对比 | `kb-gameticksim-scenarios.md` |
-| **FrifloGameScenarios.Perf** | `tools/perf/FrifloGameScenarios.Perf` | 15 场景跨 ECS 对比（MiniArch vs Friflo 3.x vs Arch 2.x），含子弹地狱/MMO/RPG/AI 等 | ticks/s | 见各场景 | ❌ 竞品对比 | `kb-ecs-comparison.md` |
+| **FrifloGameScenarios.Perf** | `tools/perf/FrifloGameScenarios.Perf` | 15 场景跨 ECS 对比（MiniArch vs Friflo 3.x vs Arch 2.x），含子弹地狱/MMO/RPG/AI 等；另有 S16-ParallelSkew（2026-11-30 新增，仅测 MiniArch 并行分区倾斜） | ticks/s | 见各场景 | ❌ 竞品对比 | `kb-ecs-comparison.md` |
 | **CommandStream.Profile** | `tools/perf/CommandStream.Profile` | CommandStream 专剖：7 个微场景，含 existing-set-multi 与 record/submit/snapshot/clear 分阶段 | ticks/s | 无固定 baseline | ❌ CPU sampling 辅助 | `kb-command-stream.md` |
 | **WatchApi.Perf** | `tools/perf/WatchApi.Perf` | Watch API 专项：ChangeWatch/Projected/TransitionWatch 秒级吞吐、steady-state allocation、发布验证 | ops/s | 见 `kb-change-tracking.md` WatchApi.Perf 段 | ❌ API 发布/优化验证 | `kb-change-tracking.md` |
 | **ComponentBucketIndex.Perf** | `tools/perf/ComponentBucketIndex.Perf` | ComponentBucketQuery 与直接 scan / 手动全量建桶的 Count、Read、Write、freshness 对比 | rounds/s、B/round | 见 `kb-component-bucket-index-mvp-report.md` | ❌ API 专项证明 | `kb-component-bucket-index-mvp-report.md` |
@@ -50,6 +50,7 @@ miniArch 有 **多套性能测试工具**，以下矩阵记录主要工具。它
 - **SubmitAndSnapshotAsync 1818 rounds/s** ≈ 每秒 1818 个全帧（同 HeroComing 场景但走 async submit+snapshot 路径；2026-06-22 历史 datapoint，当前 HeroComing baseline 已更新，原对比逻辑可能已不成立）
 - **GameTickSim ticks/s** ≈ 各场景自定义（Combat 3274、ParticleStorm 1691 等），每个场景测量不同的 workload 组合
 - **FrifloGameScenarios.Perf ticks/s** ≈ 15 个跨库对比场景（S1-S15），详见 `kb-ecs-comparison.md`
+- **S16-ParallelSkew ticks/s** ≈ S14 的 100K 行全部落在一个原型，外加 64 个匹配但为空的原型（匹配视图数多于核数）。**只有 MiniArch 行是倾斜负载**；Friflo/Arch 行复用未倾斜的 S14 workload，仅作参照，不可做跨库比较。用于验证 `ForEachChunkParallel` 按行分区（见 `kb-parallel-query.md`）：2026-11-30 改为按行分区后约 4×（基线 ~7.3k ticks/s），S14 在噪声内不变
 - **CommandStream.Profile ticks/s** ≈ 同一 workload 内的 ticks/s 可比对；不同 workload 的数字差异由 record 密度/结构变更频率决定
 - **WatchApi.Perf ops/s** ≈ 每秒执行 Watch scenario operation 的次数（如一次 `Diff`，或 churn 场景中的 mutation + `Diff` + `Snapshot`），用于同一 scenario 内 before/after 比较，不与 Hero rounds/s 比较
 - **ComponentBucketIndex.Perf rounds/s** ≈ 固定 entity/key 分布下各策略完成一次 Count/Read/Write/freshness workload 的轮数，只在同一 workload/partition 的列间或 before/after 比较

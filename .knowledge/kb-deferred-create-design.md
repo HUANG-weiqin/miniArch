@@ -1,7 +1,7 @@
 ---
 title: Deferred Create — Multi-Host Lockstep Design
 module: MiniArch.Core CommandStream
-description: DeferredEntities flag 让 Create/Clone 在 placeholder（多 host lockstep）和 immediate（单机/权威服务器）之间切换。Snapshot 按 flag 输出 placeholder delta 或 real-id delta；SubmitAndSnapshotAsync 始终输出 real-id delta。
+description: CommandStream 构造参数 deferredEntities 固定 Create/Clone 走 placeholder（多 host lockstep）还是 immediate real id（单机/权威服务器）。Snapshot 按该模式输出 placeholder delta 或 real-id delta；SubmitAndSnapshotAsync 始终输出 real-id delta。
 updated: 2026-11-30
 ---
 
@@ -10,12 +10,12 @@ updated: 2026-11-30
 ## 这个模块是干什么的
 
 - 解决**多个 host 各自独立 World** 在帧同步（lockstep）下 Create/Clone 时 id 撞车的问题；`Clone(Entity)` 现在只复制该实体的组件，不再扩展为子树（迁移见 `kb-hierarchy-runtime.md`）
-- 通过 `CommandStream.DeferredEntities` flag 控制 `Create()`/`Clone()` 的行为：
+- 通过构造参数 `new CommandStream(world, deferredEntities: ...)` 控制 `Create()`/`Clone()` 的行为，**模式在 stream 生命周期内固定**（2026-11-30 起；旧的可写 `DeferredEntities` 属性已删除）：
   - `false`（默认）：立即从 World 分配 real id（单机快路径）
   - `true`：返回 placeholder `Entity(-1, seq)`，不碰任何 World（多 host lockstep）
 - 这个模块**不负责**：
   - ~~跨网络传输~~ → 传输层未实现（`socket.Send` 是伪代码），见 `kb-lockstep-playbook.md` "尚未解决的网络问题"
-  - ~~序列化协议~~ → **已实现**，见 `kb-command-stream.md` 的 "FrameDelta 结构与预算边界" 段（`AsSpan()` / `FromWire()` / `Deserialize()` 开箱即用）
+  - ~~序列化协议~~ → **已实现**，见 `kb-command-stream.md` 的 "FrameDelta 结构与预算边界" 段（`AsSpan()` / `new FrameDelta()` + `Deserialize(wire)` 开箱即用；静态 `FromWire` 已删除）
   - host 间的时序协调（lockstep 框架的事）→ **端到端指南**见 `kb-lockstep-playbook.md`
   - 跨帧的 entity 引用走真实 Entity ID（见下方 EntitySlot / `Track()` 节）
 
@@ -23,14 +23,14 @@ updated: 2026-11-30
 
 ### 场景 A：纯单机游戏
 
-- `DeferredEntities = false`（默认）
+- `new CommandStream(world)`（`deferredEntities: false`，默认）
 - `stream.Create()` 立刻 reserve real id，`stream.Submit()` materialize 进 world
 - Submit 是快路径：不走 delta 序列化/解码
 
 ### 场景 B：帧同步（lockstep）多人游戏
 
 - N 个 host 对等，每个 host 拥有**独立的 World**，id 分配器互不同步
-- 每个 host 设 `DeferredEntities = true`
+- 每个 host 用 `new CommandStream(world, deferredEntities: true)`
 - 每帧流程：
   1. 每个 host 在自己的 CommandStream 里 record 命令（Create 返回 placeholder）
   2. 每个 host 调 `stream.Snapshot()` 把 record 转成 **placeholder delta**（不碰 World id allocator）
@@ -42,33 +42,38 @@ updated: 2026-11-30
 
 ### 场景 C：权威服务器 + 镜像客户端
 
-- `SubmitAndSnapshotAsync()` 始终输出 **real-id delta**（忽略 `DeferredEntities` flag）
+- `SubmitAndSnapshotAsync()` 始终输出 **real-id delta**（与构造模式无关）
 - 服务器 apply 到本地 World 的同时，并行生成 real-id delta 转发给镜像客户端
 - 客户端必须从 frame 0 完整重放以保持 id allocator 同步
+- 服务器**不能**把自己的 real-id delta Replay 回自己的 World（它仍持有这些 reservation，2026-11-30 起在任何 mutation 前被拒绝）；自身状态用 `Submit`/`SubmitAndSnapshotAsync` 推进
 
 ## 已完成
 
-### DeferredEntities flag 设计
+### deferredEntities 模式设计（构造时固定）
 
-| 组件 | `DeferredEntities = false`（默认） | `DeferredEntities = true` |
+| 组件 | `deferredEntities: false`（默认） | `deferredEntities: true` |
 |---|---|---|
 | `Create()` | `CreateImpl()` → 立即 reserve real id | `CreateDeferredImpl()` → placeholder `Entity(-1, seq)` |
 | `Clone()` | `CreateCore()` → `CreateImpl()`，real id clone | `CreateCore()` → `CreateDeferredImpl()`，placeholder |
-| `Snapshot()` | `ResolveDeferredCreates()` → real-id delta | placeholder delta（throw on immediate entities） |
-| `SubmitAndSnapshotAsync()` | real-id delta（始终，忽略 flag） | real-id delta（始终，忽略 flag） |
+| `Snapshot()` / `SnapshotInto()` | real-id delta（帧内只有 real id，无需 resolve） | placeholder delta（帧内只有 placeholder） |
+| `SubmitAndSnapshotAsync()` | real-id delta（始终） | real-id delta（始终：handoff 前 `ResolveDeferredCreates()`） |
 | `Submit()` | 两种模式都正常工作（resolve → materialize） | |
+
+`CreateCore()` 是 `_deferredEntities ? CreateDeferredImpl() : CreateImpl()`，读的是 `readonly` 字段。
 
 ### 已删除的 API
 
-- ~~`CreateImmediate()`~~ — 已删除。`DeferredEntities = false` 时 `Create()` 就是 immediate。
-- ~~`CloneImmediate()`~~ — 已删除。`DeferredEntities = false` 时 `Clone()` 就是 immediate。
+- ~~可写属性 `CommandStream.DeferredEntities`~~ — 2026-11-30 删除，改为构造参数。可变模式允许一帧混用两种 create，而 real-id wire 假设 batch 顺序 == source 分配顺序，混用帧会产出副本无法 Replay 的 delta；固定模式使这种帧不可表示，相关的 `ThrowIfSnapshotHasImmediateEntities` 等特例一并删除。
+- ~~`CreateMany` / `ICreateManyWriter<...>`~~ — 2026-11-30 删除，用连续 `Create()` + `Add<T>()`。
+- ~~`CreateImmediate()`~~ — 已删除。`deferredEntities: false` 时 `Create()` 就是 immediate。
+- ~~`CloneImmediate()`~~ — 已删除。`deferredEntities: false` 时 `Clone()` 就是 immediate。
 - ~~`CloneConcurrentImmediate()`~~ — 死代码，随 `CloneImmediate` 一起删除。
 - ~~`ICommandRecorder.CreateImmediate()`~~ / ~~`CloneImmediate()`~~ — 接口同步移除。
 
 ### Producer 端实现（CommandStream.cs）
 
-- `Snapshot()` 按 flag 分支：`!DeferredEntities` → `ResolveDeferredCreates()` + `BuildFrameDelta()`；`DeferredEntities` → `ThrowIfSnapshotHasImmediateEntities()` + `BuildFrameDelta()`（async 路径的 build 入口是 `BuildFromFrozenInto`）
-- `EmitPendingEntitiesToDelta` 通过 `entity.Id < 0` 检查同时处理两种 entity：placeholder 跳过 cancelled 的（不 emit 任何 op），committed 的 emit `Reserve + Create`；immediate entity 正常 emit `Reserve + Create` with real id
+- `Snapshot()` = `new FrameDelta()` + `SnapshotInto(delta)`；`SnapshotInto` 是唯一实现：stale 检查 → `PrepareStores` → `PreflightEntityReferences` → `PreflightFrameDeltaBudget(mode)` → `target.Clear()` → `EnsureCapacity(hint)` → `EmitPrepared(target, _frozen, mode)`。两个 async 入口共用 `SubmitAndEmitAsync(target)`。
+- pending 实体的预算与写出共用 `VisitPendingEntities<TSink>`：placeholder 跳过 cancelled 的（不 emit 任何 op），committed 的 emit `Reserve + Create`；immediate entity 正常 emit `Reserve + Create` with real id（cancelled immediate 发 Reserve+Release）
 - `Submit()` 仍然调 `ResolveDeferredCreates()`——两种模式下 Submit 都正确
 
 ### Consumer 端实现（World.cs ReplayCore）
@@ -76,9 +81,9 @@ updated: 2026-11-30
 - `_replayPlaceholderMap`：`Entity[]` 按 placeholder seq 索引，存储 `seq → local real` 映射
 - **每帧 `mapLen = 0` 重置**：防止上一帧的 stale mapping 泄漏到当前帧。`EnsurePlaceholderMap` 在首次 Reserve 时重新初始化所有 slot 为 `Entity(-1, -1)` sentinel
 - `ResolveReplayEntity(wireEntity, map, mapLen)`：`Id >= 0` 直接用（real-id delta）；`Id < 0` 查 map + bounds check（placeholder delta）
-- `Reserve` op with `Id < 0`：`World.ReserveDeferredEntityUnsafe(...)` 分配 local id + 写入 map
-- 所有其他 op（Create/Add/Set/Destroy/...）的 entity 参数都走 `ResolveReplayEntity`
-- `PreScanForCapacity` 跳过 placeholder entity（`Id < 0`）的 `maxEntityId` 追踪——它们的 real id 在 main pass 才分配
+- `Reserve` op with `Id < 0`：`World.ReserveEntity()`（原 `ReserveDeferredEntityUnsafe`）分配 local id + 写入 map；`Id >= 0` 走 `EnsureReplayReservation`（只接受匹配 free slot 或紧邻 fresh slot）
+- 所有其他 op（Create/Add/Set/Destroy/...）的 entity 参数都走 `ResolveReplayEntity`；Destroy 为 `DestroyIfAlive`
+- 无预扫描：`PreScanForCapacity` 已于 2026-11-30 删除，entity 存储按倍增增长
 - 公开入口是 `CommandStream.Replay(FrameDelta, bool resolveSlots)`；`World.Replay` 已不是公开 API，内部落到 `World.ReplayCore`。用户侧占位符解析用 `CommandStream.Track()` 拿 `EntitySlot`（`World.TryResolvePlaceholder` 是 internal，仅测试可见）
 
 ### 历史 commit（已合入 main）
@@ -114,11 +119,11 @@ internal bool TryResolvePlaceholder(Entity placeholder, out Entity real);
 
 ### 决策 #1：SubmitAndSnapshotAsync 输出哪种 delta？
 
-**已定**：始终输出 real-id delta（忽略 `DeferredEntities`）。用于权威服务器 + 镜像客户端场景。如果多 host lockstep 需要 placeholder delta，用 `Snapshot()` + `DeferredEntities = true`。
+**已定**：始终输出 real-id delta（与构造模式无关）。用于权威服务器 + 镜像客户端场景。如果多 host lockstep 需要 placeholder delta，用 `deferredEntities: true` 的 stream 调 `Snapshot()`。
 
-### 决策 #2：immediate entity 和 Snapshot(placeholder) 共存
+### 决策 #2：一帧内 immediate 与 placeholder create 不共存（2026-11-30 改为构造时固定）
 
-**已定**：严格禁止。`DeferredEntities = true` 时 `Snapshot()` 检测到 `Id >= 0` 的 batch entity 即抛 `InvalidOperationException`。
+**已定**：模式是构造参数，一帧不可能混用。原方案是可写属性 + `Snapshot()` 运行期检测 `Id >= 0` 的 batch entity 并抛异常；该方案只守住 placeholder 输出，real-id 输出的混用帧仍能产出副本无法 Replay 的 delta（审阅 C4 已复现）。固定模式后这类帧不可表示，运行期检测与对应的三个混用模式 BUG 测试一并删除。
 
 ### 决策 #3：跨帧引用真实 Entity ID
 
@@ -157,7 +162,7 @@ var real = slot.Value;                  // real 在 host A/B/C 上都是 Entity(
 ```csharp
 public record struct AIFollow(Entity Target);  // 普通组件，含 Entity 字段
 
-var stream = new CommandStream(world) { DeferredEntities = true };
+var stream = new CommandStream(world, deferredEntities: true);
 
 var target = stream.Create();   // Entity(-1, 0) — placeholder
 var drone = stream.Create();    // Entity(-1, 1)
@@ -185,7 +190,7 @@ stream.Submit();  // 或 Snapshot() + Replay()
 
 ### 实现原理（概要）
 
-`EntityFieldResolver` 运行时反射一次组件类型的 `Entity` 字段偏移量，缓存永久。Submit/Replay 在写入前逐字段检查——如果是 placeholder 则查 resolveMap 替换为真实 ID。Replay 路径用 `ArrayPool<byte>` scratch 做解析，不修改 delta buffer。
+`EntityFieldResolver` 运行时反射一次组件类型的 `Entity` 字段偏移量，缓存永久。Submit 在写入前逐字段检查——如果是 placeholder 则查 resolveMap 替换为真实 ID。Replay 先把 payload 写进目标 cell，再在该 cell 内原地解析（2026-11-30 起，不再用 `ArrayPool<byte>` scratch），从不修改 delta buffer；不可解析的 placeholder 因此在写入之后才抛，`FrameDelta.Validate()` 会预先拒绝这类 delta。
 
 详细路径见上文"Producer 端实现"和"Consumer 端实现"节。
 

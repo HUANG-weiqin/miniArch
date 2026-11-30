@@ -1,8 +1,8 @@
 ---
 title: 并行 Query 迭代
 module: MiniArch.Core Query
-description: ChunkView 并行迭代的零分配边界、调用状态所有权、同步完成与嵌套安全模型
-updated: 2026-10-11
+description: ChunkView 并行迭代的按行分区、零分配边界、调用状态所有权、同步完成与嵌套安全模型
+updated: 2026-11-30
 ---
 # 并行 Query 迭代
 
@@ -22,22 +22,23 @@ Query.ForEachChunkParallel(ChunkAction)
     → ActionChunkForEach adapter
     → ForEachChunkParallel<TForEach>
     → ParallelQueryRunner.Run
-    → borrow query views / build entity-range views
-    → lease state, capture context, queue reusable work items
+    → GetChunkViewSpan() (Debug AssertNoStructChange)
+    → lease state, cut views into row ranges (owned buffer)
+    → capture context, queue reusable work items
     → caller + workers consume disjoint partitions
     → join and acknowledge final notification
-    → clear borrowed references and release state
+    → clear owned partition prefix and release state
 ```
 
 - `Query.cs` 只负责公共入口与 delegate adapter；`ParallelQueryRunner.cs` 是唯一分区、分发及 lease owner。
-- `Core.Query.GetChunkViewArray(out count)` 返回缓存数组及有效长度；不能把数组容量当作 live count，也不能清空借来的数组。
+- 输入是 `QueryCache.GetChunkViewSpan()`（只读 span，Debug 下带 `AssertNoStructChange`）。2026-11-30 起删除 `GetChunkViewArray` 与"借用 query 数组"路由，runner 不再持有 QueryCache 的数组。
 - 状态按**调用线程 + job 类型**缓存。同线程同类型重入租用链中的下一个空闲状态；不同调用不共用活动分区、job 或完成信号。
-- 直接 chunk 路由只借用 query 数组；实体子区间路由使用状态自己拥有的 split buffer。归还时清空 owned split views、job/delegate、context、异常引用，并断开 borrowed array 引用；缓存不能长期保活上一轮 World。
+- 分区全部写进状态自己拥有的 `_partitions` buffer（容量 `threads + views.Length`，只增长一次后复用）。归还时 `Array.Clear` 已用前缀、job/delegate、context、异常引用；缓存不能长期保活上一轮 World。
 
 ### 分区与工作线程
 
-- 匹配 chunk 数不少于处理器数时，每个 chunk 是一个工作单元。
-- chunk 较少时，沿各 chunk 的实体区间切成不重叠子视图，因此**单 archetype / 单 chunk 也能并行**。
+- **结论：只有一条按行分区路由（2026-11-30）。** `R = Σ view.Count`；`R == 0` 直接返回；粒度 `g = ceil(R / ProcessorCount)`；每个非空 view 切成至多 `g` 行的片段，片段不跨 view，**空 view 不产生分区、不回调**。因此单 archetype / 单 chunk 能并行，大 chunk 在匹配 chunk 很多时也会被切开，空原型/尾部空段不再占用工作单元。
+- 回调次数 = `Σ ceil(view.Count / g)`（只数非空 view），与 view 数无关；测试必须按这条规则推导期望次数（见 [测试工作流](kb-test-workflow.md)）。
 - caller 保留第 0 分区；其余分区通过共享递增索引领取，每行只属于一个分区。
 - 工作项是可复用的 `IThreadPoolWorkItem`，交给原生 ThreadPool；worker 数受分区、处理器和可用线程池容量约束。并行度与回调顺序不作固定保证。
 - callback 内嵌套的已建 query 使用 **0-worker 路由**，仍走同一准备、执行、上下文恢复及清理流程，避免线程池 worker 全部等待自己排入的内层工作。内层不保证另起并行。
@@ -54,7 +55,7 @@ Query.ForEachChunkParallel(ChunkAction)
 
 - 正常 flow 下，多分区执行用 `ExecutionContext.Capture()` 与缓存的 `ContextCallback`，caller 和 worker 都经 `ExecutionContext.Run()`；保留 `AsyncLocal` / culture 的流动及修改后的恢复。不会为此每轮构造 closure。
 - 调用方显式 `ExecutionContext.SuppressFlow()` 时，Capture 为 null，不向 workers 流动上下文；caller 上执行的 callback 修改可留在调用方。这与旧 TPL 的可达行为一致，不新增“抑制 flow 仍保证 caller 隔离”的承诺。成功/异常及 CPU1 的对照证据在 `baseline/suppress-flow/`，见缺陷索引的非 bug 条目。
-- 保留原路由边界：仅“chunk 少于处理器数、拆分后恰好一分区”的快路直接调用，异常及 ambient 修改直接传播。`count >= processorCount` 路由仍聚合异常，并在正常 flow 下隔离上下文；这也包括单 CPU 上的一个 chunk。
+- **每次调用都走 Prepare → RunCaller → ThrowIfFailed**：回调失败一律包成 `AggregateException`，正常 flow 下回调一律在捕获的 `ExecutionContext` 中运行，ambient 修改不泄漏到调用方。2026-10-10 保留的"单分区直接调用、异常裸传播"快路已删除（推翻原"保留原路由边界"决定）；代价是极小查询也付 `ExecutionContext.Capture/Run`。
 - 并行 struct 参数按值传入，但**同一次调用中的所有 callback 共享这一份副本**，不是每个 worker 一份。并发修改其字段需外部同步；调用方原变量不回写。
 - 不承诺沿用旧 TPL 的 `TaskScheduler.Current`、Task identity 等实现细节。
 
@@ -64,6 +65,7 @@ Query.ForEachChunkParallel(ChunkAction)
 - 因此不在各调用方加缓存补丁：在同步并行入口的自然 owner 替换分发机制，使用平台工作项能力并复用本次调用状态。
 - 不改存储、query matching、公开签名及顺序 `ForEachChunk`；不为这个问题引入新线程池、依赖链或公共调度器。
 - nested 只是 workerCount 为 0 的同一执行流程，不另建一套 runner、异常处理或上下文模型。
+- **2026-11-30 改为按行分区**：旧实现按 view 数路由（`count >= processorCount` 每 view 一单元、空 view 也回调；否则等分拆分），异常类型、上下文隔离和空 view 回调都随 CPU 数变化，且一个大原型 + 多个空原型的偏斜负载无法并行。view 是存储形状，不是工作量，所以改为按行数切分。未做的可选项：`minGrain`（价值核查否定）与嵌套调用按 `workerCount+1` 定粒度（YAGNI；嵌套仍按 ProcessorCount 切行、全部内联执行）。证据：`FrifloGameScenarios.Perf` 新增 `S16-ParallelSkew`（S14 的 100k 行 + 64 个空的匹配 tag 原型），MiniArch 约 4× 提升；S14 不变（数字见 `kb-changelog.md` 2026-11-30 条）。
 - 保留 delegate 的便利性与 struct 的 JIT 特化；typed entity/ref Query 的独立设计取舍见 [设计理由](kb-design-rationale.md)。
 
 ## 认知模型
@@ -103,7 +105,8 @@ query.ForEachChunk(ref job);          // Sequential; field changes reach the cal
 - 区间与 span：[chunk storage](kb-chunk-storage.md)、`src/MiniArch/Core/ChunkView.cs`。
 - 原有覆盖：`tests/MiniArch.Tests/Core/ParallelQueryTests.cs`，包括每行覆盖、组件写入和同线程嵌套不覆写的历史 witness。
 - 零分配及生命周期：`tests/MiniArch.Tests/Core/ParallelQueryAllocationTests.cs`，包括跨线程字节、跨 T nested、异常后复用、并发调用、满 max1/max2 pool root、共享 struct copy、EC 读写恢复及弱引用回收。分配用例由 `tests/MiniArch.Tests/Program.cs` 的独立进程入口执行；流程见 [测试工作流](kb-test-workflow.md)。
-- 真正的 S14：`dotnet run -c Release --project tools/perf/FrifloGameScenarios.Perf -- S14`；比较数字及限制集中在 [ECS 对比](kb-ecs-comparison.md)。
+- 真正的 S14：`dotnet run -c Release --project tools/perf/FrifloGameScenarios.Perf -- S14`；比较数字及限制集中在 [ECS 对比](kb-ecs-comparison.md)。偏斜负载用 `-- S16`（`S16-ParallelSkew`，只测 MiniArch；Friflo/Arch 行复用未偏斜的 S14 作参照）。
+- 按行分区合同：`ParallelQueryTests.ForEachChunkParallel_splits_by_rows_and_skips_empty_views`、`ForEachChunkParallel_wraps_a_single_partition_failure_in_AggregateException`。
 - 缺陷索引：[代码审阅发现](kb-code-review-findings.md)。
 
 ## 验证口径
@@ -119,9 +122,10 @@ query.ForEachChunk(ref job);          // Sequential; field changes reach the cal
 ## 坑点
 
 - 缓存 delegate / 使用 struct 只消除其自身的包装分配，不能推导底层调度也零分配。
-- 匹配了空 archetype 不等于没有匹配 view：原 `count >= processorCount` 路由会回调空 view，本次保留；不要随意统一成零回调。
+- 匹配了空 archetype 不等于没有匹配 view：顺序 `ForEachChunk` / `GetChunks()` 仍会给出空 view（空原型、峰值后保留的尾部空段），但并行路径**不回调空 view**（2026-11-30 起；推翻 2026-10-10"保留空 view 回调"的坑点）。不要按 view 数推断并行回调数。
 - ThreadStatic 只隔离线程，不自动隔离同线程重入；活动状态必须持有 lease。
 - 完成计数、唤醒等待者、许可复用是三个观察时点；不要用早期 `IsSet` 替代最后一个时点。
-- pooled state 必须清引用，但不得清空借来的 QueryCache 数组。
+- pooled state 必须清引用；分区 buffer 是状态自有的，不再借用 QueryCache 数组。
+- `ParallelQueryAllocationTests` route 2 的零分配子进程用例有已知间歇失败（delegate 与 struct 两个变体都见过），见 [测试工作流](kb-test-workflow.md) 与 [代码审阅发现](kb-code-review-findings.md)"当前未修风险"。
 - 并行不一定更快：小工作量、内存带宽饱和或线程池容量受限时，顺序可能更合适。用相同负载的 Release 测量，不按实体数直接推算加速比。
 - 这不是“整个库每个 API 都零分配”的声明；返回新对象、显式异步 `Task` 等接口有自己的分配边界。

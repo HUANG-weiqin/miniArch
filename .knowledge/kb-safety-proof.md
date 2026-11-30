@@ -2,7 +2,7 @@
 title: MiniArch 正确性验证报告
 module: Proof
 description: 版本化记录 MiniArch 的测试范围、执行命令、当前证据与明确未覆盖项；不把有限测试表述为绝对安全证明
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 # MiniArch 正确性验证报告
 
@@ -205,7 +205,7 @@ updated: 2026-11-17
 ### 明确未覆盖/不承诺
 
 - `CommandStream.Replay` 没有通用事务回滚；不可信 delta 应先 `FrameDelta.Validate()`，但 target-world 兼容性或运行期失败仍可能在 replay 中途留下修改。
-- 默认 `Submit`/async consume 不做 component-presence 语义 preflight；未先显式调用 `Validate()` 时，apply-time 违规可能留下前序修改。`Validate()` 也不覆盖 CreateMany 组一致性、pending-slot 状态或 FrameDelta 预算。
+- 默认 `Submit`/async consume 不做 component-presence 语义 preflight；未先显式调用 `Validate()` 时，apply-time 违规可能留下前序修改。`Validate()` 也不覆盖 pending-slot 状态或 FrameDelta 预算（CreateMany 已于 2026-11-30 删除，不再有组一致性问题）。
 - 灾难性 `OutOfMemoryException`、进程终止、硬件故障不保证 rollback。
 - `Unsafe*` API 依赖 XML 中的调用方前置条件；违反契约属于未定义/不安全使用。Query Destroy/Clear 都是普通结构变更，会使既有 view/span/accessor 借用失效。
 - World mutation 与 `CommandStream` 都不支持并发写；Query 的并行只读迭代必须与结构变更隔离。

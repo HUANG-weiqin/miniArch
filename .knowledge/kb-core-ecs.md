@@ -20,12 +20,12 @@ updated: 2026-11-30
 - 核心组成（文件拆分为 partial 类）：
    - **World partial 文件族（5 个）**：详见 `kb-architecture-review.md` §10
   - **Archetype partial 文件族（3 个）**：
-    - `Archetype.cs`：字段声明、构造函数、metadata 属性（EntityCount/Capacity/ComponentTypes）、edge cache（add/remove destination）、component index resolution
-    - `Archetype.Storage.cs`：存储操作（EnsureCapacity、AddEntity、AllocateRows、WriteEntityAt、RemoveAt、component read/write span、CopySharedComponentsFrom、CreateStorage、CopySmall）
+    - `Archetype.cs`：字段声明、构造函数（容量夹到一段、`ComputeElementSizes` 一次性校验组件类型）、metadata 属性（EntityCount/Capacity/ComponentTypes）、edge cache（`CacheEdge` 一次写 add/remove 双向）、component index resolution
+    - `Archetype.Storage.cs`：存储操作（EnsureCapacity、GrowFlat、ConvertToChunked、GrowChunked、AddEntity、AllocateRows、WriteEntityAt、`RemoveAt(row, records)`、component read/write span、CopySharedComponentsFrom、packed backup、CopySmall）
     - `Archetype.TestHooks.cs`：`*ForTesting` 内部方法（ForceChunked、AddSegment），与生产职责分离
   - `ChunkView.cs`：**public** readonly struct 视图，直接包裹 Archetype（给用户 batch API 用）
-  - `Signature.cs`：组件集合键（排序 `ComponentType[]` + `ComponentMask` 512-bit bitmask）
-  - `ComponentMask.cs`：512-bit bitmask（8 × `ulong`），加速 signature 匹配
+  - `Signature.cs`：组件集合键（排序 `ComponentType[]` + `ComponentMask` 512-bit bitmask）；不实现 `IEnumerable`，遍历用 `AsSpan()`
+  - `ComponentMask.cs`：512-bit bitmask（8 × `ulong`），加速 signature 匹配；`MaskBuilder` 是唯一的 512-bit 集合实现（`TrySet` 对 id ≥ 512 返回 false）
    - `QueryFilter.cs`：query filter 的内部执行形状
   - `QueryComponentSet.cs`：排序组件集合（仅 `CreateFrom` 批量入口）
   - `QueryDescription.cs`：可跨 world 复用的 query 描述，保存 world-agnostic 的 `Type` 集合
@@ -37,9 +37,9 @@ updated: 2026-11-30
   - `ComponentSizeCache.cs`：`Type → size` 缓存
   - `Entity.cs`：`(id, version)` 二元组
   - `EntityRecord.cs`：`(Archetype, RowIndex, Version)` 16 字节，合并版本与位置
-  - `EntityAccessor.cs`：ref struct，一次 entity 定位后直读/直写多个组件（跳过重复的 `_records` 查找）
-  - `WorldStats.cs`：`WorldStats`（全局诊断快照）+ `ArchetypeStats`（单 archetype 快照），纯按需推算、零新增状态
-   - `ManagedReferenceCheck.cs`：托管引用检测
+  - `EntityAccessor.cs`：ref struct，一次 entity 定位后直读/直写多个组件（跳过重复的 `_records` 查找）；`Get<T>()` 返回可写 `ref`，写入用 `accessor.Get<T>() = value`（`Set<T>` 已于 2026-11-30 删除）
+  - `ArchetypeStats.cs`：`ArchetypeStats`（单 archetype 快照），纯按需推算、零新增状态。`WorldStats` / `World.GetStats()` 已于 2026-11-30 删除，全局数字直接读 `World.EntityCount` / `EntityCapacity` / `GetArchetypeStats().Length`
+   - `ComponentLayout.cs`（原 `ManagedReferenceCheck.cs`）：组件类型反射走查的单一入口——托管引用检测 `IsManaged`、任意深度 `LayoutKind.Auto` 检测 `FindAutoLayout`、实例字段与字段偏移，供存储准入、持久化 plan 与 schema import 共用
 
 - **已删除**：
   - `DebugMetrics.cs`：整个文件已删除（YAGNI 清理），`WorldDebugMetrics`/`CommandBufferDebugMetrics` 类型已移除
@@ -52,13 +52,14 @@ updated: 2026-11-30
    - `World.CreateEmpty` 创建空实体（无组件），适用于运行期决定组件集合的场景
   - `Add/Remove`（`World.StructuralChange.cs`）先算目标签名，再通过 edge cache（`_addDestinationCache`/`_removeDestinationCache` `Archetype?[]` 按 componentId 直索引）找到目标 Archetype，用 `Archetype.CopySharedComponentsFrom` 搬迁共享组件
   - `Set` 在组件已存在时直接定位到 typed column 的 row，原地写回，不触发迁移
-- `EntityAccessor` 缓存 `(Archetype, RowIndex)`，后续 `Get<T>` / `Set<T>` / `Has<T>` 跳过 `_records` 查找和 version check
+- `EntityAccessor` 缓存 `(Archetype, RowIndex)`，后续 `Get<T>` / `Has<T>` 跳过 `_records` 查找和 version check（写入经 `Get<T>()` 返回的 ref）
 - `Destroy(Entity)` 只销毁指定实体，不沿组件内的 `Entity` 引用扩展目标
 - `Clone(Entity)` 只复制指定实体的组件；`World.Clone()` 仍复制整个 World
 - Query 读路径使用 world 发布（volatile write）的 archetype 数组快照和 query 自身发布的 matched-archetype/chunk 数组快照（`World.QueryCache.cs`）
 - **Archetype 支持单块和分段两种存储模式**（详见 `kb-chunk-storage.md`）：存储为 Archetype 直持的 `_data: byte[]`（单块）或 `_segments: Segment[]`（分段），通过 `_columnByteOffsets[column] + row * _elementSizes[column]` 定位元素
-- Archetype 按需线性增长：`EnsureCapacity`（`Archetype.Storage.cs`）按 double 策略扩容，每列 `CopyBlockUnaligned` 整列搬移
-- `World.Create/Destroy` 热路径无锁（单线程 world mutation 前提）；`World.ReserveDeferredEntity` 保留锁（供 defering entity 使用）；`World.ReserveDeferredEntityUnsafe` 无锁变体要求调用方保证无并发 reserve/write（CommandStream 单线程路径用此跳过 lock）
+- Archetype 按需增长：flat 模式翻倍直到一段，超过一段即晋升为分段（`EnsureCapacity`，`Archetype.Storage.cs`），每列 `CopyBlockUnaligned` 整列搬移；细节与"非空 chunk 布局只取决于峰值行数"见 `kb-chunk-storage.md`
+- **World 没有任何内部同步**：`Create/Destroy`、CommandStream 的 reserve 都在单一写线程上运行。entity 分配器的操作只有一个 owner（`World.EntityLifecycle.cs`）：`ReserveEntity`（原 `ReserveDeferredEntityUnsafe`；带锁的 `ReserveDeferredEntity` 与 `_entityIdLock` 已于 2026-11-30 删除）、`AcquireEntityId`、`KillEntityRecord(s)`、`TryReleaseReserved`、`RepushFreeEntry`、`TryRemoveFromFreeList`；free-list 唯一的增长路径是 `EnsureFreeIdCapacity`
+- **liveness 只有一个谓词**：`TryGetLocation(entity, out record)`（uint 范围检查 + unchecked `Unsafe.Add` 读 `_records`）。`IsAlive`、`Has<T>` 直接用它；`Get`/`GetRef`/`Set`/`Access`/`Destroy`/`Clone`/`Add`/`Remove` 经 `RequireLocation`，失败时走冷路径 `[DoesNotReturn] ThrowNotAlive`，三分诊断：id 从未创建 / slot 为空（已销毁或未提交的 CommandStream reservation）/ slot 已是更新的 version。`AssertAlive`、`AssertValidEntityId`、`ApplyTypedSetFast` 已删除
 - `World.Destroy(ReadOnlySpan<Entity>)` 先收集与 guarded `for Destroy` 等价的显式目标（dead/stale handle skip、重复输入去重），再按 archetype 批量移除 storage。存储策略按密度 R/M 分三路：
   - R ≤ 8（SmallDestroyThreshold）：直接走逐个 `Destroy`（batch 机制固定开销 ~0.4μs 不值得）
   - R == M：`ResetCount()` O(1)
@@ -127,7 +128,7 @@ updated: 2026-11-30
 - **Archetype 支持单块/分段双模式**：单块模式下 Archetype = 1 个连续存储块；分段模式下 Archetype = N 个固定大小 Segment，详见 `kb-chunk-storage.md`
 - **World 拆分为 partial 文件**（按职责分组），详见 `kb-architecture-review.md` §10。主文件保留字段声明、component 读写、Clone、Replay
 - **Archetype 拆分为 partial 文件**：主文件保留字段/构造/metadata/edge cache/component index；Storage 文件负责所有存储操作
-- **DebugMetrics 已删除**：YAGNI 清理，不再维护 debug 计数器和报告 API。替代方案：`WorldStats`/`ArchetypeStats` 纯快照式诊断（`World.GetStats()`/`World.GetArchetypeStats()`），零新增状态、零热路径开销
+- **DebugMetrics 已删除**：YAGNI 清理，不再维护 debug 计数器和报告 API。替代方案：`ArchetypeStats` 纯快照式诊断（`World.GetArchetypeStats()`），零新增状态、零热路径开销。曾经的 `WorldStats`/`World.GetStats()` 只是 `EntityCount`/`EntityCapacity`/原型数的第二份表示，2026-11-30 删除（破坏性变更）
 - ~~**ICommandRecorder 保留**~~ — 已删除（YAGNI）。测试层直接使用 `CommandStream`
 - **Edge cache 内联**：增删目标缓存直接挂在 Archetype 上（`Archetype?[]` 按 componentId 直索引），无需独立 ArchetypeEdges 对象
 - **迁移拷贝内联**：`CopySharedComponentsFrom` 直接在 Archetype 上实现，无需 MigrationPlan class
@@ -142,9 +143,9 @@ updated: 2026-11-30
   - 如需不受结构变更历史影响的稳定顺序，使用 `OrderByEntityId()` / `OrderByEntityIdDescending()` / `OrderByComponent<T>()`
   - 详见 `tests/MiniArch.Tests/Core/QueryOrderingTests.cs`
 - `Destroy(ReadOnlySpan<Entity>)` / `Destroy(query)` 可用 `CanonicalChecksum`、`WorldDiff`、`WorldValidator` 以及 `WorldDigest` 的 occupancy/free-list/per-component 域与 guarded `for Destroy` 对照。partial batch remove 使用无序 hole-fill，因此物理 archetype row order 可不同；canonical hash 会忽略该 row order，但还会严格观察 chunk capacity、全部 slots 与 free-list 顺序（空原型不进 canonical 内容，残留空原型不构成差异）。若测试只要求业务 entity 等价而允许这些持久化细节不同，应以 `WorldDiff` 和相关 domain digest 为准。
-- **用户可触发的 public boundary 检查**（如 `AssertNotDisposed`、`AssertAlive`、Restore 跨 World 校验）在 Release 常开。internal helper 只有在同一控制流的前序阶段已建立不变量时才可省略部分重复检查；具体分层见 `kb-design-rationale.md` §3.11。
+- **用户可触发的 public boundary 检查**（如 `AssertNotDisposed`、`RequireLocation`、Restore 跨 World 校验）在 Release 常开。internal helper 只有在同一控制流的前序阶段已建立不变量时才可省略部分重复检查；具体分层见 `kb-design-rationale.md` §3.11。
 - **IsAlive 不含 AssertNotDisposed**：Dispose 后 `_entitySlotCount = 0` 使 bounds check 永远返回 false，语义正确（无活实体）且省一个分支。其他公共方法（Create/Destroy/Get 等）仍保留 `AssertNotDisposed`——它们在 disposed World 上会静默损坏状态
-- **Clear 命名而非 DestroyAll/DisposeQueryUnsafe**：`Clear` 诚实描述行为（清空 archetype 容器），与 `List<T>.Clear()` 语义一致；与 `Destroy*` 家族（逐实体处理）区分
+- **（历史）Clear 命名**：曾用 `World.Clear(in QueryDescription)` 表示"清空 archetype 容器"；它与 `Destroy(in QueryDescription)` 同实现，2026-11-30 已删除，只保留 `Destroy(in query)`
 - **内部结构不变量检查**（如 `ChunkView.AssertValid`、`Archetype.AssertSegmentInvariants`）才使用 `[Conditional("DEBUG")]` / `Debug.Assert`。划分原则：用户错误 fail-fast，内部一致性只在 Debug 审计
 - `[SkipLocalsInit]` + `AggressiveInlining` + `Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_data), offset)` 消除 JIT 边界检查
 - Entity version 和 location 合并存储在 `EntityRecord[] _records`：`(Archetype, RowIndex, Version)` 16 字节紧凑布局。World free-list 与 rollback payload 的有序 free-list 均只存 `int` id（数组元素 8B→4B）；version 唯一取自 record。顺序/LIFO 仍是 allocator 状态，不能由 records 重建；v5 仍写全部 slot versions + 有序 free ids，格式不变。此变化不等于整个 World 内存减半，也不声称 Query/Set 加速。
@@ -196,8 +197,8 @@ world.Destroy(e);
 
 ## 坑点
 
-- 迁移后必须更新 moved entity 的 location（`FinishMoveEntity` 在 `World.StructuralChange.cs`）
-- swap-remove 必须同时移动 entity 和每个组件列的对应 byte block（`Archetype.Storage.cs: RemoveAt`）
+- 迁移由唯一的 `MoveEntity(entity, sourceInfo, destination)`（`World.StructuralChange.cs`，AggressiveInlining，返回目标行）完成：分配目标行、拷贝共享列、源行 swap-remove、更新 record。没有 try/catch 回滚——列号在移动前已解析，剩下的只是新行上的算术与 memcpy；异常区还会阻止内联（2026-11-30 删除，原 `MoveEntityCore`/`FinishMoveEntity`/`MoveEntityFromBytes` 合并）
+- swap-remove 必须同时移动 entity 和每个组件列的对应 byte block（`Archetype.Storage.cs: RemoveAt(row, records)`，它自己修正被移动实体的 `RowIndex`）
 - Archetype 扩容后 `_columnByteOffsets` 重新计算，`CopySharedComponentsFrom` 中每次拷贝都动态解析 offset，因此安全
 - `Create<T...>` 如果复用 `Add` 迁移路径，会留下中间态 archetype
 - Edge cache 用 `Archetype?[]` 按 componentId 直索引，当组件 ID 稀疏时数组可能膨胀
