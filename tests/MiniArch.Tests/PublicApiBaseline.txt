@@ -45,7 +45,6 @@ class: MiniArch.Core.CommandStream
   Method: SubmitAndSnapshotIntoAsync(MiniArch.Core.FrameDelta target) -> System.Threading.Tasks.Task
   Method: Track(MiniArch.Entity entity) -> MiniArch.Core.EntitySlot
   Method: Validate() -> System.Void
-  Property: DeferredEntities -> System.Boolean [get; set; ]
 struct: MiniArch.Core.EntityAccessor
   Method: Get() -> T& where T : struct, System.ValueType
   Method: Has() -> System.Boolean where T : struct, System.ValueType

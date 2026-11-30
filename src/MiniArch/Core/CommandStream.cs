@@ -120,46 +120,39 @@ public sealed partial class CommandStream
     /// <summary>
     /// Initializes a new instance bound to the specified world for deferred command recording.
     /// </summary>
-    public CommandStream(World world)
-    {
-        _world = world ?? throw new ArgumentNullException(nameof(world));
-        _frozen = new FrozenState(ComponentRegistry.Shared.ComponentTypeCount);
-    }
-
-    /// <summary>
+    /// <param name="world">The world the stream records against and applies to.</param>
+    /// <param name="deferredEntities">
+    /// The stream's entity-id mode, fixed for its lifetime.
     /// When <c>true</c>, <c>Create</c> and <c>Clone</c> produce
     /// placeholder entities (negative ids) instead of allocating real ids from
-    /// the host <see cref="World"/>. <see cref="Snapshot"/> then emits a
+    /// the host <see cref="World"/>, and <see cref="Snapshot"/> emits a
     /// placeholder-id <see cref="FrameDelta"/> suitable for multi-host lockstep
     /// where each peer owns an independent <see cref="World"/> and id allocator.
-    /// When <c>false</c> (default), <c>Create</c> and <c>Clone</c>
-    /// allocate real ids immediately, and <see cref="Snapshot"/> resolves any
-    /// deferred placeholders before building a real-id delta.
-    ///
-    /// When <see cref="DeferredEntities"/> is <c>true</c>, component fields of type
-    /// <see cref="Entity"/> that reference deferred-created entities are
-    /// automatically resolved by both <see cref="Submit"/> and
+    /// Component fields of type <see cref="Entity"/> that reference these
+    /// placeholders are resolved automatically by <see cref="Submit"/> and
     /// <see cref="Replay(FrameDelta, Boolean)"/>.
-    /// You can freely store a placeholder returned by <c>Create</c>
-    /// in another component's <see cref="Entity"/> field; the system
-    /// replaces it with the real entity ID at apply time.
-    /// </summary>
+    /// When <c>false</c> (default), <c>Create</c> and <c>Clone</c>
+    /// allocate real ids immediately and <see cref="Snapshot"/> emits a real-id delta.
+    /// </param>
     /// <example>
     /// <code>
-    /// var stream = new CommandStream(world) { DeferredEntities = true };
+    /// var stream = new CommandStream(world, deferredEntities: true);
     /// var target = stream.Create();
     /// var follower = stream.Create();
     /// stream.Add(follower, new AIFollow { Target = target });
-    /// // Target is a placeholder —resolved automatically on Submit/Replay.
+    /// // Target is a placeholder, resolved automatically on Submit/Replay.
     /// </code>
     /// </example>
-    public bool DeferredEntities
+    public CommandStream(World world, bool deferredEntities = false)
     {
-        get => _deferredEntities;
-        set => _deferredEntities = value;
+        _world = world ?? throw new ArgumentNullException(nameof(world));
+        _deferredEntities = deferredEntities;
+        _frozen = new FrozenState(ComponentRegistry.Shared.ComponentTypeCount);
     }
 
-    private bool _deferredEntities;
+    // Fixed at construction: a frame is either all placeholder creates or all
+    // real-id creates, so no consumer has to handle a mixed frame.
+    private readonly bool _deferredEntities;
 
     // ── Record API ────────────────────────────────────────────────────
 
@@ -538,8 +531,12 @@ public sealed partial class CommandStream
 
     /// <summary>
     /// Resets the stream to its initial state, discarding all recorded commands
-    /// without applying them to the World. Reserved entity ids allocated by
-    /// deferred Create or by Snapshot are released back to the World's free list.
+    /// without applying them to the World. Real entity ids that the frame still
+    /// holds as reservations (from Create/Clone on a stream constructed with
+    /// <c>deferredEntities: false</c>) are released back to the World's free list;
+    /// placeholder creates reserve nothing. A frame recorded before
+    /// <see cref="World.RestoreState"/> is discarded without releasing anything,
+    /// and Clear() is the way to drop such a frame before reusing the stream.
     ///
     /// Use this for relay-only scenarios where recorded commands are forwarded as
     /// a FrameDelta (via <see cref="Snapshot"/>) but should not run locally.

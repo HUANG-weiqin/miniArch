@@ -569,119 +569,71 @@ public sealed partial class CommandStream
     /// </summary>
     /// <remarks>
     /// <para>
-    /// When <see cref="DeferredEntities"/> is <c>false</c> (default), deferred
-    /// placeholders are first resolved into host-local real ids, producing a
-    /// <b>real-id delta</b>. This is the original single-host behavior.
+    /// A stream constructed with <c>deferredEntities: false</c> (default) emits a
+    /// <b>real-id delta</b>: entities carry the ids this host reserved while recording.
+    /// A stream constructed with <c>deferredEntities: true</c> emits a
+    /// <b>placeholder delta</b>: each replaying host assigns its own local ids in
+    /// deterministic order, which is the lockstep-safe path for multi-host scenarios.
     /// </para>
     /// <para>
-    /// When <see cref="DeferredEntities"/> is <c>true</c>, the delta contains
-    /// <b>placeholder</b> entities (negative ids). Each replaying host assigns
-    /// its own local ids in deterministic order, making this the lockstep-safe
-    /// code path for multi-host scenarios.
+    /// Relay-only use (produce a delta without applying it locally): call
+    /// <c>Snapshot()</c> then <c>Clear()</c>. On a placeholder stream, <c>Clear()</c>
+    /// keeps this frame's <see cref="Track"/> registrations; call
+    /// <c>Replay(delta, resolveSlots: true)</c> on this stream before its next
+    /// <c>Clear</c> or consume call to resolve them. The delta's object identity does
+    /// not matter: a deserialized copy with the same bytes resolves identically.
+    /// Peers replay with <c>resolveSlots: false</c>. A real-id stream applies its own
+    /// frame with <see cref="Submit"/> or <see cref="SubmitAndSnapshotAsync"/>, not by
+    /// replaying its own delta.
     /// </para>
     /// <para>
-    /// For the relay-only flow (produce delta, do not apply locally),
-    /// call <c>Snapshot()</c> then <c>Clear()</c>. The source host must
-    /// replay the <b>local</b> delta object (the one returned by
-    /// <c>Snapshot</c>) —not a deserialized copy received via network.
-    /// Only the local object retains the internal marker that triggers
-    /// tracked <see cref="EntitySlot"/> resolution. Peer hosts receive
-    /// serialized copies (which lose the marker) and have no tracked
-    /// slots to resolve. World-state convergence is identical either way:
-    /// <see cref="Replay(FrameDelta, Boolean)"/> processes the same byte payload.
-    /// </para>
-    /// <para>
-    /// <b>Zero validation by default —with one opt-out.</b> <see cref="Snapshot"/>
-    /// no longer runs the component store presence preflight. A violating frame
-    /// may therefore emit a delta whose replay fails on
-    /// a receiving host. Call <see cref="Validate"/> before <see cref="Snapshot"/>
-    /// to check the semantic contracts it covers up front.
-    /// </para>
-    /// <para>
-    /// One class of errors is still rejected atomically before emission: component
-    /// values referencing a cancelled or unknown deferred placeholder, and
-    /// genuinely unresolvable component layouts (for example Entity-bearing
-    /// LayoutKind.Auto). These are rejected in the consume path —before any
-    /// deferred resolution, target clear or delta emission — so a
-    /// violating frame never produces a delta a replaying host would reject.
+    /// Snapshot does not check component presence (an Add of an existing component,
+    /// a Set of a missing one), so a violating frame can emit a delta whose replay
+    /// fails on a receiving host. Call <see cref="Validate"/> first to reject those
+    /// up front. Every rejection listed under the exception happens before the
+    /// delta is written and without mutating the <see cref="World"/>.
     /// </para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">
-    /// The recorded frame exceeds <see cref="FrameDelta.MaxFrameBytes"/> or
-    /// <see cref="FrameDelta.MaxOpsPerFrame"/>, or a deferred placeholder cannot be
-    /// resolved in non-deferred mode.
+    /// The frame was recorded before <see cref="World.RestoreState"/>; a Destroy
+    /// targets an invalid entity handle; a component value references a cancelled
+    /// or unknown placeholder; an Entity-bearing component layout cannot be
+    /// resolved (for example <c>LayoutKind.Auto</c>); or the frame exceeds
+    /// <see cref="FrameDelta.MaxFrameBytes"/> or <see cref="FrameDelta.MaxOpsPerFrame"/>.
     /// </exception>
     public FrameDelta Snapshot()
     {
-        ThrowIfStaleFrame();
-        PrepareStores();
-        if (_deferredEntities)
-            ThrowIfSnapshotHasImmediateEntities();
-
-        // Entity-reference / layout rejection (T2.7) is flag-driven: the record
-        // path flags component values or explicit endpoints that may need checking;
-        // the scan below runs only for flagged frames — before any
-        // deferred resolution or delta emission (no divergence).
-        PreflightEntityReferences();
-        PreflightFrameDeltaBudget(_deferredEntities);
-        if (!_deferredEntities)
-            ResolveDeferredCreates();
-
         var delta = new FrameDelta();
-        delta.EnsureCapacity(GetSnapshotCapacityHint());
-        EmitPrepared(delta, _frozen, _deferredEntities);
-        _pendingReplay = true;
+        SnapshotInto(delta);
         return delta;
     }
 
     /// <summary>
     /// Writes the current snapshot into an existing <see cref="FrameDelta"/>,
     /// reusing its internal buffer. After warmup (buffer sized), repeated
-    /// calls are zero-allocation —no new <see cref="FrameDelta"/> object header.
+    /// calls are zero-allocation.
     /// </summary>
     /// <remarks>
-    /// Prefer this over <see cref="Snapshot"/> in hot loops where you hold a
-    /// persistent <c>FrameDelta</c> instance. Behavior is identical to
-    /// <see cref="Snapshot"/> except the result is written into <paramref name="target"/>.
-    /// <para/>
-    /// The caller must not mutate <paramref name="target"/> concurrently.
-    /// <para>
-    /// <b>Zero validation by default —with one opt-out.</b> <see cref="SnapshotInto"/>
-    /// no longer runs the component store presence preflight. Call
-    /// <see cref="Validate"/> before <see cref="SnapshotInto"/> to
-    /// check the semantic contracts it covers up front.
-    /// </para>
-    /// <para>
-    /// One class of errors is still rejected atomically before emission: component
-    /// values referencing a cancelled or unknown deferred placeholder, and
-    /// unresolvable component layouts — so a violating frame never produces a delta
-    /// a replaying host would reject, and <paramref name="target"/> is left
-    /// untouched.
-    /// </para>
+    /// Same output, validation and exceptions as <see cref="Snapshot"/>; on
+    /// rejection <paramref name="target"/> is left unchanged. The caller must not
+    /// mutate <paramref name="target"/> concurrently.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="target"/> is <c>null</c>.</exception>
-    /// <exception cref="InvalidOperationException">
-    /// The recorded frame exceeds <see cref="FrameDelta.MaxFrameBytes"/> or
-    /// <see cref="FrameDelta.MaxOpsPerFrame"/>, or a deferred placeholder cannot be
-    /// resolved in non-deferred mode.
-    /// </exception>
+    /// <exception cref="InvalidOperationException">Same conditions as <see cref="Snapshot"/>.</exception>
     public void SnapshotInto(FrameDelta target)
     {
         ArgumentNullException.ThrowIfNull(target);
         ThrowIfStaleFrame();
         PrepareStores();
-        if (_deferredEntities)
-            ThrowIfSnapshotHasImmediateEntities();
 
-        // Entity-reference / layout rejection (T2.7) is flag-driven: the scan
-        // below runs only for flagged frames — before any deferred resolution,
-        // target clear or delta emission.
+        // Entity-reference / layout rejection is flag-driven: the record path
+        // flags component values or explicit endpoints that may need checking;
+        // the scan runs only for flagged frames, before the target is touched.
         PreflightEntityReferences();
         PreflightFrameDeltaBudget(_deferredEntities);
-        if (!_deferredEntities)
-            ResolveDeferredCreates();
 
         target.Clear();
+        target.EnsureCapacity(GetSnapshotCapacityHint());
         EmitPrepared(target, _frozen, _deferredEntities);
         _pendingReplay = true;
     }
@@ -694,16 +646,12 @@ public sealed partial class CommandStream
     /// <param name="delta">The delta to replay.</param>
     /// <param name="resolveSlots">When <c>true</c>, resolves all tracked
     /// <see cref="EntitySlot"/>s using the placeholder map produced by this
-    /// replay. Pass <c>true</c> only for your own delta —the delta whose
+    /// replay. Pass <c>true</c> only for your own delta, the delta whose
     /// placeholders you registered via <c>Track</c>.</param>
     /// <remarks>
     /// In a lockstep setup, replay all peer deltas with
     /// <paramref name="resolveSlots"/> = <c>false</c> (the default), and
     /// replay your own delta with <c>true</c>.
-    /// <para>
-    /// Note: <see cref="World"/> no longer exposes a public Replay method.
-    /// Use this method to replay deltas.
-    /// </para>
     /// </remarks>
     public void Replay(FrameDelta delta, bool resolveSlots = false)
     {
@@ -712,19 +660,6 @@ public sealed partial class CommandStream
 
         if (resolveSlots)
             ResolveTrackedSlotsFromReplay();
-    }
-
-    private void ThrowIfSnapshotHasImmediateEntities()
-    {
-        for (var i = 0; i < _frozen.PendingBatchCount; i++)
-        {
-            // Cancelled immediate batches still advanced the source allocator;
-            // a placeholder delta cannot omit their Reserve+Release history.
-            if (_frozen.BatchEntities[i].Id >= 0)
-                throw new InvalidOperationException(
-                    "Snapshot() with DeferredEntities=true contains immediate entities. " +
-                    "Use Submit() / SubmitAndSnapshotAsync() for single-host real-id scenarios.");
-        }
     }
 
     /// <summary>
@@ -740,14 +675,13 @@ public sealed partial class CommandStream
     /// clients that must maintain id synchronization with the server.
     /// </para>
     /// <para>
-    /// Always produces a <b>real-id delta</b> —deferred placeholders are
-    /// resolved into the host's own ids before building the delta,
-    /// regardless of <see cref="DeferredEntities"/>. Mirror clients
-    /// replaying this delta must have an id allocator synchronized with
-    /// the server (e.g. by replaying every frame from frame 0). For
-    /// multi-host lockstep where each peer owns an independent world,
-    /// use <see cref="Snapshot"/> with
-    /// <see cref="DeferredEntities"/> set to <c>true</c> instead.
+    /// Always produces a <b>real-id delta</b>: on a placeholder stream the
+    /// placeholders are resolved into the host's own ids before building the
+    /// delta. Mirror clients replaying this delta must have an id allocator
+    /// synchronized with the server (e.g. by replaying every frame from frame 0).
+    /// For multi-host lockstep where each peer owns an independent world,
+    /// use <see cref="Snapshot"/> on a stream constructed with
+    /// <c>deferredEntities: true</c> instead.
     /// </para>
     /// <para>
     /// <b>Await the returned task before the next async submit.</b> The background
@@ -821,12 +755,12 @@ public sealed partial class CommandStream
     /// <see cref="Task"/> completes.
     /// </para>
     /// <para>
-    /// The delta always uses real (non-placeholder) entity ids, regardless of
-    /// <see cref="DeferredEntities"/>. Mirror clients replaying this delta must
+    /// The delta always uses real (non-placeholder) entity ids, whatever the
+    /// stream's entity-id mode. Mirror clients replaying this delta must
     /// have an id allocator synchronized with the server (e.g. by replaying
     /// every frame from frame 0). For multi-host lockstep where each peer owns
     /// an independent world, use <see cref="Snapshot"/> / <see cref="SnapshotInto"/>
-    /// with <see cref="DeferredEntities"/> set to <c>true</c> instead.
+    /// on a stream constructed with <c>deferredEntities: true</c> instead.
     /// </para>
     /// <para>
     /// <b>On failure, <paramref name="target"/> content is undefined.</b>

@@ -110,7 +110,7 @@ internal struct PartiallyOverlappingEntityOffsets
 public sealed class NestedEntityComponentTests
 {
     private static CommandStream MakeStream(World world) =>
-        new CommandStream(world) { DeferredEntities = true };
+        new CommandStream(world, deferredEntities: true);
 
     [Fact]
     public void Nested_record_real_entity_survives_add_set_submit()

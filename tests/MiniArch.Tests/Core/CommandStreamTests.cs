@@ -547,9 +547,8 @@ public sealed class CommandStreamTests
 
         using var world = new World();
         var entity = world.Create(new FrameBlob8K { Marker = -1 });
-        var stream = new CommandStream(world) { DeferredEntities = true };
+        var stream = new CommandStream(world, deferredEntities: true);
         _ = stream.Create();
-        stream.DeferredEntities = false;
         for (var i = 0; i < 2048; i++)
             stream.Set(entity, new FrameBlob8K { Marker = i });
 
@@ -615,7 +614,7 @@ public sealed class CommandStreamTests
             world.CreateEmpty();
 
         var value = new FrameBlob8K { Marker = 7 };
-        var stream = new CommandStream(world) { DeferredEntities = true };
+        var stream = new CommandStream(world, deferredEntities: true);
         for (var i = 0; i < fillerCount; i++)
         {
             var entity = world.Create(value);
@@ -2872,7 +2871,7 @@ public sealed class CommandStreamTests
     public void Contract_last_wins_superseded_placeholder_value_is_accepted()
     {
         using var world = new World();
-        var stream = new CommandStream(world) { DeferredEntities = true };
+        var stream = new CommandStream(world, deferredEntities: true);
 
         var owner = stream.Create();
         var supersededRef = stream.Create();
@@ -2906,7 +2905,23 @@ public sealed class DeferredCreateTests
     private readonly record struct Linked(int Extra, Entity Target);
 
     private static CommandStream MakeStream(World world) =>
-        new CommandStream(world) { DeferredEntities = true };
+        new CommandStream(world, deferredEntities: true);
+
+    [Fact]
+    public void Entity_id_mode_is_fixed_at_construction()
+    {
+        // A frame can never mix placeholder and real-id creates: the mode is a
+        // constructor argument held in a readonly field with no public setter.
+        Assert.Null(typeof(CommandStream).GetProperty("DeferredEntities"));
+        var field = typeof(CommandStream).GetField(
+            "_deferredEntities", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(field);
+        Assert.True(field!.IsInitOnly);
+
+        using var world = new World();
+        Assert.True(new CommandStream(world, deferredEntities: true).Create().IsPlaceholder);
+        Assert.False(new CommandStream(world).Create().IsPlaceholder);
+    }
 
     [Fact]
     public void Create_returns_placeholder()
@@ -3430,30 +3445,6 @@ public sealed class DeferredCreateTests
         Assert.Equal(source.CanonicalChecksum(), replica.CanonicalChecksum());
         Assert.Equal(source.CreateEmpty(), replica.CreateEmpty());
     }
-
-    [Fact]
-    public void BUG_real_id_snapshot_omits_cancelled_deferred_batches()
-    {
-        using var source = new World();
-        using var replica = new World();
-        var stream = MakeStream(source);
-
-        var cancelled = stream.Create();
-        stream.Destroy(cancelled);
-        var live = stream.Create();
-        stream.Add(live, new Health(42));
-
-        // Switching to real-id output resolves the live placeholder but must not
-        // invent an allocator event for the cancelled placeholder.
-        stream.DeferredEntities = false;
-        var delta = stream.Snapshot();
-        delta.Validate();
-
-        Assert.False(delta.HasEntity(cancelled));
-        new CommandStream(replica).Replay(delta);
-        Assert.Equal(1, replica.EntityCount);
-    }
-
     [Fact]
     public void BUG_cancelled_placeholder_in_superseded_pending_value_is_ignored()
     {
@@ -4123,7 +4114,7 @@ public sealed class HighComponentIdCommandStreamTests
     private static void RunLastWinsScenario()
     {
         using var world = new World();
-        var stream = new CommandStream(world) { DeferredEntities = true };
+        var stream = new CommandStream(world, deferredEntities: true);
         var owner = stream.Create();
         var supersededReference = stream.Create();
 

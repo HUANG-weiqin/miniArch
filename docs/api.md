@@ -273,7 +273,7 @@ appended to typed stores and consumed as one deterministic batch.
 | `SubmitAndSnapshotAsync()` | Submit synchronously and build a real-id delta in a worker; mandatory guards/budget run before handoff |
 | `SubmitAndSnapshotIntoAsync(FrameDelta)` | Reusable-target variant; after worker handoff, target content is undefined on failure |
 | `Clear()` | Discard recorded commands without applying |
-| `DeferredEntities` | Enable placeholder entity IDs for lockstep mode |
+| `new CommandStream(World, Boolean deferredEntities = false)` | Bind a stream to a world; `deferredEntities: true` fixes it to placeholder entity IDs for lockstep mode |
 
 **Rollback contract.** `CaptureState()` rejects outstanding real-id reservations, not every
 recorded frame. A successful `RestoreState()` invalidates any still-recorded frame from the old

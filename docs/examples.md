@@ -235,7 +235,7 @@ stream.Set(entity, new Position(42, 42));
 FrameDelta asyncDelta = await stream.SubmitAndSnapshotAsync();
 
 // For lockstep scenarios with placeholder entity IDs:
-var lockstep = new CommandStream(world) { DeferredEntities = true };
+var lockstep = new CommandStream(world, deferredEntities: true);
 var slot = lockstep.Track(lockstep.Create());
 lockstep.Add(slot.Value, new Health(100));
 lockstep.Submit();  // slot.Value auto-resolves from placeholder → real
@@ -260,7 +260,7 @@ var world = new World();
 world.Create(new Position(1, 2), new Health(100));
 
 // Record Set operations in deferred mode
-var stream = new CommandStream(world) { DeferredEntities = true };
+var stream = new CommandStream(world, deferredEntities: true);
 var slot = stream.Track(stream.Create());
 stream.Add(slot.Value, new Health(50));
 stream.Set(new Entity(0, 1), new Position(10, 20));
@@ -293,7 +293,7 @@ using MiniArch;
 using MiniArch.Core;
 
 var world = new World();
-var stream = new CommandStream(world) { DeferredEntities = true };
+var stream = new CommandStream(world, deferredEntities: true);
 
 // Track returns an EntitySlot that auto-resolves
 var slot = stream.Track(stream.Create());
@@ -319,7 +319,7 @@ using MiniArch;
 using MiniArch.Core;
 
 var world = new World();
-var stream = new CommandStream(world) { DeferredEntities = true };
+var stream = new CommandStream(world, deferredEntities: true);
 
 // Frame 1: create, track, submit — slot resolves from placeholder → real
 var slot = stream.Track(stream.Create());
@@ -357,7 +357,7 @@ using MiniArch.Core;
 
 // ── BUG: default resolveSlots: false leaves slot unresolved ──────────────
 var world = new World();
-var stream = new CommandStream(world) { DeferredEntities = true };
+var stream = new CommandStream(world, deferredEntities: true);
 
 var slot = stream.Track(stream.Create());
 stream.Add(slot.Value, new Health(100));
@@ -372,7 +372,7 @@ Console.WriteLine(slot.Value.Id);            // -1  — cannot use this to acces
 
 // ── FIX: pass resolveSlots: true on your own delta ────────────────────────
 var world2 = new World();
-var stream2 = new CommandStream(world2) { DeferredEntities = true };
+var stream2 = new CommandStream(world2, deferredEntities: true);
 
 var slot2 = stream2.Track(stream2.Create());
 stream2.Add(slot2.Value, new Health(100));
@@ -582,7 +582,7 @@ using MiniArch.Core;
 
 // ── Authority server ──────────────────────────────────────────────────
 var authority = new World();
-var authStream = new CommandStream(authority) { DeferredEntities = false };
+var authStream = new CommandStream(authority);
 var player = authStream.Create();
 authStream.Add(player, new Position(100, 200));
 
@@ -622,7 +622,7 @@ readonly record struct Position(float X, float Y);
 
 ## 16. P2P Lockstep Multi-Host
 
-Each peer owns an independent `World` + independent ID allocator. `DeferredEntities = true` makes `Create()` return **placeholder** entities (`Entity(-1, seq)`). Each peer `Snapshot`s a placeholder delta, exchanges deltas with all peers, then each replays every delta (including its own) in deterministic host-ID order.
+Each peer owns an independent `World` + independent ID allocator. A stream constructed with `deferredEntities: true` makes `Create()` return **placeholder** entities (`Entity(-1, seq)`). Each peer `Snapshot`s a placeholder delta, exchanges deltas with all peers, then each replays every delta (including its own) in deterministic host-ID order.
 
 ```csharp
 using MiniArch;
@@ -686,7 +686,7 @@ sealed class LockstepHost
     {
         HostId = hostId;
         World = new World();
-        Stream = new CommandStream(World) { DeferredEntities = true };
+        Stream = new CommandStream(World, deferredEntities: true);
     }
 }
 
@@ -694,7 +694,7 @@ readonly record struct PlayerTag(int HostId);
 readonly record struct Position(float X, float Y);
 ```
 
-> The **canonical lockstep pattern**: each host records with `DeferredEntities=true`, `Snapshot`s a placeholder delta, `Clear`s its stream, then `Replay`s every peer's delta (own + others) in a fixed order. Because each host maps `seq → local id` independently, there is no single point of failure and no id-sync protocol — the ECS guarantees deterministic entity IDs per host.
+> The **canonical lockstep pattern**: each host records on a `deferredEntities: true` stream, `Snapshot`s a placeholder delta, `Clear`s its stream, then `Replay`s every peer's delta (own + others) in a fixed order. Because each host maps `seq → local id` independently, there is no single point of failure and no id-sync protocol — the ECS guarantees deterministic entity IDs per host.
 
 ---
 
@@ -707,7 +707,7 @@ using MiniArch;
 using MiniArch.Core;
 
 var sourceWorld = new World();
-var stream = new CommandStream(sourceWorld) { DeferredEntities = true };
+var stream = new CommandStream(sourceWorld, deferredEntities: true);
 
 // Source records actions (never submits)
 var bullet = stream.Create();
@@ -807,7 +807,7 @@ using MiniArch.Core;
 using System.Runtime.InteropServices;
 
 var world = new World();
-var stream = new CommandStream(world) { DeferredEntities = true };
+var stream = new CommandStream(world, deferredEntities: true);
 
 // Create a target entity (returns placeholder)
 var target = stream.Create();
@@ -828,7 +828,7 @@ Console.WriteLine(world.Get<Position>(follow.Target)); // Position(500, 500)
 
 // ── Same thing with Replay (placeholder delta → resolved on every host) ──
 var peerWorld = new World();
-var peerStream = new CommandStream(peerWorld) { DeferredEntities = true };
+var peerStream = new CommandStream(peerWorld, deferredEntities: true);
 // ... same recording pattern ...
 // Snapshot → Replay → same auto-resolution ensures deterministic cross-references
 
@@ -848,7 +848,7 @@ readonly record struct Follow
 
 ## 20. Deferred Single-Entity Clone + Entity Reference
 
-`CommandStream.Clone(entity)` copies that entity's components into one new entity. With `DeferredEntities=true`, it returns a placeholder; component `Entity` references to that placeholder resolve when the stream is consumed.
+`CommandStream.Clone(entity)` copies that entity's components into one new entity. On a `deferredEntities: true` stream it returns a placeholder; component `Entity` references to that placeholder resolve when the stream is consumed.
 
 ```csharp
 using MiniArch;
@@ -856,7 +856,7 @@ using MiniArch.Core;
 
 var world = new World();
 var template = world.Create(new Position(500, 500), new Health(1000));
-var stream = new CommandStream(world) { DeferredEntities = true };
+var stream = new CommandStream(world, deferredEntities: true);
 
 var clone = stream.Clone(template);        // one pending entity, not a subtree
 var cloneSlot = stream.Track(clone);
@@ -886,7 +886,7 @@ using MiniArch;
 using MiniArch.Core;
 
 var world = new World();
-var stream = new CommandStream(world) { DeferredEntities = true };
+var stream = new CommandStream(world, deferredEntities: true);
 
 // ── Speculative creation + cancellation ───────────────────────────────
 var maybe = stream.Create();

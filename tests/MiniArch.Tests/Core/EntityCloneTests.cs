@@ -439,7 +439,7 @@ public sealed class CommandBufferCloneTests
         bool deferredEntities, int expectedDeltaCount)
     {
         using var world = new World();
-        var buffer = new CommandStream(world) { DeferredEntities = deferredEntities };
+        var buffer = new CommandStream(world, deferredEntities: deferredEntities);
 
         var source = buffer.Create();
         buffer.Add(source, new Position(1, 2));
@@ -528,7 +528,7 @@ public sealed class CommandBufferCloneTests
 
         // Replay path
         var world2 = new World();
-        var buffer2 = new CommandStream(world2) { DeferredEntities = true };
+        var buffer2 = new CommandStream(world2, deferredEntities: true);
         var src2 = buffer2.Create();
         buffer2.Add(src2, new Position(1, 2));
         buffer2.Clone(src2);
@@ -558,7 +558,7 @@ public sealed class CommandBufferCloneTests
 
         var world2 = new World();
         var src2 = world2.Create(new Position(1, 2), new Velocity(3, 4));
-        var buffer2 = new CommandStream(world2) { DeferredEntities = true };
+        var buffer2 = new CommandStream(world2, deferredEntities: true);
         buffer2.Remove<Position>(src2);
         buffer2.Clone(src2);
         var delta = buffer2.Snapshot();

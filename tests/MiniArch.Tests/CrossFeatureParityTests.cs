@@ -137,7 +137,7 @@ public sealed class CrossFeatureParityTests
     {
         // Use Track() to get auto-updating entity slots.
         var world = new World();
-        var stream = new CommandStream(world) { DeferredEntities = true };
+        var stream = new CommandStream(world, deferredEntities: true);
 
         var slotA = stream.Track(stream.Create());
         stream.Add(slotA.Value, new Position(1, 2));
@@ -170,7 +170,7 @@ public sealed class CrossFeatureParityTests
         // Snapshot creates placeholder delta for cross-world Replay.
         // Verify Replay into shadow works.
         var source = new World();
-        var stream = new CommandStream(source) { DeferredEntities = true };
+        var stream = new CommandStream(source, deferredEntities: true);
 
         var slotA = stream.Track(stream.Create());
         stream.Add(slotA.Value, new Health(42));
@@ -403,7 +403,7 @@ public sealed class CrossFeatureParityTests
     {
         // Use DeferredEntities=true with Track() for auto-updating handles.
         var source = new World();
-        var stream = new CommandStream(source) { DeferredEntities = true };
+        var stream = new CommandStream(source, deferredEntities: true);
 
         var slotParent = stream.Track(stream.Create());
         stream.Add(slotParent.Value, new Position(100, 200));
@@ -441,7 +441,7 @@ public sealed class CrossFeatureParityTests
     {
         // Track three independent pending entities.
         var source = new World();
-        var stream = new CommandStream(source) { DeferredEntities = true };
+        var stream = new CommandStream(source, deferredEntities: true);
 
         var slotRoot = stream.Track(stream.Create());
         var slotMid = stream.Track(stream.Create());

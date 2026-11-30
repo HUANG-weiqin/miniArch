@@ -13,7 +13,7 @@ public sealed class EntitySlotTests
 
     private static CommandStream MakeStream(World world, bool deferred = true)
     {
-        return new CommandStream(world) { DeferredEntities = deferred };
+        return new CommandStream(world, deferredEntities: deferred);
     }
 
     // ── Struct copy semantics ────────────────────────────────────
