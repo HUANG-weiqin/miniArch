@@ -46,6 +46,7 @@ public static class Program
             ("S13-FragmentedQueries", ()=>new MiniFragmentedQueries(),  ()=>new FrifloFragmentedQueries(),  ()=>new ArchFragmentedQueries()),
             ("S14-ParallelBulletHell",()=>new MiniParallelBulletHell(),()=>new FrifloParallelBulletHell(), ()=>new ArchParallelBulletHell()),
             ("S15-SeqBeatPar",        ()=>new MiniSeqBeatPar(),        ()=>new FrifloParallelBulletHell(), ()=>new ArchParallelBulletHell()),
+            ("S16-ParallelSkew",      ()=>new MiniParallelSkew(),      ()=>new FrifloParallelBulletHell(), ()=>new ArchParallelBulletHell()),
         };
 
         var scenarios = args.Length > 0
@@ -387,6 +388,38 @@ public sealed class MiniParallelBulletHell : IGameScenario
 {
     readonly World _w; readonly MiniArch.Query _q; ChunkAction _body; long _sum;
     public MiniParallelBulletHell(){_w=new World();for(int i=0;i<100000;i++)_w.Create(new Position(i,i),new Velocity(1,1));_q=_w.Query(new QueryDescription().With<Position>().With<Velocity>());_body=c=>{long local=0;var sp=c.GetSpan<Position>();var sv=c.GetSpan<Velocity>();int n=sp.Length;for(int i=0;i<n;i++)local+=sp[i].X*17+sp[i].Y*13+sv[i].VX*31+sv[i].VY*7;Interlocked.Add(ref _sum,local);};}
+    public void Warmup(int n){for(int i=0;i<n;i++)RunIteration();}public void Dispose(){}
+    [MethodImpl(MethodImplOptions.NoInlining)]public long RunIteration(){_sum=0;_q.ForEachChunkParallel(_body);return _sum;}
+}
+// ============================================================================
+// S16: ParallelSkew — S14's 100K rows plus 64 empty matching archetypes, so the
+// matched views outnumber the cores while one view holds every row. MiniArch only:
+// the Friflo/Arch rows rerun the unskewed S14 workload as a reference.
+// ============================================================================
+public sealed class MiniParallelSkew : IGameScenario
+{
+    readonly World _w; readonly MiniArch.Query _q; ChunkAction _body; long _sum;
+    public MiniParallelSkew()
+    {
+        _w = new World();
+        for (int i = 0; i < 100000; i++) _w.Create(new Position(i, i), new Velocity(1, 1));
+        // Each tag subset is one more matching archetype; destroying its only entity
+        // leaves the archetype matched but empty (archetypes are never removed).
+        for (int mask = 1; mask <= 64; mask++)
+        {
+            var e = _w.Create(new Position(0, 0), new Velocity(1, 1));
+            if ((mask & 1) != 0) _w.Add(e, new FragTag0(0));
+            if ((mask & 2) != 0) _w.Add(e, new FragTag1(0));
+            if ((mask & 4) != 0) _w.Add(e, new FragTag2(0));
+            if ((mask & 8) != 0) _w.Add(e, new FragTag3(0));
+            if ((mask & 16) != 0) _w.Add(e, new FragTag4(0));
+            if ((mask & 32) != 0) _w.Add(e, new FragTag5(0));
+            if ((mask & 64) != 0) _w.Add(e, new FragTag6(0));
+            _w.Destroy(e);
+        }
+        _q = _w.Query(new QueryDescription().With<Position>().With<Velocity>());
+        _body = c => { long local = 0; var sp = c.GetSpan<Position>(); var sv = c.GetSpan<Velocity>(); int n = sp.Length; for (int i = 0; i < n; i++) local += sp[i].X * 17 + sp[i].Y * 13 + sv[i].VX * 31 + sv[i].VY * 7; Interlocked.Add(ref _sum, local); };
+    }
     public void Warmup(int n){for(int i=0;i<n;i++)RunIteration();}public void Dispose(){}
     [MethodImpl(MethodImplOptions.NoInlining)]public long RunIteration(){_sum=0;_q.ForEachChunkParallel(_body);return _sum;}
 }
