@@ -367,9 +367,6 @@ public sealed class FrameDelta
         HashSet<Entity> terminal)
     {
         var compCount = decoder.ReadVarint();
-        if (compCount < 0)
-            throw new InvalidOperationException("Negative component count in Create op.");
-
         if (compCount == 0) return;
 
         var seenTypes = new HashSet<int>();
@@ -381,10 +378,6 @@ public sealed class FrameDelta
                     $"Duplicate component type id {typeId} in Create op.");
 
             var dataSize = decoder.ReadVarint();
-            if (dataSize < 0)
-                throw new InvalidOperationException(
-                    $"Negative data size for component type id {typeId}.");
-
             ValidateComponentSize(typeId, dataSize);
             var data = decoder.ReadBytes(dataSize);
             ValidateEmbeddedPlaceholders(new ComponentType(typeId), data, reserved, terminal);
@@ -742,8 +735,10 @@ public sealed class FrameDelta
 
         /// <summary>
         /// Reads a varint from the buffer at the current position and advances.
-        /// Throws if the varint is truncated (extends past end of buffer) or
-        /// malformed (exceeds 5 bytes / 32-bit range).
+        /// Returns a value in [0, int.MaxValue]; throws if the varint is truncated
+        /// (extends past end of buffer) or malformed (exceeds 5 bytes, or
+        /// encodes a value above int.MaxValue). Every count, size and length
+        /// the decoder reads therefore needs no separate negative check.
         /// </summary>
         public int ReadVarint()
         {
@@ -789,12 +784,11 @@ public sealed class FrameDelta
 
         /// <summary>
         /// Reads length bytes from the buffer without a length prefix.
+        /// Callers pass a <see cref="ReadVarint"/> result; any length beyond the
+        /// remaining bytes (a negative one included) throws as truncated.
         /// </summary>
         public ReadOnlySpan<byte> ReadBytes(int length)
         {
-            if (length < 0)
-                throw new InvalidOperationException(
-                    $"Invalid FrameDelta: negative byte length ({length}) at offset {_pos}.");
             if (length == 0) return ReadOnlySpan<byte>.Empty;
             if ((uint)length > (uint)(_end - _pos))
                 throw new InvalidOperationException(
@@ -812,9 +806,6 @@ public sealed class FrameDelta
         {
             ReadVarint(); // ComponentType
             var size = ReadVarint();
-            if (size < 0)
-                throw new InvalidOperationException(
-                    $"Invalid FrameDelta: negative data size ({size}) at offset {_pos}.");
             if ((uint)size > (uint)(_end - _pos))
                 throw new InvalidOperationException(
                     $"Truncated FrameDelta in SkipData at offset {_pos} " +
@@ -828,16 +819,10 @@ public sealed class FrameDelta
         public void SkipCreatePayload()
         {
             var count = ReadVarint();
-            if (count < 0)
-                throw new InvalidOperationException(
-                    $"Invalid FrameDelta: negative component count ({count}) at offset {_pos}.");
             for (var i = 0; i < count; i++)
             {
                 ReadVarint(); // type
                 var size = ReadVarint();
-                if (size < 0)
-                    throw new InvalidOperationException(
-                        $"Invalid FrameDelta: negative data size ({size}) in Create component at offset {_pos}.");
                 if ((uint)size > (uint)(_end - _pos))
                     throw new InvalidOperationException(
                         $"Truncated FrameDelta in SkipCreatePayload at offset {_pos} " +

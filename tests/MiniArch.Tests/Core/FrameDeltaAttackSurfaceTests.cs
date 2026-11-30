@@ -205,11 +205,10 @@ public sealed class FrameDeltaAttackSurfaceTests
         buf.AddRange(V(-1)); // compCount = -1
         var delta = new FrameDelta { _buffer = buf.ToArray(), _length = buf.Count, _opCount = 2 };
 
-        // ReadVarint catches the negative value from unsigned LEB128 encoding
-        // of -1 before the "Negative component count" check runs.
+        // ReadVarint rejects the unsigned LEB128 encoding of -1 (above int.MaxValue),
+        // so no decoded count is ever negative.
         var ex = Assert.Throws<InvalidOperationException>(() => delta.Validate());
-        Assert.True(ex.Message.Contains("Negative component count") || ex.Message.Contains("int.MaxValue"),
-            $"Expected message about 'Negative component count' or 'int.MaxValue', got: {ex.Message}");
+        Assert.Contains("int.MaxValue", ex.Message);
     }
 
     // ══════════════════════════════════════════════════════════
@@ -518,8 +517,9 @@ public sealed class FrameDeltaAttackSurfaceTests
     {
         var buf = new byte[64];
         var decoder = new FrameDelta.OpDecoder(buf, buf.Length, 0);
+        // A negative length is larger than any remaining span as unsigned.
         var ex = Assert.Throws<InvalidOperationException>(() => decoder.ReadBytes(-1));
-        Assert.Contains("negative", ex.Message);
+        Assert.Contains("insufficient data bytes", ex.Message);
     }
 
     [Fact]
@@ -529,11 +529,9 @@ public sealed class FrameDeltaAttackSurfaceTests
         buf.AddRange(V(1234)); // component type id
         buf.AddRange(V(-1));   // size = -1
         var decoder = new FrameDelta.OpDecoder(buf.ToArray(), buf.Count, 0);
-        // ReadVarint now catches negative values (from unsigned LEB128 of -1)
-        // at decode time rather than in SkipData. Both paths reject cleanly.
+        // ReadVarint rejects the unsigned LEB128 encoding of -1.
         var ex = Assert.Throws<InvalidOperationException>(() => decoder.SkipData());
-        Assert.True(ex.Message.Contains("negative") || ex.Message.Contains("int.MaxValue"),
-            $"Expected message about 'negative' or 'int.MaxValue', got: {ex.Message}");
+        Assert.Contains("int.MaxValue", ex.Message);
     }
 
     [Fact]
@@ -542,10 +540,9 @@ public sealed class FrameDeltaAttackSurfaceTests
         var buf = new System.Collections.Generic.List<byte>();
         buf.AddRange(V(-1)); // compCount = -1
         var decoder = new FrameDelta.OpDecoder(buf.ToArray(), buf.Count, 0);
-        // ReadVarint now catches the negative encoding earlier.
+        // ReadVarint rejects the unsigned LEB128 encoding of -1.
         var ex = Assert.Throws<InvalidOperationException>(() => decoder.SkipCreatePayload());
-        Assert.True(ex.Message.Contains("negative") || ex.Message.Contains("int.MaxValue"),
-            $"Expected message about 'negative' or 'int.MaxValue', got: {ex.Message}");
+        Assert.Contains("int.MaxValue", ex.Message);
     }
 
     [Fact]
@@ -556,11 +553,9 @@ public sealed class FrameDeltaAttackSurfaceTests
         buf.AddRange(V(42));  // component type
         buf.AddRange(V(-1));  // size = -1 (unsigned LEB128 exceeds int.MaxValue)
         var decoder = new FrameDelta.OpDecoder(buf.ToArray(), buf.Count, 0);
-        // ReadVarint now catches the negative encoding of -1 earlier,
-        // before SkipCreatePayload reaches its own negative check.
+        // ReadVarint rejects the unsigned LEB128 encoding of -1.
         var ex = Assert.Throws<InvalidOperationException>(() => decoder.SkipCreatePayload());
-        Assert.True(ex.Message.Contains("negative") || ex.Message.Contains("int.MaxValue"),
-            $"Expected message about 'negative' or 'int.MaxValue', got: {ex.Message}");
+        Assert.Contains("int.MaxValue", ex.Message);
     }
 
     // ══════════════════════════════════════════════════════════
