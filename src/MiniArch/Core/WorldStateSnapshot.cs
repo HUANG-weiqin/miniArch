@@ -7,8 +7,8 @@ namespace MiniArch.Core;
 /// recycled for the next capture, achieving <b>zero allocation in steady
 /// state</b>.
 /// <para/>
-/// Designed for GGPO-style frame rollback (60fps save/restore cycles at
-/// &lt;1000 entities). <b>NOT</b> for persistence or cross-process use:
+/// Designed for GGPO-style frame rollback (60fps save/restore cycles).
+/// <b>NOT</b> for persistence or cross-process use:
 /// it contains raw internal arrays (<c>EntityRecord[]</c> and archetype pointers)
 /// that are tied to the current process memory layout.
 /// <para/>

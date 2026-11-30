@@ -1180,8 +1180,9 @@ public sealed partial class World : IDisposable
     /// Multiple snapshots may be live simultaneously; each call returns an
     /// independent handle drawn from the world's pool. In steady state
     /// (warm pool sized to peak concurrent usage) this method allocates zero
-    /// GC memory. Suitable for GGPO-style 60fps frame save/restore cycles at
-    /// &lt;1000 entities, including rollback windows deeper than 1 frame.
+    /// GC memory. Suitable for GGPO-style 60fps frame save/restore cycles,
+    /// including rollback windows deeper than 1 frame. Cost grows with entity
+    /// slots plus live component rows; there is no fixed entity cap.
     /// Restore the returned lease, or dispose it when evicting an unconsumed
     /// checkpoint so its pooled payload can be reused.
     /// </summary>
