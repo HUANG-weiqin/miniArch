@@ -97,56 +97,32 @@ public sealed partial class World
 #endif
     }
 
+    /// <summary>
+    /// Moves a live entity to <paramref name="destination"/>: copies the columns
+    /// both archetypes share, swap-removes the source row and points the record
+    /// at the new row, which it returns. The caller writes any column the
+    /// destination adds. Nothing here can fail once the destination row exists,
+    /// so there is no rollback path.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int MoveEntityCore(
-        Entity entity,
-        EntityRecord sourceInfo,
-        Archetype destination)
+    private int MoveEntity(Entity entity, EntityRecord sourceInfo, Archetype destination)
     {
-        var destinationRowIndex = destination.AddEntity(entity);
-        try
-        {
-            destination.CopySharedComponentsFrom(sourceInfo.Archetype!, sourceInfo.RowIndex, destinationRowIndex);
-        }
-        catch
-        {
-            // Roll back the AddEntity so the destination archetype does not
-            // retain a phantom row with uninitialized component data. Without
-            // this rollback, an exception mid-migration would leave the entity
-            // present in both source and destination archetypes while the
-            // record still points at the source — an unrecoverable corruption.
-            destination.RemoveAt(destinationRowIndex, out _);
-            throw;
-        }
-        return destinationRowIndex;
-    }
+        var source = sourceInfo.Archetype!;
+        var row = destination.AddEntity(entity);
+        destination.CopySharedComponentsFrom(source, sourceInfo.RowIndex, row);
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void FinishMoveEntity(
-        Entity entity,
-        EntityRecord sourceInfo,
-        Archetype destination,
-        int destinationRowIndex)
-    {
-        var sourceArchetype = sourceInfo.Archetype!;
-        sourceArchetype.RemoveAt(sourceInfo.RowIndex, out var movedEntity);
-
+        source.RemoveAt(sourceInfo.RowIndex, out var movedEntity);
         if (movedEntity.IsValid)
         {
             ref var movedRecord = ref _records[movedEntity.Id];
-            movedRecord.Archetype = sourceArchetype;
+            movedRecord.Archetype = source;
             movedRecord.RowIndex = sourceInfo.RowIndex;
         }
 
         ref var record = ref _records[entity.Id];
         record.Archetype = destination;
-        record.RowIndex = destinationRowIndex;
-    }
-
-    private void MoveEntity(Entity entity, EntityRecord sourceInfo, Archetype destination)
-    {
-        var rowIdx = MoveEntityCore(entity, sourceInfo, destination);
-        FinishMoveEntity(entity, sourceInfo, destination, rowIdx);
+        record.RowIndex = row;
+        return row;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -160,50 +136,38 @@ public sealed partial class World
     internal void ApplyTypedAdd<T>(Entity entity, EntityRecord info, ComponentType componentType, in T component) where T : unmanaged
     {
         var archetype = info.Archetype!;
+        if (archetype.TryGetComponentIndex(componentType, out _))
+            ThrowAlreadyHasComponent(entity, componentType);
 
-        if (archetype.TryGetComponentIndex(componentType, out var existingIdx))
-        {
-            throw new InvalidOperationException(
-                $"Entity {entity} already has component type {componentType.Value}. " +
-                "Use Set<T> to overwrite, or remove the component first.");
-        }
+        var destination = GetOrCreateAddDestination(archetype, componentType);
+        var column = destination.GetComponentIndex(componentType);
+        var row = MoveEntity(entity, info, destination);
+        destination.SetComponentAtTyped(column, row, in component);
+    }
 
-        if (!archetype.TryGetAddDestination(componentType, out var destination))
-        {
-            var destinationSignature = archetype.Signature.Add(componentType);
-            destination = GetOrCreateArchetype(destinationSignature);
-            archetype.CacheAddDestination(componentType, destination);
-            destination!.CacheRemoveDestination(componentType, archetype);
-        }
-
-        var sourceArchetype = info.Archetype!;
-
-        var rowIdx = MoveEntityCore(entity, info, destination!);
-        try
-        {
-            destination!.SetComponentAtTyped(destination.GetComponentIndex(componentType), rowIdx, in component);
-        }
-        catch
-        {
-            destination!.RemoveAt(rowIdx, out _);
-            throw;
-        }
-        FinishMoveEntity(entity, info, destination!, rowIdx);
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowAlreadyHasComponent(Entity entity, ComponentType componentType)
+    {
+        throw new InvalidOperationException(
+            $"Entity {entity} already has component type {componentType.Value}. " +
+            "Use Set<T> to overwrite, or remove the component first.");
     }
 
     // Raw-byte paths: ReplayCore dispatches Add/Set ops here.
     internal unsafe void ApplyRawAdd(Entity entity, EntityRecord info, ComponentType componentType, byte* source)
     {
         var archetype = info.Archetype!;
-        if (archetype.TryGetComponentIndex(componentType, out var existingColIdx))
+        if (archetype.TryGetComponentIndex(componentType, out _))
         {
             throw new InvalidOperationException(
                 $"Replay Add: entity {entity} already has component type {componentType.Value}. " +
                 "The delta is invalid — use Set for overwrites, not Add.");
         }
 
-        var destination = GetOrCreateAddDestinationArchetype(archetype, componentType);
-        MoveEntityFromBytes(entity, info, destination, componentType, source);
+        var destination = GetOrCreateAddDestination(archetype, componentType);
+        var column = destination.GetComponentIndex(componentType);
+        var row = MoveEntity(entity, info, destination);
+        destination.WriteComponentRaw(column, row, source);
     }
 
     internal static unsafe void ApplyRawSet(Entity entity, EntityRecord info, ComponentType componentType, byte* source)
@@ -219,37 +183,27 @@ public sealed partial class World
         archetype.WriteComponentRaw(componentIndex, info.RowIndex, source);
     }
 
-    private unsafe void MoveEntityFromBytes(
-        Entity entity,
-        EntityRecord sourceInfo,
-        Archetype destination,
-        ComponentType componentType,
-        byte* source)
+    // Edge-cache hit stays inline; the first transition per edge creates the
+    // destination archetype out of line.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Archetype GetOrCreateAddDestination(Archetype source, ComponentType componentType) =>
+        source.TryGetAddDestination(componentType, out var destination)
+            ? destination!
+            : CreateAddDestination(source, componentType);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private Archetype CreateAddDestination(Archetype source, ComponentType componentType)
     {
-        var sourceArchetype = sourceInfo.Archetype!;
-        var rowIdx = MoveEntityCore(entity, sourceInfo, destination);
-        try
-        {
-            var columnIndex = destination.GetComponentIndex(componentType);
-            destination.WriteComponentRaw(columnIndex, rowIdx, source);
-        }
-        catch
-        {
-            destination.RemoveAt(rowIdx, out _);
-            throw;
-        }
-        FinishMoveEntity(entity, sourceInfo, destination, rowIdx);
+        var destination = GetOrCreateArchetype(source.Signature.Add(componentType));
+        source.CacheEdge(componentType, destination);
+        return destination;
     }
 
-    private Archetype GetOrCreateAddDestinationArchetype(Archetype source, ComponentType componentType)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private Archetype CreateRemoveDestination(Archetype source, ComponentType componentType)
     {
-        if (source.TryGetAddDestination(componentType, out var destination))
-            return destination!;
-
-        var destinationSignature = source.Signature.Add(componentType);
-        destination = GetOrCreateArchetype(destinationSignature);
-        source.CacheAddDestination(componentType, destination);
-        destination.CacheRemoveDestination(componentType, source);
+        var destination = GetOrCreateArchetype(source.Signature.Remove(componentType));
+        destination.CacheEdge(componentType, source);
         return destination;
     }
 
@@ -262,21 +216,12 @@ public sealed partial class World
     internal void RemoveBoxed(Entity entity, EntityRecord info, ComponentType componentType)
     {
         var archetype = info.Archetype!;
-
         if (!archetype.TryGetComponentIndex(componentType, out _))
-        {
             return;
-        }
 
         if (!archetype.TryGetRemoveDestination(componentType, out var destination))
-        {
-            var destinationSignature = archetype.Signature.Remove(componentType);
-            destination = GetOrCreateArchetype(destinationSignature);
-            archetype.CacheRemoveDestination(componentType, destination);
-            destination!.CacheAddDestination(componentType, archetype);
-        }
+            destination = CreateRemoveDestination(archetype, componentType);
 
         MoveEntity(entity, info, destination!);
     }
-
 }

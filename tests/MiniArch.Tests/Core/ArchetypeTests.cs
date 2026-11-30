@@ -141,6 +141,34 @@ public sealed class ArchetypeTests
     }
 
     [Fact]
+    public void First_add_or_remove_caches_the_edge_in_both_directions()
+    {
+        var world = new World();
+        var added = world.CreateEmpty();
+        Assert.True(world.TryGetLocation(added, out var empty));
+        world.Add(added, new Health(1));
+        Assert.True(world.TryGetLocation(added, out var withHealth));
+        var health = Component<Health>.ComponentType;
+
+        Assert.True(empty.Archetype!.TryGetAddDestination(health, out var addDestination));
+        Assert.Same(withHealth.Archetype, addDestination);
+        Assert.True(withHealth.Archetype!.TryGetRemoveDestination(health, out var removeDestination));
+        Assert.Same(empty.Archetype, removeDestination);
+
+        // The remove direction creates the edge the same way.
+        var removed = world.Create(new Position(1, 1), new Velocity(2, 2));
+        Assert.True(world.TryGetLocation(removed, out var both));
+        world.Remove<Velocity>(removed);
+        Assert.True(world.TryGetLocation(removed, out var positionOnly));
+        var velocity = Component<Velocity>.ComponentType;
+
+        Assert.True(both.Archetype!.TryGetRemoveDestination(velocity, out removeDestination));
+        Assert.Same(positionOnly.Archetype, removeDestination);
+        Assert.True(positionOnly.Archetype!.TryGetAddDestination(velocity, out addDestination));
+        Assert.Same(both.Archetype, addDestination);
+    }
+
+    [Fact]
     public void Transition_edges_handle_late_registered_component_ids()
     {
         var world = new World();

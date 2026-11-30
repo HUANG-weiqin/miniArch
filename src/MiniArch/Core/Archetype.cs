@@ -107,10 +107,18 @@ internal sealed partial class Archetype
         TryGetCached(_addDestinationCache, component, out destination);
     internal bool TryGetRemoveDestination(ComponentType component, out Archetype? destination) =>
         TryGetCached(_removeDestinationCache, component, out destination);
-    internal void CacheAddDestination(ComponentType component, Archetype destination) =>
-        CacheWrite(ref _addDestinationCache, component, destination);
-    internal void CacheRemoveDestination(ComponentType component, Archetype destination) =>
-        CacheWrite(ref _removeDestinationCache, component, destination);
+
+    /// <summary>
+    /// Caches the transition between this archetype and
+    /// <paramref name="withComponent"/> (this signature plus
+    /// <paramref name="component"/>) in both directions: adding
+    /// <paramref name="component"/> here leads there, removing it there leads here.
+    /// </summary>
+    internal void CacheEdge(ComponentType component, Archetype withComponent)
+    {
+        CacheWrite(ref _addDestinationCache, component, withComponent);
+        CacheWrite(ref withComponent._removeDestinationCache, component, this);
+    }
 
     private static bool TryGetCached(Archetype?[] cache, ComponentType component, out Archetype? destination)
     {
