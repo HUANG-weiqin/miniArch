@@ -284,7 +284,7 @@ public sealed class ComponentBucketQueryTests
     [Fact]
     public void Get_preflights_later_component_chunks_before_writing()
     {
-        using var world = new World(chunkCapacity: 2);
+        using var world = new World(initialArchetypeCapacity: 2);
         var key = new Entity(100, 1);
         for (var i = 0; i < 33; i++)
             world.Create(new Entity(100 + i, 1), default(LargeRow));

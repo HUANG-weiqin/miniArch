@@ -373,11 +373,11 @@ public sealed class WorldDiffTests
     [Fact]
     public void Chunked_archetype_component_value_diff_detected()
     {
-        var worldA = new World(chunkCapacity: 2);
+        var worldA = new World(initialArchetypeCapacity: 2);
         for (var i = 0; i < 20; i++)
             worldA.Create<Position>(new Position(i, i * 10));
 
-        var worldB = new World(chunkCapacity: 2);
+        var worldB = new World(initialArchetypeCapacity: 2);
         for (var i = 0; i < 19; i++)
             worldB.Create<Position>(new Position(i, i * 10));
         worldB.Create<Position>(new Position(999, 999));

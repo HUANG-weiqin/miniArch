@@ -12,7 +12,7 @@ public sealed class WorldCloneTests
     [Fact]
     public void Clone_preserves_entity_metadata_values_and_archetype_membership()
     {
-        var world = new World(chunkCapacity: 2);
+        var world = new World(initialArchetypeCapacity: 2);
 
         var first = world.CreateEmpty();
         var second = world.CreateEmpty();
@@ -48,7 +48,7 @@ public sealed class WorldCloneTests
     [Fact]
     public void Clone_preserves_multiple_archetypes_and_multiple_chunks()
     {
-        var world = new World(chunkCapacity: 2);
+        var world = new World(initialArchetypeCapacity: 2);
 
         var positionOnly = new Entity[3];
         var moving = new Entity[3];
@@ -149,7 +149,7 @@ public sealed class WorldCloneTests
     [Fact]
     public void Clone_produces_independent_copy()
     {
-        var world = new World(chunkCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4);
         var entity = world.CreateEmpty();
         world.Add(entity, new Position(1, 2));
 
@@ -207,14 +207,14 @@ public sealed class WorldCloneTests
 
     // BUG ( witness for ReserveRows deadlock, via the public World.Clone API ):
     // Clone() calls dstArch.ReserveRows(entities.Length) on a freshly created
-    // archetype whose _capacity == chunkCapacity (default 128). For a component
-    // large enough that _segmentCapacity <= chunkCapacity, the first
+    // archetype whose _capacity == initialArchetypeCapacity (default 128). For a component
+    // large enough that _segmentCapacity <= initialArchetypeCapacity, the first
     // EnsureCapacity inside ReserveRows promotes the archetype to chunked and
     // GrowChunked creates multiple empty tail segments. ReserveRows only fills
     // the LAST segment and deadlocks once it is full.
     //
     // Here Component16k (16384 bytes) → _segmentCapacity = 128. With the default
-    // chunkCapacity of 128, _capacity * 2 (256) > _segmentCapacity (128) triggers
+    // initialArchetypeCapacity of 128, _capacity * 2 (256) > _segmentCapacity (128) triggers
     // promotion. Cloning an archetype holding 200 (> 128) such entities hangs.
     //
     // Same root cause as ArchetypeTests.BUG_reserverows_deadlocks_when_promotion_creates_multiple_empty_segments;
@@ -250,7 +250,7 @@ public sealed class WorldCloneTests
     [Fact]
     public void Clone_preserves_chunked_archetype_data()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
 
         // Create entities, force the archetype to be chunked
         for (var i = 0; i < 20; i++)

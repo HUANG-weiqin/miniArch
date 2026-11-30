@@ -75,7 +75,7 @@ public sealed class TrickyEdgeCaseTests
     [Fact]
     public void Create_many_then_selective_destroy_then_create_single_verifies_free_list_correctness()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 100);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 100);
         var batch = new Entity[100];
         for (var i = 0; i < batch.Length; i++)
         {
@@ -318,7 +318,7 @@ public sealed class TrickyEdgeCaseTests
     [Fact]
     public void Default_foreach_entity_count_matches_advanced_chunk_count()
     {
-        var world = new World(chunkCapacity: 3);
+        var world = new World(initialArchetypeCapacity: 3);
         for (var i = 0; i < 10; i++)
         {
             var entity = world.CreateEmpty();
@@ -365,7 +365,7 @@ public sealed class TrickyEdgeCaseTests
     [Fact]
     public void Query_across_chunk_boundaries_integrity()
     {
-        var world = new World(chunkCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4);
         var entities = new Entity[10];
         for (var i = 0; i < entities.Length; i++)
         {
@@ -430,7 +430,7 @@ public sealed class TrickyEdgeCaseTests
     [Fact]
     public void Entities_spread_across_chunk_boundaries_preserve_set_values()
     {
-        var world = new World(chunkCapacity: 3);
+        var world = new World(initialArchetypeCapacity: 3);
         var entities = new Entity[10];
         var expectedValues = new Dictionary<int, Position>();
 
@@ -456,7 +456,7 @@ public sealed class TrickyEdgeCaseTests
     [Fact]
     public void Chunk_span_contracts_after_entity_removal()
     {
-        var world = new World(chunkCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4);
         var entities = new Entity[4];
         for (var i = 0; i < entities.Length; i++)
         {
@@ -485,7 +485,7 @@ public sealed class TrickyEdgeCaseTests
     [Fact]
     public void Entity_migration_between_chunks_preserves_components()
     {
-        var world = new World(chunkCapacity: 2);
+        var world = new World(initialArchetypeCapacity: 2);
         var a = world.Create(new Position(1, 2));
         var b = world.Create(new Position(3, 4));
         var c = world.Create(new Position(5, 6));
@@ -573,9 +573,9 @@ public sealed class TrickyEdgeCaseTests
     }
 
     [Fact]
-    public void World_chunkCapacity_one_works_correctly()
+    public void World_initialArchetypeCapacity_one_works_correctly()
     {
-        var world = new World(chunkCapacity: 1);
+        var world = new World(initialArchetypeCapacity: 1);
         var entities = new Entity[10];
         for (var i = 0; i < entities.Length; i++)
         {

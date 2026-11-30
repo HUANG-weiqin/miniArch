@@ -5,7 +5,7 @@ internal static class WorldClone
     public static World Clone(World source)
     {
         var entitySlotCount = source.EntitySlotCount;
-        var target = new World(source.ChunkCapacity, entityCapacity: 0);
+        var target = new World(source.InitialArchetypeCapacity, entityCapacity: 0);
         target.InitializeSnapshotSlots(entitySlotCount);
 
         var sourceRecords = source.EntityRecords;

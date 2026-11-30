@@ -103,8 +103,8 @@ public sealed class V5FormatSentinelTests
     /// </summary>
     private static World BuildFixture(out List<Entity> live)
     {
-        // chunkCapacity is persisted, and 4 forces multi-segment archetypes.
-        var world = new World(chunkCapacity: 4);
+        // initialArchetypeCapacity is persisted in the v5 header.
+        var world = new World(initialArchetypeCapacity: 4);
         live = [];
 
         // Archetype {Scalars}: created first, so runtime component ids do not

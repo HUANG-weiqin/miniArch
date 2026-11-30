@@ -53,8 +53,8 @@ public sealed class CommandStreamTests
     [Fact]
     public unsafe void Homogeneous_pending_run_preserves_direct_create_chunk_layout()
     {
-        using var expectedWorld = new World(chunkCapacity: 16, entityCapacity: 4);
-        using var actualWorld = new World(chunkCapacity: 16, entityCapacity: 4);
+        using var expectedWorld = new World(initialArchetypeCapacity: 16, entityCapacity: 4);
+        using var actualWorld = new World(initialArchetypeCapacity: 16, entityCapacity: 4);
         var stream = new CommandStream(actualWorld);
 
         for (var i = 0; i < 257; i++)

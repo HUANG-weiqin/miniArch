@@ -34,7 +34,7 @@ public sealed class ChangeTrackingSnapshotTests
     [Fact]
     public void Snapshot_does_not_carry_transition_watch()
     {
-        var world = new World(chunkCapacity: 2);
+        var world = new World(initialArchetypeCapacity: 2);
         var watch = world.Watch<TransitionRecorder>(new QueryDescription().With<Position>());
         watch.Handler = new TransitionRecorder(0);
         watch.Snapshot(world);
@@ -59,7 +59,7 @@ public sealed class ChangeTrackingSnapshotTests
     [Fact]
     public void RestoreState_preserves_watch_for_post_restore_mutations()
     {
-        var world = new World(chunkCapacity: 2);
+        var world = new World(initialArchetypeCapacity: 2);
         var watch = world.Watch<TransitionRecorder>(new QueryDescription().With<Position>());
         watch.Handler = new TransitionRecorder(0);
         var snapshot = world.CaptureState();

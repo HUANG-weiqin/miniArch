@@ -57,7 +57,7 @@ public sealed class QueryTests
     [Fact]
     public void Archetype_iteration_visits_each_matching_archetype_exactly_once()
     {
-        var world = new World(chunkCapacity: 1);
+        var world = new World(initialArchetypeCapacity: 1);
         var description = new QueryDescription().With<Position>();
         var first = world.CreateEmpty();
         var second = world.CreateEmpty();
@@ -82,7 +82,7 @@ public sealed class QueryTests
     [Fact]
     public void Query_exposes_the_same_matching_archetypes_as_chunk_enumeration()
     {
-        var world = new World(chunkCapacity: 1);
+        var world = new World(initialArchetypeCapacity: 1);
         var description = new QueryDescription().With<Position>();
         for (var i = 0; i < 3; i++)
         {
@@ -106,7 +106,7 @@ public sealed class QueryTests
     [Fact]
     public void Query_exposes_the_same_matching_archetypes_as_span()
     {
-        var world = new World(chunkCapacity: 1);
+        var world = new World(initialArchetypeCapacity: 1);
         var description = new QueryDescription().With<Position>();
 
         var first = world.Create(new Position(1, 1));
@@ -124,7 +124,7 @@ public sealed class QueryTests
     [Fact]
     public void Archetype_is_the_single_storage_block()
     {
-        var world = new World(chunkCapacity: 1);
+        var world = new World(initialArchetypeCapacity: 1);
         _ = world.Create(new Position(1, 1));
         _ = world.Create(new Position(2, 2));
         var description = new QueryDescription().With<Position>();
@@ -230,7 +230,7 @@ public sealed class QueryTests
     [Fact]
     public void Matching_archetypes_refresh_when_world_changes()
     {
-        var world = new World(chunkCapacity: 1);
+        var world = new World(initialArchetypeCapacity: 1);
         var first = world.CreateEmpty();
         world.Add(first, new Position(1, 1));
         var description = new QueryDescription().With<Position>();
@@ -408,7 +408,7 @@ public sealed class QueryTests
 
     private static World CreateWorldWithMatchingEntities()
     {
-        var world = new World(chunkCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4);
 
         for (var i = 0; i < 6; i++)
         {
@@ -524,7 +524,7 @@ public sealed class QueryTests
     [Fact]
     public void Component_row_wise_and_span_checksums_are_equivalent()
     {
-        var world = new World(chunkCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4);
         for (var i = 0; i < 6; i++)
         {
             var entity = world.CreateEmpty();
@@ -546,7 +546,7 @@ public sealed class QueryTests
     [Fact]
     public void Component_row_wise_checksum_is_stable_across_iterations()
     {
-        var world = new World(chunkCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4);
         for (var i = 0; i < 6; i++)
         {
             var entity = world.CreateEmpty();
@@ -568,7 +568,7 @@ public sealed class QueryTests
     [Fact]
     public void Component_span_checksum_is_stable_across_iterations()
     {
-        var world = new World(chunkCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4);
         for (var i = 0; i < 6; i++)
         {
             var entity = world.CreateEmpty();

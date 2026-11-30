@@ -284,7 +284,7 @@ public sealed class ArchetypeTests
     [Fact]
     public void Chunked_mode_works_with_world_operations()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
         var description = new QueryDescription().With<Position>();
         var entities = new Entity[150];
         for (var i = 0; i < 150; i++)
@@ -332,7 +332,7 @@ public sealed class ArchetypeTests
     [Fact]
     public void Chunked_mode_queries_return_correct_data()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
         for (var i = 0; i < 200; i++)
             world.Create(new Position(i, i), new Velocity(i * 2, i * 2));
 
@@ -460,7 +460,7 @@ public sealed class ArchetypeTests
     [Fact]
     public void Chunked_mode_query_refreshes_after_segment_growth()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
         var entity = world.Create(new Position(1, 1));
 
         // Get the archetype and force it chunked, then add a segment
@@ -525,7 +525,7 @@ public sealed class ArchetypeTests
     [Fact]
     public void Chunked_mode_get_chunks_returns_one_view_per_segment()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
         var entity = world.Create(new Position(1, 1));
         Assert.True(world.TryGetLocation(entity, out var info));
         var arch = info.Archetype!;
@@ -563,7 +563,7 @@ public sealed class ArchetypeTests
     [Fact]
     public void Chunked_mode_query_enumerates_all_entities()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
         var entity = world.Create(new Position(1, 1));
         Assert.True(world.TryGetLocation(entity, out var info));
         var arch = info.Archetype!;
@@ -1801,7 +1801,7 @@ public sealed class ArchetypeTests
     [Fact]
     public void ChunkView_after_segment_growth_returns_valid_spans()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
         var desc = new QueryDescription().With<Position>();
 
         // Create entity, force chunked, create more entities
@@ -1971,7 +1971,7 @@ public sealed class ArchetypeTests
     [Fact]
     public void CaptureState_on_chunked_archetype_with_removals()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
         var entities = new List<Entity>();
 
         // Create entities, promote to chunked, then remove some
@@ -2031,7 +2031,7 @@ public sealed class ArchetypeTests
     [Fact]
     public void CaptureState_restoreState_mixed_modes()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
 
         // All 205 entities share the same Position-only archetype.
         // Position segCap=262144, so 205 entities never promote naturally.

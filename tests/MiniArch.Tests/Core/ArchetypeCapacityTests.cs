@@ -20,14 +20,14 @@ public sealed class ArchetypeCapacityTests
         public fixed byte Pad[2044];
     }
 
-    // BUG: the archetype constructor allocated World.chunkCapacity rows of flat
-    // storage without clamping to one segment. With chunkCapacity = 1 << 20 a
+    // BUG: the archetype constructor allocated initialArchetypeCapacity rows of flat
+    // storage without clamping to one segment. With 1 << 20 rows a
     // 2048-byte component overflowed the checked column-size product on the
     // first Create, although chunked storage holds it in 1024-row segments.
     [Fact]
-    public void BUG_max_chunk_capacity_world_creates_entity_with_2048_byte_component()
+    public void BUG_max_initial_archetype_capacity_world_creates_entity_with_2048_byte_component()
     {
-        using var world = new World(chunkCapacity: 1 << 20);
+        using var world = new World(initialArchetypeCapacity: 1 << 20);
 
         var entity = world.Create(new Component2048 { Value = 7 });
 
@@ -35,14 +35,14 @@ public sealed class ArchetypeCapacityTests
     }
 
     // BUG: the same unclamped constructor capacity made one 8-byte entity cost
-    // chunkCapacity rows (16 MB at 1 << 20) instead of at most one segment.
+    // initialArchetypeCapacity rows (16 MB at 1 << 20) instead of at most one segment.
     [Fact]
-    public void BUG_first_create_with_max_chunk_capacity_allocates_at_most_one_segment()
+    public void BUG_first_create_with_max_initial_archetype_capacity_allocates_at_most_one_segment()
     {
-        using (var warm = new World(chunkCapacity: 1 << 20))
+        using (var warm = new World(initialArchetypeCapacity: 1 << 20))
             warm.Create(new Position(1, 2));
 
-        using var world = new World(chunkCapacity: 1 << 20);
+        using var world = new World(initialArchetypeCapacity: 1 << 20);
         var before = GC.GetAllocatedBytesForCurrentThread();
         var entity = world.Create(new Position(1, 2));
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;

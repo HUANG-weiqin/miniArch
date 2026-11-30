@@ -32,8 +32,8 @@
 | `CaptureState()` | Save mutable state into an opaque handle for in-place rollback |
 | `RestoreState(WorldStateSnapshot)` | Revert world to a previously captured state |
 | `EntityCount` | Property: number of alive entities (O(1)) |
-| `Checksum()` | SHA-256 rollback/lockstep projection: slot versions, then non-empty archetypes in physical row order (entity ids and field values); excludes chunk capacity, empty archetypes and the free list |
-| `CanonicalChecksum()` | SHA-256 over the exact v5 `WorldSnapshot.Save` payload without its CRC trailer: chunk capacity, slot versions, non-empty archetypes and their schemas, ordered free list |
+| `Checksum()` | SHA-256 rollback/lockstep projection: slot versions, then non-empty archetypes in physical row order (entity ids and field values); excludes the initial archetype capacity, empty archetypes and the free list |
+| `CanonicalChecksum()` | SHA-256 over the exact v5 `WorldSnapshot.Save` payload without its CRC trailer: initial archetype capacity, slot versions, non-empty archetypes and their schemas, ordered free list |
 | `GetArchetypeStats()` | Returns per-archetype statistics |
 | `Dispose()` | Release resources |
 
@@ -387,7 +387,7 @@ canonical field shape must match the local component type.
 The canonical payload describes **non-empty archetypes only**: an archetype left empty by
 `Destroy` or by `RestoreState` contributes neither an archetype entry nor a schema entry, so
 two worlds that differ only by such leftovers produce the same `CanonicalChecksum()` and the
-same `Save` bytes. Chunk capacity, every slot version, a hierarchy-count field fixed at zero,
+same `Save` bytes. The initial archetype capacity, every slot version, a hierarchy-count field fixed at zero,
 and the ordered free list are still part of the payload. Older v5 files with a zero hierarchy
 count remain readable; files with nonzero hierarchy counts are rejected rather than silently
 losing relations. Older FrameDelta `0x04`/`0x05` relationship operations are likewise rejected

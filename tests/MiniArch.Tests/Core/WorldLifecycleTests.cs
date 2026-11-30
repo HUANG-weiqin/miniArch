@@ -29,9 +29,9 @@ public sealed class WorldLifecycleTests
     private readonly record struct C16(int Value);
 
     [Fact]
-    public void BUG_single_byte_archetype_promotes_past_chunk_capacity()
+    public void BUG_single_byte_archetype_grows_past_initial_capacity()
     {
-        using var world = new World(chunkCapacity: 128);
+        using var world = new World(initialArchetypeCapacity: 128);
         var entities = new Entity[129];
 
         for (var i = 0; i < entities.Length; i++)
@@ -46,9 +46,9 @@ public sealed class WorldLifecycleTests
     }
 
     [Fact]
-    public void BUG_bool_archetype_promotes_past_chunk_capacity()
+    public void BUG_bool_archetype_grows_past_initial_capacity()
     {
-        using var world = new World(chunkCapacity: 128);
+        using var world = new World(initialArchetypeCapacity: 128);
         var entities = new Entity[129];
 
         for (var i = 0; i < entities.Length; i++)
@@ -63,9 +63,9 @@ public sealed class WorldLifecycleTests
     }
 
     [Fact]
-    public void BUG_single_byte_tag_archetype_promotes_past_chunk_capacity()
+    public void BUG_single_byte_tag_archetype_grows_past_initial_capacity()
     {
-        using var world = new World(chunkCapacity: 128);
+        using var world = new World(initialArchetypeCapacity: 128);
         var entities = new Entity[129];
 
         for (var i = 0; i < entities.Length; i++)
@@ -234,7 +234,7 @@ public sealed class WorldLifecycleTests
     }
 
     [Fact]
-    public void Default_world_scales_chunk_capacity_for_dense_component_archetypes()
+    public void Default_world_keeps_dense_component_rows_in_one_chunk()
     {
         var world = new World();
 
@@ -243,26 +243,28 @@ public sealed class WorldLifecycleTests
             world.Create(new Position(i, i + 1), new Velocity(i + 2, i + 3));
         }
 
-        var query = CreateQuery<Position, Velocity>(world);
+        var chunks = CreateQuery<Position, Velocity>(world).GetChunkViewSpan();
 
-        Assert.Single(query.GetArchetypeSpan().ToArray());
-        Assert.Equal(1, query.GetArchetypeSpan().Length);
+        Assert.Equal(1, chunks.Length);
+        Assert.Equal(256, chunks[0].Count);
     }
 
+    // The initial archetype capacity sizes the first allocation only; chunk
+    // size comes from component sizes, so outgrowing it does not split a chunk.
     [Fact]
-    public void Explicit_chunk_capacity_keeps_fixed_chunk_boundaries()
+    public void Outgrowing_the_initial_archetype_capacity_keeps_one_chunk()
     {
-        var world = new World(chunkCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4);
 
         for (var i = 0; i < 5; i++)
         {
             world.Create(new Position(i, i + 1), new Velocity(i + 2, i + 3));
         }
 
-        var query = CreateQuery<Position, Velocity>(world);
+        var chunks = CreateQuery<Position, Velocity>(world).GetChunkViewSpan();
 
-        Assert.Single(query.GetArchetypeSpan().ToArray());
-        Assert.Equal(1, query.GetArchetypeSpan().Length);
+        Assert.Equal(1, chunks.Length);
+        Assert.Equal(5, chunks[0].Count);
     }
 
     private static MiniQueryCache CreateQuery<T>(World world) where T : unmanaged
@@ -512,7 +514,7 @@ public sealed class WorldLifecycleTests
         RunOnDedicatedThread(() =>
         {
             const int EntityCount = 256;
-            var world = new World(chunkCapacity: EntityCount + 1, entityCapacity: EntityCount + 1);
+            var world = new World(initialArchetypeCapacity: EntityCount + 1, entityCapacity: EntityCount + 1);
             world.EnsureCapacity(EntityCount + 1);
             world.Create(new Position(-1, -1), new Velocity(-2, -2));
 
@@ -566,7 +568,7 @@ public sealed class WorldLifecycleTests
 
     private static World BuildDestroyProofWorld(out Entity[] entities)
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 32);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 32);
 
         var root = world.Create(new Position(1, 10));
         var child = world.Create(new Velocity(2, 20));
@@ -612,7 +614,7 @@ public sealed class WorldLifecycleTests
 
     private static World BuildFlatPositionWorld(out Entity[] positions)
     {
-        var world = new World(chunkCapacity: 128, entityCapacity: 64);
+        var world = new World(initialArchetypeCapacity: 128, entityCapacity: 64);
         positions = new Entity[32];
         for (var i = 0; i < positions.Length; i++)
             positions[i] = world.Create(new Position(i, i * 10));
@@ -623,7 +625,7 @@ public sealed class WorldLifecycleTests
 
     private static World BuildChunkedPositionWorld(out Entity[] positions)
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 32);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 32);
         positions = new Entity[12];
         for (var i = 0; i < positions.Length; i++)
             positions[i] = world.Create(new Position(i, i * 10));
