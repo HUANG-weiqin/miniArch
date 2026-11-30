@@ -223,9 +223,9 @@ static int RunSlice7(int hostCount, int frameCount)
 // Phase A: WorldSnapshot round-trip. Snapshot host 0's world to a memory
 //          stream after running N frames, load it into a fresh world, verify
 //          CanonicalChecksum is byte-identical (binary serialization lossless).
-// Phase B: Authority + Mirror topology via SubmitAndSnapshotAsync. Authority
-//          records + pipelined submit+delta; mirrors replay the real-id delta
-//          and run the same deterministic systems. Verify all hosts converge.
+// Phase B: Authority + Mirror topology. The authority records, snapshots a
+//          real-id delta and submits; mirrors replay the delta and run the
+//          same deterministic systems. Verify all hosts converge.
 static int RunSlice8(int hostCount, int frameCount)
 {
     Console.WriteLine($"BulletLockstep Slice 8 (persistence + authority/mirror topology)");
@@ -259,8 +259,8 @@ static int RunSlice8(int hostCount, int frameCount)
     Console.ResetColor();
     Console.WriteLine();
 
-    // ── Phase B: Authority + Mirror via SubmitAndSnapshotAsync ─────────
-    Console.WriteLine("[Phase B] Authority + Mirror (SubmitAndSnapshotAsync)");
+    // ── Phase B: Authority + Mirror via SnapshotInto + Submit ──────────
+    Console.WriteLine("[Phase B] Authority + Mirror (SnapshotInto + Submit)");
     var authSim = new AuthorityMirrorSimulator(mirrorCount: hostCount, spawnBoss: true);
     GcBaseline(out var gc0, out var gc1, out var gc2, out var bytes);
     var sw = System.Diagnostics.Stopwatch.StartNew();

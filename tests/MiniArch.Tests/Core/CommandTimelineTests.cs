@@ -10,9 +10,7 @@ public sealed class CommandTimelineTests
     {
         Submit,
         Snapshot,
-        SnapshotInto,
-        Async,
-        AsyncInto
+        SnapshotInto
     }
 
     [Fact]
@@ -40,8 +38,6 @@ public sealed class CommandTimelineTests
     [InlineData(ConsumeMode.Submit)]
     [InlineData(ConsumeMode.Snapshot)]
     [InlineData(ConsumeMode.SnapshotInto)]
-    [InlineData(ConsumeMode.Async)]
-    [InlineData(ConsumeMode.AsyncInto)]
     public void BUG_Pure_set_frame_is_rejected_after_restore_at_every_consume_entry(ConsumeMode mode)
     {
         using var world = new World();
@@ -61,8 +57,6 @@ public sealed class CommandTimelineTests
                 case ConsumeMode.Submit: _ = stream.Submit(); break;
                 case ConsumeMode.Snapshot: _ = stream.Snapshot(); break;
                 case ConsumeMode.SnapshotInto: stream.SnapshotInto(target); break;
-                case ConsumeMode.Async: _ = stream.SubmitAndSnapshotAsync(); break;
-                case ConsumeMode.AsyncInto: _ = stream.SubmitAndSnapshotIntoAsync(target); break;
             }
         }
 
@@ -176,45 +170,11 @@ public sealed class CommandTimelineTests
     }
 
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    public async Task Async_results_remain_replayable_when_awaited_after_restore(int frameCount)
-    {
-        using var world = new World();
-        var entity = world.Create(new Position(0));
-        using var checkpoint = world.CaptureState();
-        var stream = new CommandStream(world);
-        var tasks = new Task<FrameDelta>[frameCount];
-
-        for (var i = 0; i < frameCount; i++)
-        {
-            stream.Set(entity, new Position(i + 1));
-            tasks[i] = stream.SubmitAndSnapshotAsync();
-        }
-
-        world.RestoreState(checkpoint);
-        stream.Set(entity, new Position(99));
-        Assert.True(stream.Submit());
-        Assert.Equal(new Position(99), world.Get<Position>(entity));
-
-        var deltas = await Task.WhenAll(tasks);
-        for (var i = 0; i < frameCount; i++)
-        {
-            stream.Replay(deltas[i]);
-            Assert.Equal(new Position(i + 1), world.Get<Position>(entity));
-        }
-    }
-
-    [Theory]
     [InlineData(ConsumeMode.Snapshot, false)]
     [InlineData(ConsumeMode.SnapshotInto, false)]
-    [InlineData(ConsumeMode.Async, false)]
-    [InlineData(ConsumeMode.AsyncInto, false)]
     [InlineData(ConsumeMode.Snapshot, true)]
     [InlineData(ConsumeMode.SnapshotInto, true)]
-    [InlineData(ConsumeMode.Async, true)]
-    [InlineData(ConsumeMode.AsyncInto, true)]
-    public async Task Prepared_wire_and_typed_apply_preserve_cancelled_batch_parity(
+    public void Prepared_wire_and_typed_apply_preserve_cancelled_batch_parity(
         ConsumeMode mode, bool deferred)
     {
         using var source = new World();
@@ -241,53 +201,13 @@ public sealed class CommandTimelineTests
                 stream.SnapshotInto(delta);
                 Assert.True(stream.Submit());
                 break;
-            case ConsumeMode.Async:
-                delta = await stream.SubmitAndSnapshotAsync();
-                break;
             default:
-                delta = new FrameDelta();
-                await stream.SubmitAndSnapshotIntoAsync(delta);
-                break;
+                throw new ArgumentOutOfRangeException(nameof(mode));
         }
 
         delta.Validate();
         new CommandStream(replica).Replay(delta);
         Assert.Equal(source.CanonicalChecksum(), replica.CanonicalChecksum());
         Assert.Equal(source.CreateEmpty(), replica.CreateEmpty());
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task BUG_Recycled_frozen_pending_map_does_not_treat_live_entities_as_pending(bool cloneSource)
-    {
-        using var world = new World();
-        var stream = new CommandStream(world);
-        var entities = new Entity[4];
-        for (var i = 0; i < entities.Length; i++)
-        {
-            entities[i] = stream.Create();
-            stream.Add(entities[i], new Position(i));
-        }
-        await stream.SubmitAndSnapshotAsync();
-
-        world.Destroy(entities[0]);
-        stream.Set(entities[2], new Position(27));
-        await stream.SubmitAndSnapshotAsync();
-
-        stream.Create();
-        stream.Create();
-        if (cloneSource)
-        {
-            var clone = stream.Clone(entities[2]);
-            Assert.True(stream.Submit());
-            Assert.Equal(new Position(27), world.Get<Position>(clone));
-        }
-        else
-        {
-            stream.Set(entities[2], new Position(99));
-            Assert.True(stream.Submit());
-            Assert.Equal(new Position(99), world.Get<Position>(entities[2]));
-        }
     }
 }

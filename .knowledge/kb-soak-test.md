@@ -2,7 +2,7 @@
 title: 浸泡测试（Soak Test）— 库安全证明
 module: Soak
 description: 长周期 ECS 正确性验证器——随机操作序列 + Submit/Replay 双路径校验 + 多维度安全证明矩阵
-updated: 2026-10-10
+updated: 2026-11-30
 ---
 # 浸泡测试（Soak Test）— 库安全证明
 
@@ -12,7 +12,7 @@ updated: 2026-10-10
 
 - 核心职责：
   - 随机生成 Create / Destroy / Add / Set / Remove / 单实体 Clone 操作序列；旧层级 op 已退役
-  - 每帧执行 `CommandStream.Submit()` → 序列化为 `FrameDelta` → `Replay()` 到影子世界
+  - 每帧执行 `CommandStream.SnapshotInto(复用 delta)` + `Submit()` → `FrameDelta.Deserialize` 字节往返 → `Replay()` 到影子世界
   - 每帧校验：`WorldValidator` 结构不变量 + `CanonicalChecksum` 双世界一致 + `EntityCount` 对齐
   - 每 10000 帧执行全量 `WorldDiff` + `WorldSnapshot` 往返 + `World.Clone` 校验
   - 每 100 帧抽样 RefModel（独立 oracle）验证 CompA/CompB 值
@@ -112,10 +112,9 @@ dotnet run -c Release --project tools/soak/MiniArch.Soak -- --seed 222 --entity-
 
 - 必须 `-c Release` 编译（与 NuGet 包一致）
 - 影子世界的 `CommandStream` + `FrameDelta` 全局复用（避免每帧分配）
-- `--async` 的分配汇总不是有效性能证据：`SubmitAndValidateAsync` 跨 `await` 相减 `GC.GetAllocatedBytesForCurrentThread()`，线程切换会产生负值。这里只采信其 checksum/validator/oracle 正确性结果，不把该数值当作库的零分配或内存改善证明；计量修复不属于本轮扁平改造。
+- `--async` 模式已于 2026-11-30 随 `SubmitAndSnapshotAsync` 删除（同步路径本就是 `SnapshotInto` + `Submit`，见 `kb-command-stream.md`）；它过去的分配汇总跨 `await` 相减、会出负值，从来不是有效性能证据。
 - 当前生成器用 `_pendingAdds` / `_pendingRemoves` 控制同帧组件 presence；旧 `HasAncestorDestroyedThisFrame`、`_pendingHierarchyParents` / `WouldCreateCycle` 是退役层级路径，不属于当前六种 op。
 
 ## 后续增强方向
 
 - Oracle 扩展：CompA/CompB 值可扩展到 CompC/CompD；不再建议增加内置 hierarchy 关系 oracle。
-- Async 路径：当前 runner 有 `SubmitAndSnapshotAsync` 分支；`SubmitAndSnapshotIntoAsync` 未被本工具覆盖。

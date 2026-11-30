@@ -412,17 +412,15 @@ public sealed class HardeningEdgeCaseTests
     }
 
     // ══════════════════════════════════════════════════════════════════════
-    // M9.2 — ArgumentNullException.ThrowIfNull for SubmitAndSnapshotIntoAsync
+    // M9.2 — ArgumentNullException.ThrowIfNull for SnapshotInto
     // ══════════════════════════════════════════════════════════════════════
 
     [Fact]
-    public void SubmitAndSnapshotIntoAsync_null_target_throws_ArgumentNullException()
+    public void SnapshotInto_null_target_throws_ArgumentNullException()
     {
         var world = new World();
         var stream = new CommandStream(world);
-        // SubmitAndSnapshotIntoAsync throws ArgumentNullException synchronously
-        // (before creating the Task), so Record.Exception works without async.
-        var ex = Record.Exception(() => { stream.SubmitAndSnapshotIntoAsync(null!); });
+        var ex = Record.Exception(() => stream.SnapshotInto(null!));
         Assert.IsType<ArgumentNullException>(ex);
     }
 

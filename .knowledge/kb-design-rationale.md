@@ -225,7 +225,9 @@ Watch 不向 World 注册、不拦截 `Set`/`Add`/`Remove`、不维护 per-type 
 | entity-id 模式构造时固定 | real-id wire 假设 batch 顺序 = 分配顺序，可变模式能录出副本无法 Replay 的帧；固定后该帧不可表示，混用特例全删 | `kb-deferred-create-design.md` 决策 #2 |
 | real-id delta 不能 Replay 回 producer | producer 仍持有 reservation，原豁免让同一帧在 producer 上应用两次；producer 用 Submit | `kb-command-stream.md` |
 | Replay 在目标 cell 内解析 Entity 字段 | 删除 per-op scratch/`fixed`/`try-finally`；代价是不可解析 placeholder 在写入后才抛（Replay 本非事务，`Validate` 预先拒绝） | `kb-command-stream.md` |
-| 预算 pass 与 writer 共用 `VisitPendingEntities<TSink>` | 只统一会随模式漂移的 pending 遍历；store/Destroy 循环两侧各一份直接循环（每条目一次调用，统一需虚转发，不值得） | `kb-command-stream.md` |
+| 删除 `SubmitAndSnapshotAsync`/`IntoAsync` 与 `FrozenState`（第二轮） | 没有真实用户；稳态立即等待时不比 `SnapshotInto` + `Submit` 快；每次调用分配 Task；它逼着预算在动 allocator 前预检，牵出未解析 placeholder 的最大宽度计费和"placeholder 流产出 real-id delta"特例 | `kb-command-stream.md` |
+| 删除 FrameDelta 预算预检（第二轮） | 没有 async 后，Snapshot 写出不动 World 也不动录制帧，超预算只需清空 target；每个 `Add*` 写前整条 op 检查一次即可。预检曾是写出逻辑的第二份拷贝（sink 抽象 + store 级累加 + 上界估算） | `kb-command-stream.md` |
+| pending 组件录制时折叠（第二轮） | 带重复节点与删除标记的链要在物化、Clone、预检、解析、写出 5 处各做一次 last-wins 去重（写出期还是另一套 sort+dedup）；折叠后链上即最终值，各处直接遍历 | `kb-command-stream.md` |
 | flat 存储以一段为上限 | 晋升只看增长目标、晋升只出一段，flat 因此恒不超过一段，使非空 chunk 行数序列只取决于当前行数与段容量（Submit/Replay/Clone/Load 一致）；只有空尾段个数取决于峰值 | `kb-chunk-storage.md` |
 | 一种 chunk 表示：flat 是 chunk 0，零拷贝晋升（wave 2） | flat 不超过一段后，"flat"只是"只有一个 chunk"；`NonChunkedSegmentIndex(-1)`/`NonChunkedShape` 这类特殊值、晋升时的整块拷贝、flat/chunked 各写一遍的冷路径（扩容、Clone、compact、packed backup）都成了同一事实的第二种写法。热路径 `RemoveAt` 保留两半 | `kb-chunk-storage.md` |
 | 删除 chunked 平坦实体缓存（wave 2） | 拼接数组是存储的派生副本，要 generation、失效点和并行发布锁；读者按 chunk 读即可（§4 有删除前的测量） | `kb-chunk-storage.md` §3.5 |
@@ -239,7 +241,7 @@ Watch 不向 World 注册、不拦截 `Set`/`Add`/`Remove`、不维护 per-type 
 | 唯一的 checksum 入口 `World.Checksum()`/`CanonicalChecksum()` | `WorldSnapshot.Compute*` 静态方法是同一能力的第二个公开入口；两种 checksum 本身是两个概念（物理 vs 逻辑），保留 | `kb-snapshot-persistence.md` |
 | 删除 `WorldStats`/`GetStats`、`ArchetypeInfo`、`EntityAccessor.Set`、`ComponentBucketQuery.TryGet/Count`、`FrameDelta.FromWire/HasEntity`、`EntitySlot.HasValue` | 都是已有成员的第二种表示（`EntityCount`、`Components`、可写 `Get` 引用、`Get(key, default)`、`Deserialize`、`Value != default`） | `kb-changelog.md` 2026-11-30 |
 
-**明确未做**：不合并 `Checksum`/`CanonicalChecksum`（两个观察域）；不改名 `Snapshot`（`Compile→Snapshot` 是早先刻意的改名）；不删顺序 `ForEachChunk`（与并行版成对）；保留 `ComponentSchema.Export/Import`（所有者决定）；不动 v5 canonical 字节、FrameDelta wire 格式与 `FrameDelta.WriteDataUnsafe` 的内层 `Grow` 安全网。wave 2 另外刻意保留：`Archetype.RemoveAt` 的 flat/chunked 两半（结构热路径，不加分支）；ComponentStore 的 Set-apply 循环与 `SetComponentAtFlat`/`GetColumnByteOffset`（Hero Movement 走的 Set 热路径，统一要每行多一个 `IsChunked` 分支和偏移读取，未经测量不改）；`GetRecordFast` 不改名（XML 已写明真实合同，改名只换字面量）。
+**明确未做**：不合并 `Checksum`/`CanonicalChecksum`（两个观察域）；不改名 `Snapshot`（`Compile→Snapshot` 是早先刻意的改名）；不删顺序 `ForEachChunk`（与并行版成对）；保留 `ComponentSchema.Export/Import`（所有者决定）；不动 v5 canonical 字节与 FrameDelta wire 格式；`FrameDelta.WriteDataUnsafe` 的内层 `Grow` 安全网在第二轮被带边界检查的 span 拷贝取代（越界同样抛异常，见 `kb-command-stream.md`）。wave 2 另外刻意保留：`Archetype.RemoveAt` 的 flat/chunked 两半（结构热路径，不加分支）；ComponentStore 的 Set-apply 循环与 `SetComponentAtFlat`/`GetColumnByteOffset`（Hero Movement 走的 Set 热路径，统一要每行多一个 `IsChunked` 分支和偏移读取，未经测量不改）；`GetRecordFast` 不改名（XML 已写明真实合同，改名只换字面量）。
 
 ## 3. 常见误判优化
 
@@ -381,11 +383,21 @@ HeroComing.Perf 真实场景也验证过：把同一机制试套到 `CollisionSy
 
 ---
 
+### 3.14 "Submit 直接 Replay 自己的 delta，只留一条施加路径"
+
+**提案**：Submit = 编码成 FrameDelta + Replay。这样 Submit 与 Replay 天然一致，`ApplyPrepared`、Set location cache、同构 run 物化都可以删掉。
+
+**为什么看起来对**：Submit 与 Replay 必须演化出相同的 free-list 与行布局，两套施加代码是 B1–B6 这类不一致 bug 的来源。
+
+**为什么不对（现在）**：今天的 Replay 是逐 op 解释器（varint 解码 + 每 op 查位置 + 原始字节拷贝），编码本身也不便宜。2026-11-30 稳态 lab：10k Set 帧 Submit 66 µs，`SnapshotInto + Clear + Replay` 339 µs（5.1×）；2k Create×4 帧 131 vs 538 µs（4.1×）。照搬会让单机路径慢 4–5 倍。
+
+**结论**：方向留在 §4（先把 Replay 改成批量施加，再让两者共用施加逻辑），不做"Submit 走现有 Replay"。数据见 `kb-command-stream.md`“2026-11-30 稳态 consume 路径对照”。
+
 ## 4. 真正的待办项
 
 没有已获证据支持的“大重构”待办。O1-O5 已评估并解决或拒绝：
 
-- O4（FrozenState 字段对调）→ 已完成。`FrozenState` 是被整体换出/回收的引用对象；`SwapOutState` 做单次对象引用交换，不再逐字段 swap，消除了字段漏交换这类 bug。
+- O4（FrozenState 字段对调）→ 已完成，后又随 async API 一起删除（2026-11-30）：帧状态直接是 `CommandStream` 字段，不再有换出/回收。
 - O1/O3/O5 → 已评估，不值得做（见 §3.1、§3.6、§3.8）
 - O2 → 已有每 World Create archetype 缓存 + edge cache 解决（见 §3.7）
 
@@ -398,6 +410,7 @@ HeroComing.Perf 真实场景也验证过：把同一机制试套到 `CollisionSy
 | ✅ 已实施（wave 2，`3111d75`）：删除 chunked 平坦实体缓存（`_cachedFlatEntities` + generation + 锁），实体枚举改按 chunk | 删除前 probe：1M 实体 chunked 原型每帧 1 次 Create+Destroy 后 `foreach (var e in query)`：1582 µs vs 静态 939 µs；按 chunk 遍历稳定约 430 µs。这组数字来自 scratch probe（不在仓库内）；改后 A/B 见 `kb-changelog.md` wave 2/3 条目：S1 纯迭代持平、S13 +9%、稀疏 Destroy 快约 6 倍且 0 B | 段顺序 = 缓存拼接顺序，Query 顺序契约不变；同时删掉一份派生状态与并行发布锁 |
 | Checksum/CanonicalChecksum/Save 外包缓冲 sink（每 16 KB 调一次 `AppendData`/`Write`） | 10K 实体：CanonicalChecksum 3.8 → 1.35 ms，Checksum 3.3 → 0.95 ms；三种输出 SHA256 逐字节一致 | 不碰 `BuildCanonicalLayout` |
 | `FrameDelta.Validate` 复用集合（现每次 new 4 个 `HashSet<Entity>` + 每 Create 一个 `HashSet<int>`） | 8 op 每次 1.8 KB，512 op 每次约 91 KB；复用后 0 B | 无回调、不重入 |
+| Replay 改为批量施加（解码成与 Submit 相同的分段，Set run 复用列查找、同构 Create run 复用原型），Submit/Replay 共用一套施加逻辑 | 稳态 lab：10k Set 帧 `SnapshotInto + Clear + Replay` 339 µs vs `Submit` 66 µs；2k Create×4 帧 538 vs 131 µs。lockstep 每帧每 host 都走编码 + N 次 Replay，从不走 Submit | wire 格式不变，旧 delta 仍须可 Replay；real-id 模式的 Reserve 顺序与 free-list 演化必须和 Submit 结构上一致（`kb-command-stream.md`） |
 
 当前明确残留是 Replay 无通用事务回滚；它是接受的 P2 边界，不应被文档成“已完全修复”。后续优化仍必须按 workload 重新举证，不能把本页历史拒绝当永久真理。
 

@@ -35,7 +35,7 @@ updated: 2026-11-30
 | **QueryPlan.ValueLab** | `tools/perf/QueryPlan.ValueLab` | 同语义投影、批量聚合、Top-K、逻辑 key 关联的手写候选策略；含每操作索引重建与输出，不含语言编译 | us/op、B/op | 见价值报告，非固定回归 baseline | ❌ 语言价值验证（未实现语言） | `kb-query-language-value.md` |
 | **FrameReadModels.ValueLab** | `tools/perf/FrameReadModels.ValueLab` | `FrameLookup` 与被否决的消费形态（DirectForEach、chunk-run、LinkedRow 等）的正确性矩阵与性能 | us/op | No-Go 证据，非回归 baseline | ❌ 决策证据；`--correctness-only` 只跑正确性 | `kb-frame-read-models.md` |
 | **ManagedEntityMap.ValueLab** | `tools/perf/ManagedEntityMap.ValueLab` | Entity → managed object sidecar 与 dictionary / dense user 写法对比 | us/op | No-Go 证据，非回归 baseline | ❌ 决策证据；`--correctness-only` 只跑正确性 | `kb-managed-entity-sidecar-evaluation.md` |
-| **SubmitAndSnapshotAsync 内联测量** | `kb-cache-optimization.md` "SubmitAndSnapshotAsync 双缓冲池化" | CommandStream async submit+snapshot 稳态吞吐 | rounds/s | Movement-Stream 1818 / Attack-Stream 1101（2026-06-22 历史 datapoint） | ❌ 优化验证 | `kb-cache-optimization.md` |
+| **SubmitAndSnapshotAsync 内联测量**（历史；API 2026-11-30 删除） | `kb-cache-optimization.md` "SubmitAndSnapshotAsync 双缓冲池化" | CommandStream async submit+snapshot 稳态吞吐 | rounds/s | Movement-Stream 1818 / Attack-Stream 1101（2026-06-22 历史 datapoint，路径已不存在、不可复现） | ❌ 优化验证 | `kb-cache-optimization.md` |
 
 #### `tests/MiniArch.Benchmarks` 的运行模式
 
@@ -45,14 +45,14 @@ updated: 2026-11-30
 |---|---|---|---|
 | （无模式，BenchmarkDotNet） | `QueryBenchmarks`、`ParallelQueryBenchmarks`、`SnapshotBenchmarks`、`StructuralChangeBenchmarks`、`CommandBufferBenchmarks` 微基准，多数附 Arch 对照（`tools/scripts/benchmark.ps1` 默认注入 `--filter *`）。`QueryBenchmarks` 仍直接驱动 internal `QueryCache.GetArchetypeSpan`，改成公共路径会改变测得的数字，需单独测量后再改 | BDN 时间/op、分配 | `kb-test-workflow.md` |
 | `throughput` | `ThroughputRunner`：同 workload 固定时长 MiniArch vs Arch（如 `query-with-all-entity`、`query-with-all-component-span`） | ops/s | `kb-throughput-workflow.md` |
-| `throughput-cb` | `CommandBufferThroughputRunner`：CommandBuffer 场景固定时长吞吐（`tools/scripts/throughput.ps1 -Mode command-buffer`） | ops/s | `kb-throughput-workflow.md` |
+| `throughput-cb` | `CommandBufferThroughputRunner`：CommandBuffer 场景固定时长吞吐（`tools/scripts/throughput.ps1 -Mode command-buffer`）；引擎为 "Mini Submit"、"Mini Sync+Snp"（`Snapshot` + `Submit`）与 "Arch CommandBuffer"；2026-11-30 起无 async 引擎（"Mini Async+Snp" 随 API 删除） | ops/s | `kb-throughput-workflow.md` |
 | `profile-query` | `QueryProfilingRunner`：固定 query workload（entity / component-row-wise / component-span，hot / cold），供 `dotnet-trace` 附加 | 采样宿主 | `kb-profiling-workflow.md` |
 | `command-buffer` | 无参数时是 128 实体的 existing-heavy smoke（耗时 + 分配）；`--full` 跑 `CommandBufferBenchmarks` | ms、B / BDN | `kb-test-workflow.md` |
 
 ### 为什么数字差这么多？
 
 - **HeroComing.Perf 2052.7 rounds/s** ≈ 每秒 2052.7 个完整游戏帧（500 players + 500 enemies on 100×100 grid，含 query + command + submit 全链路）
-- **SubmitAndSnapshotAsync 1818 rounds/s** ≈ 每秒 1818 个全帧（同 HeroComing 场景但走 async submit+snapshot 路径；2026-06-22 历史 datapoint，当前 HeroComing baseline 已更新，原对比逻辑可能已不成立）
+- **SubmitAndSnapshotAsync 1818 rounds/s**（历史）≈ 每秒 1818 个全帧（同 HeroComing 场景但走 async submit+snapshot 路径；2026-06-22 历史 datapoint，该 API 已于 2026-11-30 删除，数字不可复现，仅供追溯）
 - **GameTickSim ticks/s** ≈ 各场景自定义（Combat 3274、ParticleStorm 1691 等），每个场景测量不同的 workload 组合
 - **FrifloGameScenarios.Perf ticks/s** ≈ 15 个跨库对比场景（S1-S15），详见 `kb-ecs-comparison.md`
 - **S16-ParallelSkew ticks/s** ≈ S14 的 100K 行全部落在一个原型，外加 64 个匹配但为空的原型（匹配视图数多于核数）。**只有 MiniArch 行是倾斜负载**；Friflo/Arch 行复用未倾斜的 S14 workload，仅作参照，不可做跨库比较。用于验证 `ForEachChunkParallel` 按行分区（见 `kb-parallel-query.md`）：2026-11-30 改为按行分区后约 4×（基线 ~7.3k ticks/s），S14 在噪声内不变

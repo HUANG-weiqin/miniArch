@@ -116,8 +116,8 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 ### 8. CommandStream（recorder 层）
 - 唯一 public recorder 是 `public sealed partial CommandStream`：record 与 consume API 由同一个 owner 管理，所有 mutator 直接调用且无锁
 - per-component-type typed store（`ComponentStore<T>`：main `StoreEntry<T>[]`）append-only 录制
-- created entity 走 pending batch（per-batch 单链表 `_batchHeads` → `BatchedComponent.Next`），materialize 时稳定排序+去重达到 last-wins
-- `Submit()` 直接写 typed value 到 World（零序列化）；`Snapshot()` 编译成 `FrameDelta`；`SubmitAndSnapshotAsync()` 双 buffer 池（`_spareFrozen` ↔ `_pendingFrozen`）稳态零分配
+- created entity 走 pending batch（per-batch 单链表 `_batchHeads` → `BatchedComponent.Next`），录制时即折叠：每个类型恰好一个节点（Add/Set 已有类型原地覆盖，Remove 摘链），materialize/emit 不再排序去重
+- `Submit()` 直接写 typed value 到 World（零序列化）；`Snapshot()`/`SnapshotInto()` 编译成 `FrameDelta`；权威 host 转发给 mirror 时先 `SnapshotInto(delta)` 再 `Submit()`。帧状态直接是 `CommandStream` 字段（2026-11-30 删除 `SubmitAndSnapshotAsync`/`IntoAsync` 及 `FrozenState` 双缓冲，见 `kb-command-stream.md`）
 - entity-id 模式是构造参数 `CommandStream(World, bool deferredEntities = false)`，生命周期内固定：`false` 时 `Create()` 立即分配 real id；`true` 返回 placeholder（多 host lockstep）。只有一种创建方式（`Create` + `Add`；`CreateMany` 于 2026-11-30 删除）
 - real-id delta 不能 Replay 回其 producer World（reservation 仍被持有，mutation 前拒绝）；producer 用 Submit 应用自己的帧
 - `CommandStream` 不支持并发调用；Query 的并行只读迭代是正交能力
@@ -197,14 +197,14 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 - 不把 typed Submit 改成 serialize + Replay；已有双路径的理由见 `kb-command-stream.md`。
 - 不合并 Save/Load、独立 Clone、同 World rollback lease，也不合并两种 checksum 投影；观察域见 `kb-snapshot-persistence.md`。
 - 不把 `Snapshot → Clear → Replay` 仅换成新参数/别名：那只是把 `_pendingReplay` 转嫁给调用方，未消除 slot 保存/解析责任。实际解析依据是显式 `resolveSlots` 与 stream 的注册状态；Snapshot XML 的旧 local-object marker 描述不能作为合同依据，见 `EntitySlotTests.Track_Replay_deserialized_delta_resolves_with_explicit_flag`。
-- 不给 async FrozenState 回收加队列/continuation；不删除 Query 的两段失效、borrow 边界或 Watch 的 pull baseline。
+- 不删除 Query 的两段失效、borrow 边界或 Watch 的 pull baseline。
 
 ### 已评估的历史性能提案
 
 **O1-O5 已全部处理或拒绝**：
 - O1（Query 增量失效）、O3（swap-remove 大组件）、O5（free-list 反向索引）→ 已评估，不值得做（见 `kb-design-rationale.md` §3）
 - O2（Signature 分配）→ 已有每 World Create archetype 缓存 + edge cache 解决（见 `kb-design-rationale.md` §3.7）
-- O4（FrozenState 字段对调）→ 已改为 `FrozenState` 引用对象整体换出/回收；`SwapOutState` 做单次对象引用交换，不再逐字段 swap
+- O4（FrozenState 字段对调）→ 历史：曾改为 `FrozenState` 引用对象整体换出/回收；2026-11-30 `FrozenState` 随 async API 一并删除，帧状态直接是 `CommandStream` 字段，提案不再适用
 
 没有证据要求重开整套架构。当前风险与已验证安全猜想统一记录在 `kb-code-review-findings.md`；上述候选按边界分别验证，不打包成通用框架重写。
 

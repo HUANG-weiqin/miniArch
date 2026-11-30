@@ -10,8 +10,8 @@ namespace BulletLockstep.Demo;
 // allocators — ensured by every mirror replaying the same delta sequence
 // from frame 0.
 //
-// Slice 8: exercises SubmitAndSnapshotAsync (pipelined submit + delta build)
-// on the authority side. Distinct from Slice 1-7 P2P topology where each
+// Slice 8: the authority snapshots its frame into a reused real-id delta and
+// then submits it locally. Distinct from Slice 1-7 P2P topology where each
 // host has an independent id allocator and exchanges placeholder deltas.
 public sealed class AuthorityMirrorSimulator
 {
@@ -34,10 +34,11 @@ public sealed class AuthorityMirrorSimulator
     }
 
     private readonly bool _spawnBoss;
+    private readonly FrameDelta _delta = new();
 
-    // Runs one authority tick: record, SubmitAndSnapshotAsync (pipelined),
-    // wait for delta, replay on every mirror, run deterministic systems on
-    // every host (authority + mirrors).
+    // Runs one authority tick: record, snapshot + submit on the authority,
+    // replay on every mirror, run deterministic systems on every host
+    // (authority + mirrors).
     public bool Tick(int frame)
     {
         // 1. Authority records (real-id reservations).
@@ -46,13 +47,12 @@ public sealed class AuthorityMirrorSimulator
         else
             _authority.RecordFrame(frame);
 
-        // 2. Pipelined submit + delta build. The main thread applies the
-        //    commands to the authority's world; a background task builds the
-        //    real-id delta from a frozen snapshot of the recorded state.
-        var deltaTask = _authority.Stream.SubmitAndSnapshotAsync();
-        // Await the background builder. By the time we get here, Submit has
-        // typically finished on the main thread; the delta is ready shortly.
-        var delta = deltaTask.GetAwaiter().GetResult();
+        // 2. Snapshot the recorded frame into the reused real-id delta, then
+        //    apply it to the authority's own world. The authority never
+        //    replays its own real-id delta: it still holds the reservations.
+        var delta = _delta;
+        _authority.Stream.SnapshotInto(delta);
+        _authority.Stream.Submit();
 
         // 3. Mirrors replay the authority's delta. Their allocators advance
         //    in lockstep with the authority since they all started empty.

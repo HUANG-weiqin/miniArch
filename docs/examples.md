@@ -234,9 +234,11 @@ stream.Set(entity, new Position(99, 99));
 FrameDelta delta = stream.Snapshot();
 stream.Clear();
 
-// Pipelined submit + delta (record a command first, then snapshot)
+// Authority: encode the frame for mirrors, then apply it locally
+var mirrorDelta = new FrameDelta();               // reuse across frames
 stream.Set(entity, new Position(42, 42));
-FrameDelta asyncDelta = await stream.SubmitAndSnapshotAsync();
+stream.SnapshotInto(mirrorDelta);                 // real-id delta, World untouched
+stream.Submit();
 
 // For lockstep scenarios with placeholder entity IDs:
 var lockstep = new CommandStream(world, deferredEntities: true);
@@ -590,9 +592,11 @@ var authStream = new CommandStream(authority);
 var player = authStream.Create();
 authStream.Add(player, new Position(100, 200));
 
-// Pipelined: main thread applies locally, background builds delta
-var deltaTask = authStream.SubmitAndSnapshotAsync();
-var delta = deltaTask.GetAwaiter().GetResult();
+// Encode the frame for mirrors, then apply it locally. A frame loop reuses
+// one FrameDelta; the authority never replays its own real-id delta.
+var delta = new FrameDelta();
+authStream.SnapshotInto(delta);
+authStream.Submit();
 
 Console.WriteLine(delta.OperationCount); // 2 (Reserve + Create; components ride in the Create payload)
 Console.WriteLine(delta.IsEmpty);    // False
@@ -740,7 +744,7 @@ readonly record struct Position(float X, float Y);
 readonly record struct Velocity(float X, float Y);
 ```
 
-> This pattern is essential for **relay servers** or **GGPO** where the source host must not diverge from peers by taking a different execution path. The source produces a delta, hands it off, then replays it back alongside all other deltas — everyone sees the same ops in the same order. Self-replay needs a `deferredEntities: true` stream: a real-id delta carries the source's own reservations, so a real-id producer applies its frame with `Submit()` (or `SubmitAndSnapshotAsync()`), and `Replay` rejects its own real-id delta.
+> This pattern is essential for **relay servers** or **GGPO** where the source host must not diverge from peers by taking a different execution path. The source produces a delta, hands it off, then replays it back alongside all other deltas — everyone sees the same ops in the same order. Self-replay needs a `deferredEntities: true` stream: a real-id delta carries the source's own reservations, so a real-id producer encodes its frame with `SnapshotInto(delta)` (or `Snapshot()`), applies it with `Submit()` (see §15), and `Replay` rejects its own real-id delta.
 
 ---
 

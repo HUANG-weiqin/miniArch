@@ -2,7 +2,7 @@
 title: 已移除的内置实体层级与迁移
 module: MiniArch.Core
 description: 扁平实体的删除边界、旧层级数据兼容性与调用方迁移入口
-updated: 2026-10-11
+updated: 2026-11-30
 ---
 # 已移除的内置实体层级与迁移
 
@@ -36,7 +36,7 @@ updated: 2026-10-11
 
 最终 Release/Debug、soak、Hero 门禁与补充基准的已知失败见 `kb-safety-proof.md`。本节描述实现边界，不把单次测量当成稳定性能承诺。
 
-**保留边界：** span 批量 Destroy 仍接受 duplicate/stale/dead 输入及别名 chunk span，稳定收集、去重、稀疏删除/密集压缩不可一起删除。free-list 顺序/版本、reservation、FrozenState/时间线、rollback lease 与原型缓存也不是层级状态。v5 固定零字段、`ComputeChecksum` 的末尾零及旧 opcode 拒绝继续保留。整 World Clone 的空原型策略与 validator 计数扫描不属于本次清理。
+**保留边界：** span 批量 Destroy 仍接受 duplicate/stale/dead 输入及别名 chunk span，稳定收集、去重、稀疏删除/密集压缩不可一起删除。free-list 顺序/版本、reservation、时间线、rollback lease 与原型缓存也不是层级状态。v5 固定零字段、`ComputeChecksum` 的末尾零及旧 opcode 拒绝继续保留。整 World Clone 的空原型策略与 validator 计数扫描不属于本次清理。
 
 ## 认知模型
 

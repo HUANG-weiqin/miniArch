@@ -8,32 +8,55 @@ using System.Runtime.InteropServices;
 namespace MiniArch.Core;
 
 /// <summary>
-/// Records deferred world mutations and owns their recording, submit, snapshot,
-/// replay, and asynchronous frozen-state lifecycle.
+/// Records deferred world mutations and owns their recording, submit, snapshot
+/// and replay.
 /// </summary>
 /// <remarks>
-/// Recording APIs are single-threaded; callers must not access the same stream
-/// concurrently.
+/// Single-threaded: callers must not access the same stream concurrently.
 /// </remarks>
 public sealed partial class CommandStream
 {
     private readonly World _world;
-    // Pooled mutable buffer bundle. _frozen holds the current recording state;
-    // _spareFrozen is a recycled standby (when the background worker is done);
-    // _pendingFrozen holds state handed off to the background emit worker.
-    // SwapOutState hands a whole frame over with one reference swap, so no
-    // field can be left behind on the async path.
-    private FrozenState _frozen;
-    private FrozenState? _spareFrozen;
-    private FrozenState? _pendingFrozen;
-    private Task? _pendingTask;
 
-    // Scalars that live outside FrozenState (only needed during recording/reset,
-    // not by the background worker).
+    // ── Frame state ───────────────────────────────────────────────────
+    // A recorded frame has three parts, matching the FrameDelta phases:
+    // pending creates (one batch per Create/Clone), component commands on
+    // existing entities (one typed store per component type) and destroys of
+    // existing entities. ResetFrame empties all of it.
+
+    // Component commands on existing entities, indexed by component type id.
+    private ComponentStore?[] _stores;
+
+    // Destroys of existing entities, in record order.
+    private Entity[] _destroyEntities = [];
+    private int _destroyCount;
+
+    // Pending creates: batch i is the frame's i-th Create/Clone. A batch's
+    // components form a chain through _batchComps (newest first) whose values
+    // live in _batchBuf.
+    private int _pendingBatchCount;
+    private int _cancelledBatchCount;
+    private Entity[] _batchEntities = [];
+    private bool[] _batchCanceled = [];
+    private int[] _batchHeads = [];
+    private int[] _batchCompCounts = [];
+    private BatchedComponent[] _batchComps = [];
+    private int _batchCompTotal;
+    private byte[] _batchBuf = [];
+    private int _batchBufLen;
+    // Reused by EmitCreate to sort one Create's components by type id.
+    private RawComponentValue[] _createScratch = [];
+
+    // Real-id lookup for pending creates: entity id -> batch index, -1 when the
+    // id is not pending. Only ids in [_pendingBatchMin, _pendingBatchMax) are set.
+    private int[] _pendingBatch = [];
     private int _pendingBatchMin = int.MaxValue;
     private int _pendingBatchMax;
-    private int _batchCompTotal;
-    private int _batchBufLen;
+
+    // Set by the record path when an explicit endpoint or component value may
+    // need the consume-time entity-reference scan (PreflightEntityReferences);
+    // monotonic within a frame. Conservative: superseded values may also set it.
+    private bool _mayNeedEntityReferencePreflight;
 
     // Epoch guard: tracks _world.ReservedReleaseEpoch at the last known
     // consistent state. PreValidatePendingSlots fast-path compares this against
@@ -41,7 +64,7 @@ public sealed partial class CommandStream
     private int _submitEpoch;
 
     // Zero means there is no recorded frame. A frame is stamped only after its
-    // first successful record; frozen worker output is independent of this stamp.
+    // first successful record.
     private ulong _frameTimeline;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -80,7 +103,7 @@ public sealed partial class CommandStream
     private int _lastStoreId1 = -1;
     private ComponentStore? _lastStore1;
 
-    // Dirty flag to avoid scanning _frozen.Stores when there are no
+    // Dirty flag to avoid scanning _stores when there are no
     // component store commands (common no-op Submit case).
     private bool _hasStoreCommands;
 
@@ -138,7 +161,7 @@ public sealed partial class CommandStream
     {
         _world = world ?? throw new ArgumentNullException(nameof(world));
         _deferredEntities = deferredEntities;
-        _frozen = new FrozenState(ComponentRegistry.Shared.ComponentTypeCount);
+        _stores = new ComponentStore?[ComponentRegistry.Shared.ComponentTypeCount];
     }
 
     // Fixed at construction: a frame is either all placeholder creates or all
@@ -171,7 +194,7 @@ public sealed partial class CommandStream
         var entity = _world.ReserveEntity();
         GrowPendingBatchFor(entity.Id);
         var batchIdx = AllocBatchSlot(entity);
-        _frozen.PendingBatch[entity.Id] = batchIdx;
+        _pendingBatch[entity.Id] = batchIdx;
         if (entity.Id < _pendingBatchMin) _pendingBatchMin = entity.Id;
         if (entity.Id >= _pendingBatchMax) _pendingBatchMax = entity.Id + 1;
         _lastCreated = entity;
@@ -203,24 +226,24 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int AllocBatchSlot(Entity entity)
     {
-        ArrayGrowth.EnsureLength(ref _frozen.BatchHeads, _frozen.PendingBatchCount + 1, 16);
-        ArrayGrowth.EnsureLength(ref _frozen.BatchCompCounts, _frozen.PendingBatchCount + 1, 16);
-        if (_frozen.PendingBatchCount >= _frozen.BatchEntities.Length)
-            Array.Resize(ref _frozen.BatchEntities, _frozen.BatchHeads.Length);
-        if (_frozen.PendingBatchCount >= _frozen.BatchCanceled.Length)
-            Array.Resize(ref _frozen.BatchCanceled, _frozen.BatchHeads.Length);
-        var batchIdx = _frozen.PendingBatchCount++;
-        _frozen.BatchHeads[batchIdx] = -1;
-        _frozen.BatchCompCounts[batchIdx] = 0;
-        _frozen.BatchEntities[batchIdx] = entity;
-        _frozen.BatchCanceled[batchIdx] = false;
+        ArrayGrowth.EnsureLength(ref _batchHeads, _pendingBatchCount + 1, 16);
+        ArrayGrowth.EnsureLength(ref _batchCompCounts, _pendingBatchCount + 1, 16);
+        if (_pendingBatchCount >= _batchEntities.Length)
+            Array.Resize(ref _batchEntities, _batchHeads.Length);
+        if (_pendingBatchCount >= _batchCanceled.Length)
+            Array.Resize(ref _batchCanceled, _batchHeads.Length);
+        var batchIdx = _pendingBatchCount++;
+        _batchHeads[batchIdx] = -1;
+        _batchCompCounts[batchIdx] = 0;
+        _batchEntities[batchIdx] = entity;
+        _batchCanceled[batchIdx] = false;
         return batchIdx;
     }
 
     private bool IsSourceQueuedForDestroy(Entity source)
     {
-        for (var i = 0; i < _frozen.DestroyCount; i++)
-            if (_frozen.DestroyEntities[i] == source) return true;
+        for (var i = 0; i < _destroyCount; i++)
+            if (_destroyEntities[i] == source) return true;
         return false;
     }
 
@@ -265,7 +288,7 @@ public sealed partial class CommandStream
                 var offset = ReserveBatchBufSpace(size);
                 unsafe
                 {
-                    fixed (byte* ptr = &_frozen.BatchBuf[offset])
+                    fixed (byte* ptr = &_batchBuf[offset])
                         archetype.ReadComponentRaw(i, sourceRow, ptr);
                 }
                 mergedTypes[count] = ct;
@@ -274,7 +297,7 @@ public sealed partial class CommandStream
                 count++;
             }
 
-            var stores = _frozen.Stores;
+            var stores = _stores;
             for (var s = 0; s < stores.Length; s++)
             {
                 var store = stores[s];
@@ -294,7 +317,7 @@ public sealed partial class CommandStream
                 // store overlay merged) — raw archetype bytes that an overlay
                 // supersedes or removes must not flag the frame.
                 FlagFrameIfMayContainPlaceholder(finalTypes[i],
-                    new ReadOnlySpan<byte>(_frozen.BatchBuf, finalOffsets[i], finalSizes[i]));
+                    new ReadOnlySpan<byte>(_batchBuf, finalOffsets[i], finalSizes[i]));
                 CommitBatchComponent(batchIdx, finalTypes[i], finalOffsets[i], finalSizes[i]);
             }
         }
@@ -312,137 +335,18 @@ public sealed partial class CommandStream
 
     private void CopyComponentsFromBatch(int srcBatchIdx, int cloneBatchIdx)
     {
-        var head = _frozen.BatchHeads[srcBatchIdx];
-        var comps = _frozen.BatchComps;
-        var rawCount = _frozen.BatchCompCounts[srcBatchIdx];
-
-        int[]? pooledIndices = null;
-        Span<int> indices = rawCount <= 64
-            ? stackalloc int[rawCount]
-            : (pooledIndices = ArrayPool<int>.Shared.Rent(rawCount)).AsSpan(0, rawCount);
-        try
-        {
-            var idx = DeduplicateBatchChain(comps, head, indices);
-
-            // Copy deduplicated components into clone's batch buffer
-            //
-            // SAFETY NOTES (two borrow-lifetime patterns):
-            //
-            // 1. buf (BatchBuf): ReserveBatchBufSpace may Array.Resize(ref _frozen.BatchBuf),
-            //    invalidating local buf captured before it.  Must rebind after the call.
-            //    → Fixed by capturing `var buf = _frozen.BatchBuf` *after* ReserveBatchBufSpace.
-            //
-            // 2. ref var comp + comps (BatchComps): CommitBatchComponent may EnsureCapacity
-            //    (ref _frozen.BatchComps), replacing the array.  The local `comps` and the
-            //    `ref var comp` then point to the old array.  Current code is safe because:
-            //    a) comp is *read* before CommitBatchComponent and *not used* after it;
-            //    b) next iteration reads source entries from old comps[indices[i]] — still
-            //       valid because Array.Resize copies old content and source entries are
-            //       never mutated by CommitBatchComponent.
-            //    **Do not** reorder or extend this loop body without considering both invalidation
-            //    sources.  If you must hold comp across either call, copy its fields as values.
-            for (var i = 0; i < idx; i++)
-            {
-                ref var comp = ref comps[indices[i]];
-                var offset = ReserveBatchBufSpace(comp.Size);
-                var buf = _frozen.BatchBuf;
-                buf.AsSpan(comp.Offset, comp.Size).CopyTo(new Span<byte>(buf, offset, comp.Size));
-                CommitBatchComponent(cloneBatchIdx, comp.Type, offset, comp.Size);
-            }
-        }
-        finally
-        {
-            if (pooledIndices is not null)
-                ArrayPool<int>.Shared.Return(pooledIndices);
-        }
-    }
-
-    /// <summary>
-    /// Walks a batch chain head-first (newest write first) and writes the index
-    /// of each component type's effective last-wins value into
-    /// <paramref name="indices"/>, skipping removed entries; returns the count.
-    /// <paramref name="indices"/> must hold at least the batch's raw component
-    /// count. Materialization, clone, the placeholder preflight and placeholder
-    /// resolution all go through it, so they see the same effective values.
-    /// </summary>
-    private static int DeduplicateBatchChain(
-        BatchedComponent[] comps, int headIdx,
-        Span<int> indices)
-    {
-        var seen = new MaskBuilder();
-        var idx = 0;
-        var current = headIdx;
+        // Copy each value of the source chain into the clone's own buffer space.
+        // ReserveBatchBufSpace may replace _batchBuf and CommitBatchComponent may
+        // replace _batchComps, so the source node is read by value first.
+        var current = _batchHeads[srcBatchIdx];
         while (current >= 0)
         {
-            ref var comp = ref comps[current];
-            if (!comp.Removed)
-            {
-                var id = comp.Type.Value;
-                if (id < 512)
-                {
-                    if (seen.TrySet(id))
-                    {
-                        indices[idx] = current;
-                        idx++;
-                    }
-                }
-                else if (!HasNewerEffectiveComponentType(comps, headIdx, current, id))
-                {
-                    indices[idx] = current;
-                    idx++;
-                }
-            }
-            current = comp.Next;
+            var source = _batchComps[current];
+            var offset = ReserveBatchBufSpace(source.Size);
+            Buffer.BlockCopy(_batchBuf, source.Offset, _batchBuf, offset, source.Size);
+            CommitBatchComponent(cloneBatchIdx, source.Type, offset, source.Size);
+            current = source.Next;
         }
-        return idx;
-    }
-
-    /// <summary>
-    /// High component-id fallback for <see cref="DeduplicateBatchChain"/>.
-    /// Returns true when a newer non-removed value of the same type already
-    /// appeared before <paramref name="currentIdx"/>. IDs below 512 use the
-    /// <see cref="MaskBuilder"/> bitset instead.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool HasNewerEffectiveComponentType(
-        BatchedComponent[] components, int headIdx, int currentIdx, int typeId)
-    {
-        var scan = headIdx;
-        while (scan >= 0 && scan != currentIdx)
-        {
-            ref var component = ref components[scan];
-            if (!component.Removed && component.Type.Value == typeId)
-                return true;
-            scan = component.Next;
-        }
-        return false;
-    }
-
-    private static int SortAndDeduplicateComponents(Span<RawComponentValue> comps)
-    {
-        for (var i = 1; i < comps.Length; i++)
-        {
-            var key = comps[i];
-            var j = i - 1;
-            while (j >= 0 && comps[j].ComponentType.Value > key.ComponentType.Value)
-            {
-                comps[j + 1] = comps[j];
-                j--;
-            }
-            comps[j + 1] = key;
-        }
-
-        var writeIdx = 0;
-        for (var readIdx = 0; readIdx < comps.Length; readIdx++)
-        {
-            if (writeIdx == 0 || comps[readIdx].ComponentType != comps[writeIdx - 1].ComponentType)
-            {
-                if (writeIdx != readIdx)
-                    comps[writeIdx] = comps[readIdx];
-                writeIdx++;
-            }
-        }
-        return writeIdx;
     }
 
     // ── Destroy helpers ───────────────────────────────────────────────
@@ -451,8 +355,8 @@ public sealed partial class CommandStream
     private void AppendDestroy(Entity entity)
     {
         FlagFrameIfEntityEndpointNeedsPreflight(entity);
-        ArrayGrowth.EnsureLength(ref _frozen.DestroyEntities, _frozen.DestroyCount + 1, 64);
-        _frozen.DestroyEntities[_frozen.DestroyCount++] = entity;
+        ArrayGrowth.EnsureLength(ref _destroyEntities, _destroyCount + 1, 64);
+        _destroyEntities[_destroyCount++] = entity;
         StampRecordedFrame();
     }
 
@@ -479,8 +383,8 @@ public sealed partial class CommandStream
             return Unsafe.As<ComponentStore<T>>(_lastStore0!);
         }
 
-        ArrayGrowth.EnsureLength(ref _frozen.Stores, id + 1, 16);
-        var stores = _frozen.Stores;
+        ArrayGrowth.EnsureLength(ref _stores, id + 1, 16);
+        var stores = _stores;
 
         ref var slot = ref MemoryMarshal.GetArrayDataReference(stores);
         slot = ref Unsafe.Add(ref slot, id);
@@ -545,11 +449,11 @@ public sealed partial class CommandStream
         // be in the reserved state, so we release their ids back to the World's
         // free list here. Either way Clear is self-sufficient —it does not rely
         // on the caller having materialized anything.
-        for (var i = 0; i < _frozen.PendingBatchCount; i++)
+        for (var i = 0; i < _pendingBatchCount; i++)
         {
-            var entity = _frozen.BatchEntities[i];
+            var entity = _batchEntities[i];
             if (entity.Id < 0) continue;
-            _frozen.PendingBatch[entity.Id] = -1;
+            _pendingBatch[entity.Id] = -1;
             // A cancelled immediate batch was already released by
             // CancelPendingEntity, which advanced the slot version, so this
             // handle no longer matches and TryReleaseReserved is a no-op for it.
@@ -578,23 +482,20 @@ public sealed partial class CommandStream
     }
 
     /// <summary>
-    /// Empties the active frame: store commands, the pending-batch and destroy
-    /// counters, the record-path caches and the frame stamp. Shared by
-    /// <see cref="Clear(bool)"/> and <see cref="SwapOutState"/>; each caller
-    /// handles the state only it owns (reservations and tracked slots for
-    /// Clear, the store lookup cache for the swap). Underlying arrays keep stale
-    /// data, but every reader indexes by count and every allocator
+    /// Empties the frame: store commands, the pending-batch and destroy
+    /// counters, the record-path caches and the frame stamp. Underlying arrays
+    /// keep stale data, but every reader indexes by count and every allocator
     /// re-initialises a slot before exposing it.
     /// </summary>
     private void ResetFrame()
     {
-        foreach (var store in _frozen.Stores)
+        foreach (var store in _stores)
             store?.Clear();
 
-        _frozen.DestroyCount = 0;
-        _frozen.PendingBatchCount = 0;
-        _frozen.CancelledBatchCount = 0;
-        _frozen.MayNeedEntityReferencePreflight = false;
+        _destroyCount = 0;
+        _pendingBatchCount = 0;
+        _cancelledBatchCount = 0;
+        _mayNeedEntityReferencePreflight = false;
         _pendingBatchMin = int.MaxValue;
         _pendingBatchMax = 0;
         _batchCompTotal = 0;
@@ -705,16 +606,16 @@ public sealed partial class CommandStream
             _pendingBatchDeferredArr[seq] = -1;
             if (batchIdx < 0)
                 continue;
-            if ((uint)batchIdx < (uint)_frozen.BatchCanceled.Length && _frozen.BatchCanceled[batchIdx])
+            if ((uint)batchIdx < (uint)_batchCanceled.Length && _batchCanceled[batchIdx])
                 continue;
 
             var real = _world.ReserveEntity();
             resolveMap[seq] = real;
 
-            _frozen.BatchEntities[batchIdx] = real;
+            _batchEntities[batchIdx] = real;
 
             GrowPendingBatchFor(real.Id);
-            _frozen.PendingBatch[real.Id] = batchIdx;
+            _pendingBatch[real.Id] = batchIdx;
             if (real.Id < _pendingBatchMin) _pendingBatchMin = real.Id;
             if (real.Id >= _pendingBatchMax) _pendingBatchMax = real.Id + 1;
         }
@@ -725,40 +626,24 @@ public sealed partial class CommandStream
 #endif
 
         var resolveSpan = new ReadOnlySpan<Entity>(resolveMap, 0, mapLength);
-        foreach (var store in _frozen.Stores)
+        foreach (var store in _stores)
             store?.ReplacePlaceholders(resolveSpan);
 
-        // Resolve embedded Entity refs only in each pending entity's effective
-        // last-wins component values. Superseded values are dead batch data and
-        // must not make an otherwise valid frame fail resolution.
-        var maxRawCount = MaxLiveBatchComponentCount();
-
-        int[]? pooledIndices = null;
-        Span<int> indices = maxRawCount <= 64
-            ? stackalloc int[maxRawCount]
-            : (pooledIndices = ArrayPool<int>.Shared.Rent(maxRawCount)).AsSpan(0, maxRawCount);
-        try
+        // Resolve embedded Entity refs in each live pending entity's final values.
+        for (var i = 0; i < _pendingBatchCount; i++)
         {
-            for (var i = 0; i < _frozen.PendingBatchCount; i++)
+            if (_batchCanceled[i])
+                continue;
+
+            var current = _batchHeads[i];
+            while (current >= 0)
             {
-                if (_frozen.BatchCanceled[i])
-                    continue;
-
-                var count = DeduplicateBatchChain(
-                    _frozen.BatchComps, _frozen.BatchHeads[i], indices[.._frozen.BatchCompCounts[i]]);
-                for (var j = 0; j < count; j++)
-                {
-                    ref var component = ref _frozen.BatchComps[indices[j]];
-                    EntityFieldResolver.ResolveInPlace(
-                        new Span<byte>(_frozen.BatchBuf, component.Offset, component.Size),
-                        component.Type, resolveSpan);
-                }
+                ref var component = ref _batchComps[current];
+                EntityFieldResolver.ResolveInPlace(
+                    new Span<byte>(_batchBuf, component.Offset, component.Size),
+                    component.Type, resolveSpan);
+                current = component.Next;
             }
-        }
-        finally
-        {
-            if (pooledIndices is not null)
-                ArrayPool<int>.Shared.Return(pooledIndices);
         }
 
         _resolveMapPool = resolveMap;
@@ -767,105 +652,11 @@ public sealed partial class CommandStream
         ResolveTrackedSlots(resolveMap, mapLength);
     }
 
-    // ── Helpers ───────────────────────────────────────────────────────
-
-    /// <summary>
-    /// Largest raw component count over the non-cancelled pending batches: the
-    /// index-buffer size a per-batch <see cref="DeduplicateBatchChain"/> loop needs.
-    /// </summary>
-    private int MaxLiveBatchComponentCount()
-    {
-        var max = 0;
-        for (var i = 0; i < _frozen.PendingBatchCount; i++)
-        {
-            if (!_frozen.BatchCanceled[i])
-                max = Math.Max(max, _frozen.BatchCompCounts[i]);
-        }
-        return max;
-    }
-
-    private static RawComponentValue ReadRawFromBuf(byte[] buf, in BatchedComponent bc)
-    {
-        return new RawComponentValue(bc.Type, buf, bc.Offset, bc.Size);
-    }
-
     private struct BatchedComponent
     {
         public ComponentType Type;
         public int Offset;
         public int Size;
-        public bool Removed;
         public int Next;
     }
-
-    private readonly struct PendingBatchView
-    {
-        public readonly bool[] Canceled;
-        public readonly int[] Heads;
-        public readonly int[] CompCounts;
-        public readonly BatchedComponent[] Comps;
-        public readonly byte[] Buf;
-        public readonly Entity[] Entities;
-        public readonly int Count;
-
-        public PendingBatchView(bool[] canceled, int[] heads, int[] compCounts,
-            BatchedComponent[] comps, byte[] buf, Entity[] entities, int count)
-        {
-            Canceled = canceled;
-            Heads = heads;
-            CompCounts = compCounts;
-            Comps = comps;
-            Buf = buf;
-            Entities = entities;
-            Count = count;
-        }
-    }
-
-    private sealed class FrozenState
-    {
-        public ComponentStore?[] Stores;
-        public Entity[] DestroyEntities;
-        public int DestroyCount;
-        public int[] PendingBatch;
-        public int PendingBatchCount;
-        public int[] BatchHeads;
-        public int[] BatchCompCounts;
-        public BatchedComponent[] BatchComps;
-        public byte[] BatchBuf;
-        public Entity[] BatchEntities;
-        public bool[] BatchCanceled;
-        /// <summary>
-        /// Frame-level monotonic flag set by the record path when an explicit
-        /// entity endpoint or component value may require reference validation (or
-        /// a component layout cannot be verified). When false, the consume-side scan
-        /// (<see cref="CommandStream.PreflightEntityReferences"/>) returns
-        /// immediately. Conservative: dead/superseded values may also set it; each
-        /// scanner still applies its final-state rules before rejecting. Reset in
-        /// <c>Clear</c>/<c>SwapOutState</c>.
-        /// </summary>
-        public bool MayNeedEntityReferencePreflight;
-        public int CancelledBatchCount;
-
-        public FrozenState(int storeCount)
-        {
-            Stores = new ComponentStore?[storeCount];
-            DestroyEntities = [];
-            DestroyCount = 0;
-            PendingBatch = [];
-            PendingBatchCount = 0;
-            BatchHeads = [];
-            BatchCompCounts = [];
-            BatchComps = [];
-            BatchBuf = [];
-            BatchEntities = [];
-            BatchCanceled = [];
-            MayNeedEntityReferencePreflight = false;
-            CancelledBatchCount = 0;
-        }
-
-        public PendingBatchView Pending => new(
-            BatchCanceled, BatchHeads, BatchCompCounts, BatchComps,
-            BatchBuf, BatchEntities, PendingBatchCount);
-    }
-
 }

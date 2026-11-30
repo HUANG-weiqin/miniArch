@@ -21,7 +21,6 @@
 | **World.Clone() 分支/独立副本** | ✅ **独有** | ❌ | ❌ | ❌ |
 | **CaptureState/RestoreState（原地零分配回滚，多帧窗口）** | ✅ **独有** | ❌ | ❌ | ❌ |
 | **WorldSnapshot（二进制序列化）** | ✅ | ❌ | ❌ | ❌ |
-| **SubmitAndSnapshotAsync（流水线）** | ✅ **独有** | ❌ | ❌ | ❌ |
 | **多帧跨 World 模糊重放测试** | ✅ **独有** | ❌ | ❌ | ❌ |
 | **性能** | | | | |
 | **CommandStream**（字节流录制） | ✅ **独有** | ❌ | ❌ | ❌ |
@@ -124,17 +123,7 @@ replica.Replay(delta);              // 自动校验 ID 一致性
 | **`CaptureState/RestoreState`（原地回滚，多帧窗口）** | ✅ | ❌ |
 | **`World.Clone()`（独立副本/分支）** | ✅ | ❌ |
 
-### 2. SubmitAndSnapshotAsync — 流水线并行
-
-录制 + 提交 + 快照构建**流水线并行**，主线程不阻塞：
-
-```csharp
-var stream = new CommandStream(world);
-Task<FrameDelta> deltaTask = stream.SubmitAndSnapshotAsync();
-// 主线程可以立即开始下一帧的查询或录制
-```
-
-### 3. 简洁、完整的 API
+### 2. 简洁、完整的 API
 
 两层 API：
 
@@ -156,7 +145,7 @@ foreach (var chunk in query.GetChunks())
 }
 ```
 
-### 4. 确定性与可验证
+### 3. 确定性与可验证
 
 - **确定性 Entity ID** — 顺序分配 + LIFO 回收 + Replay 时 ID 分配器一致性校验
 - **1000 帧模糊测试** — 已验证跨 World 回放一致性

@@ -45,7 +45,7 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Add<T>(Entity entity, T component) where T : unmanaged
     {
-        if (_frozen.PendingBatchCount > 0 && TryGetPendingBatch(entity, out var batchIdx))
+        if (_pendingBatchCount > 0 && TryGetPendingBatch(entity, out var batchIdx))
         {
             WritePendingComponent(batchIdx, component);
         }
@@ -73,7 +73,7 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Set<T>(Entity entity, T component) where T : unmanaged
     {
-        if (_frozen.PendingBatchCount > 0 && TryGetPendingBatch(entity, out var batchIdx))
+        if (_pendingBatchCount > 0 && TryGetPendingBatch(entity, out var batchIdx))
         {
             WritePendingComponent(batchIdx, component);
         }
@@ -102,9 +102,9 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Remove<T>(Entity entity) where T : unmanaged
     {
-        if (_frozen.PendingBatchCount > 0 && TryGetPendingBatch(entity, out var batchIdx))
+        if (_pendingBatchCount > 0 && TryGetPendingBatch(entity, out var batchIdx))
         {
-            MarkBatchComponentRemoved(batchIdx, CommandTypeInfo<T>.Type);
+            RemoveBatchComponent(batchIdx, CommandTypeInfo<T>.Type);
         }
         else if (!entity.IsPlaceholder)
         {
@@ -124,7 +124,7 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Destroy(Entity entity)
     {
-        if (_frozen.PendingBatchCount > 0 && TryGetPendingBatch(entity, out _))
+        if (_pendingBatchCount > 0 && TryGetPendingBatch(entity, out _))
         {
             ThrowIfStaleFrame();
             CancelPendingEntity(entity);
@@ -147,7 +147,7 @@ public sealed partial class CommandStream
                 $"Cannot clone entity {source}: it was destroyed in the same batch.");
 
         var srcBatchIdx = -1;
-        var sourceIsPending = _frozen.PendingBatchCount > 0 &&
+        var sourceIsPending = _pendingBatchCount > 0 &&
             TryGetPendingBatch(source, out srcBatchIdx);
         EntityRecord location = default;
         if (!sourceIsPending)

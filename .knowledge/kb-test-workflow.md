@@ -53,7 +53,7 @@ updated: 2026-11-30
 | `ParallelQueryTests` | ForEachChunk / ForEachChunkParallel 安全性、按行分区（`ForEachChunkParallel_splits_by_rows_and_skips_empty_views`）、单分区也包 `AggregateException` |
 | `ParallelQueryAllocationTests` | 独立进程全线程 0 B、嵌套、同步 join/异常复用、线程池容量、上下文及引用生命周期 |
 | `EntityAccessorTests` | EntityAccessor ref struct 契约 |
-| `CommandStreamTests` | Submit/Snapshot、cross-world replay、concurrent recording、Clone、struct 缩小后的正确性、SwapOutState 字段分类契约 |
+| `CommandStreamTests` | Submit/Snapshot、cross-world replay、concurrent recording、Clone、struct 缩小后的正确性 |
 | `FrameDeltaTests` | FrameDelta 创建、序列化、等号/哈希、复用 target 几何增长（`BUG_reused_SnapshotInto_target_grows_geometrically`） |
 | `FrameDeltaDeterminismTests` | 跨 world replay 决定性（相同 delta → 相同最终状态）；Submit 与 Replay 收敛 |
 | `FrameDeltaAttackSurfaceTests` | 非法/边界 delta 的容错与防御 |
@@ -120,6 +120,11 @@ dotnet tests/MiniArch.Tests/bin/Release/net8.0/MiniArch.Tests.dll --parallel-que
 
 - `ParallelQueryAllocationTests.BUG_parallel_query_steady_state_allocates_zero_bytes(route: 2, useStruct: False)`（子进程 `matrix 2 delegate`）偶发测得 776 B；2026-11-30 也见过一次 `useStruct: True`（`matrix 2 struct`）失败。基线 `eba36f0` 上同样 5/15 失败，与存储/CommandStream/按行分区改动无关。
 - **处理规则**：整套 Release 运行中只有这一条失败时，单独重跑该用例（或重跑整套）；重跑通过即视为已知 flake，不阻塞提交。其他任何用例失败、或它连续重跑仍失败，按真实失败处理。不得为它放宽 0 B 断言。所有者 2026-11-30 决定暂不定位；若日后要修，定位方法见 `kb-code-review-findings.md`"当前未修风险"。
+
+#### 已知间歇失败：World 批量 Destroy/Create 零分配用例（2026-11-30 首见，未定位）
+
+- `FreeListAndDestroyScratchTests.Warm_repeated_batch_destroy_and_create_does_not_allocate` 在整套 Release 运行中 14 次失败 2 次，测得 4024 B（期望 0）；单独跑该类 8/8 通过。用例只调 `World.Destroy(Entity[])`/`World.Create`，而当时的改动（CommandStream 第二轮简化）对 World 只改了 XML，所以不是那次改动引入。
+- **处理规则**同上一条：整套运行中只有它失败时重跑；不得放宽 0 B 断言。来源未定位，见 `kb-code-review-findings.md`"当前未修风险"。
 
 #### 并行测试的回调次数只能按按行分区规则推导
 
