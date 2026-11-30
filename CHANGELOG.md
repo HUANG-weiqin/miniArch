@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 8.0.0 (2026-11-30)
+
 - **Breaking: `World.Clear(in QueryDescription)` removed.** It ran the same code as `World.Destroy(in QueryDescription)`; call `Destroy(in query)` instead. Which entities are destroyed, how their versions advance and the order IDs are recycled are all unchanged.
 - **Breaking: `CommandStream.CreateMany` and `ICreateManyWriter<...>` removed.** Use `Create()` + `Add<T>()` per entity. Runs of identical creates are still materialized in bulk when the frame is consumed.
 - **Breaking: a `CommandStream`'s entity-id mode is fixed at construction.** The constructor is now `CommandStream(World world, bool deferredEntities = false)`; use `new CommandStream(world, deferredEntities: true)` for placeholder ids. The `DeferredEntities` property is removed, so one frame can no longer mix placeholder and real-id creates. `new CommandStream(world)` still compiles, but an assembly built against the old one-parameter constructor throws `MissingMethodException` until it is recompiled.
@@ -48,6 +50,10 @@
 - **Tools:** `FrifloGameScenarios.Perf` adds `S16-ParallelSkew` (S14's rows plus 64 empty matching archetypes). Only the MiniArch row is skewed; the Friflo and Arch rows rerun S14 as a reference.
 - **Tests:** the public API sentinel now records public constructors (regression test `BUG_PublicApi_surface_records_public_constructors`), so `PublicApiBaseline.txt` gains 8 constructor lines. `MiniArch.Tests` references only `src/MiniArch`; benchmark-runner and parity tests that belonged to deleted tooling are removed, and `HeroPipeline.Tests` drops the assertion-free `PipelineBenchmarkTests` and unused fixtures. Watch tests are one file per watch type (`ChangeWatchTests`, `TransitionWatchTests`), and FrameDelta test helpers are reduced to a single `Ops()` projection. New coverage: the chunked batch-destroy hole fill and `World.Clone(Entity)` across a storage promotion (`ChunkedRowMoveTests`; the earlier parity tests passed at most 8 handles and never left the per-entity path), placeholder-map reuse after a spawn wave (`PlaceholderMapReuseTests`), and the non-empty chunk layout of a shrunk world across `Clone`, snapshot load and `RestoreState`.
 - **Build:** every tracked project is in `miniArch.sln`, and `tools/scripts/build.ps1` fails if a tracked `.csproj` is missing from it. `FrameReadModels.ValueLab` and `ManagedEntityMap.ValueLab` build again. `.gitignore` no longer hides tracked files.
+
+## 7.2.1 (2026-10-15)
+
+- **Repack of the v7.2.0 tag:** this version rebuilds exactly the tree of tag `v7.2.0` and contains no functional changes of its own. The `MiniArch.7.2.0` package already in the local feed was packed from that tag plus one later commit (`69d6eda refactor: consolidate world query caching`), so its provenance did not match the tag. Pin `7.2.1` to consume the tag content with exact provenance.
 
 ## 7.2.0 (2026-10-12)
 

@@ -34,6 +34,12 @@ updated: 2026-11-30
 
 - 旧条目里的符号、测试数和性能数字是当时的快照，可能已改名、删除或被后来的测量推翻；引用前先到模块页或代码里确认。
 
+## 2026-11-30 发布 MiniArch 8.0.0
+
+- 审阅分支 `review/core-optimizations-20261130` 以 merge commit `a31f188` 合入 `main`，三轮审阅（wave 1、wave 2/3 及合并后最终审阅）的全部改动作为 **8.0.0** 发布：大量 Breaking（见 `CHANGELOG.md` 8.0.0），所以升主版本。
+- 发布流程沿用 7.x：`release: prepare` 提交改 `src/MiniArch/MiniArch.csproj` 的 `VersionPrefix` 并在 `CHANGELOG.md` 的 Unreleased 下切出版本标题；annotated tag `v8.0.0`；`tools/scripts/pack.ps1` 打包到本地源 `artifacts/nuget`（NuGet 源名 `Local MiniArch`），不推 nuget.org；`main` 与 tag 推到 origin。
+- `main` 的 CHANGELOG 补上了只在 `release/7.2.1` 分支上的 7.2.1（repack）条目；`main` 上的 `VersionPrefix` 此前一直停在 7.2.0。
+
 ## 2026-11-30 审阅改写 wave 2/3：一种 chunk 表示 + 测试/工具与仓库对齐
 
 - **范围与状态**：`354f9ad..c5469c1`。wave 2 lane ENTITY-STORAGE-REPRESENTATION（`3111d75`..`07308b4`，合并 `16a7166`）与 wave 3 lane TESTS-TOOLS-DOCS（`d16dd55`..`9072cdd`，合并 `c5469c1`）。合并 `c5469c1` 解决了 5 处冲突，并把 `PublicApiBaseline.txt` 的 `World` 构造函数行重生成为 `initialArchetypeCapacity`。设计取舍见 `kb-design-rationale.md` §2.12，回归测试索引见 `kb-code-review-findings.md` "2026-11-30 审阅改写 wave 2/3"。
