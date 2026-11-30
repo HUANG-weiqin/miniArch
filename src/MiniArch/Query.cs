@@ -174,8 +174,11 @@ public readonly struct Query
 
     /// <summary>
     /// Iterates matched chunks in parallel across worker threads.
-    /// When chunk count is lower than processor count, entities within
-    /// chunks are split into sub-ranges for finer-grained parallelism.
+    /// The matched rows are cut into ranges of at most
+    /// ceil(rows / <see cref="Environment.ProcessorCount"/>) rows. A range never spans
+    /// two chunks, so the callback may receive a sub-range of a chunk; empty chunks
+    /// are not called back.
+    /// Callback failures are always rethrown as an <see cref="AggregateException"/>.
     /// Safe for component value reads/writes via <c>chunk.GetSpan&lt;T&gt;()</c>.
     /// NOT safe for structural changes (Add/Remove/Create/Destroy) — collect entity ids
     /// and apply via <see cref="MiniArch.Core.CommandStream"/> after this call returns.
@@ -212,8 +215,7 @@ public readonly struct Query
     public void ForEachChunkParallel<TForEach>(TForEach forEach)
         where TForEach : struct, IChunkForEach
     {
-        var chunks = _query.GetChunkViewArray(out var count);
-        ParallelQueryRunner.Run(chunks, count, forEach);
+        ParallelQueryRunner.Run(_query.GetChunkViewSpan(), forEach);
     }
 
     /// <summary>

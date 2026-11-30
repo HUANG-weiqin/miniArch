@@ -2,10 +2,6 @@ struct: MiniArch.ArchetypeStats
   Property: Capacity -> System.Int32 [get; ]
   Property: ComponentTypes -> System.Collections.Generic.IReadOnlyList<System.Type> [get; ]
   Property: EntityCount -> System.Int32 [get; ]
-class: MiniArch.ChangeWatch`2 where TComponent : struct, System.ValueType, System.IEquatable<TComponent>, THandler : struct, MiniArch.IChangeHandler<TComponent>, System.ValueType
-  Method: Diff(MiniArch.World world) -> System.Void
-  Method: Snapshot(MiniArch.World world) -> System.Void
-  Property: Handler -> THandler& [get; ]
 class: MiniArch.ChangeWatch`3 where TComponent : struct, System.ValueType, TValue : struct, System.ValueType, System.IEquatable<TValue>, THandler : struct, MiniArch.IChangeHandler<TComponent, TValue>, System.ValueType
   Method: Diff(MiniArch.World world) -> System.Void
   Method: Snapshot(MiniArch.World world) -> System.Void
@@ -22,9 +18,7 @@ struct: MiniArch.ChunkView
   Property: Count -> System.Int32 [get; ]
 class: MiniArch.ComponentBucketQuery`1 where TComponent : struct, System.ValueType, System.IEquatable<TComponent>
   Method: ContainsKey(TComponent key) -> System.Boolean
-  Method: Count(TComponent key) -> System.Int32
   Method: Get(TComponent key, System.Span<MiniArch.Entity> destination) -> System.Int32
-  Method: TryGet(TComponent key, System.Span<MiniArch.Entity> destination, out System.Int32& totalMatches) -> System.Boolean
 class: MiniArch.ComponentSchema
   Method: Export() -> System.Byte[]
   Method: Fingerprint() -> System.Byte[]
@@ -189,10 +183,8 @@ class: MiniArch.FrameLookup`1 where TKey : struct, System.ValueType, System.IEqu
   Property: Item -> System.ReadOnlySpan<MiniArch.RowRef> [get; ]
   Property: KeyCount -> System.Int32 [get; ]
   Property: RowCount -> System.Int32 [get; ]
-interface: MiniArch.IChangeHandler`1 where TComponent : struct, System.ValueType, System.IEquatable<TComponent>
-  Method: OnChange(MiniArch.World world, MiniArch.Entity entity, in TComponent& oldValue, in TComponent& newValue) -> System.Void
 interface: MiniArch.IChangeHandler`2 where TComponent : struct, System.ValueType, TValue : struct, System.ValueType, System.IEquatable<TValue>
-  Method: OnChange(MiniArch.World world, MiniArch.Entity entity, TValue oldValue, TValue newValue) -> System.Void
+  Method: OnChange(MiniArch.World world, MiniArch.Entity entity, in TValue& oldValue, in TValue& newValue) -> System.Void
   Method: Project(in TComponent& component) -> TValue
 interface: MiniArch.IChunkForEach
   Method: OnChunk(MiniArch.ChunkView chunk) -> System.Void
@@ -297,7 +289,6 @@ class: MiniArch.World
   Method: Set(MiniArch.Entity entity, T component) -> System.Void where T : struct, System.ValueType
   Method: TryGet(MiniArch.Entity entity, out T& component) -> System.Boolean where T : struct, System.ValueType
   Method: Watch(MiniArch.QueryDescription filter) -> MiniArch.TransitionWatch<THandler> where THandler : struct, MiniArch.ITransitionHandler, System.ValueType
-  Method: Watch(System.Nullable<MiniArch.QueryDescription> query = default) -> MiniArch.ChangeWatch<TComponent, THandler> where TComponent : struct, System.ValueType, System.IEquatable<TComponent>, THandler : struct, MiniArch.IChangeHandler<TComponent>, System.ValueType
   Method: Watch(System.Nullable<MiniArch.QueryDescription> query = default) -> MiniArch.ChangeWatch<TComponent, TValue, THandler> where TComponent : struct, System.ValueType, TValue : struct, System.ValueType, System.IEquatable<TValue>, THandler : struct, MiniArch.IChangeHandler<TComponent, TValue>, System.ValueType
   Property: EntityCapacity -> System.Int32 [get; ]
   Property: EntityCount -> System.Int32 [get; ]

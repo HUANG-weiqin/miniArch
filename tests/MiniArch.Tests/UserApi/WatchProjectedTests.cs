@@ -27,7 +27,7 @@ public class WatchProjectedTests
 
         public int Project(in Position component) => component.X;
 
-        public void OnChange(World world, Entity entity, int oldValue, int newValue)
+        public void OnChange(World world, Entity entity, in int oldValue, in int newValue)
         {
             Changes++;
             Checksum = HashCode.Combine(Checksum, entity.Id, oldValue, newValue);
@@ -44,7 +44,7 @@ public class WatchProjectedTests
 
         public int Project(in Position component) => component.Y;
 
-        public void OnChange(World world, Entity entity, int oldValue, int newValue)
+        public void OnChange(World world, Entity entity, in int oldValue, in int newValue)
         {
             Changes++;
             LastOld = oldValue;
@@ -58,7 +58,7 @@ public class WatchProjectedTests
 
         public int Project(in MultiField component) => component.A;
 
-        public void OnChange(World world, Entity entity, int oldValue, int newValue)
+        public void OnChange(World world, Entity entity, in int oldValue, in int newValue)
         {
             Changes++;
         }
@@ -79,7 +79,7 @@ public class WatchProjectedTests
             return component.X;
         }
 
-        public void OnChange(World world, Entity entity, int oldValue, int newValue)
+        public void OnChange(World world, Entity entity, in int oldValue, in int newValue)
         {
         }
     }
@@ -95,7 +95,7 @@ public class WatchProjectedTests
     {
         public int Project(in Position component) => component.X;
 
-        public void OnChange(World world, Entity entity, int oldValue, int newValue)
+        public void OnChange(World world, Entity entity, in int oldValue, in int newValue)
         {
             if (replace)
             {
@@ -129,7 +129,7 @@ public class WatchProjectedTests
             return component.X;
         }
 
-        public void OnChange(World world, Entity entity, int oldValue, int newValue) => state.Calls++;
+        public void OnChange(World world, Entity entity, in int oldValue, in int newValue) => state.Calls++;
     }
 
     // ── Snapshot → Diff: basic sequence ─────────────────────────

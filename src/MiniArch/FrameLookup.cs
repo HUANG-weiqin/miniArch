@@ -31,7 +31,9 @@ public sealed class FrameLookup<TKey>
     /// <summary>Maximum representable capacity (power of two).</summary>
     internal const int MaxCapacity = 1 << 30;
 
-    // Hash table: key → slot
+    // Open-addressing key table. Its length is a power of two and at most half of it is
+    // occupied (FindOrCreateSlot refuses a new key beyond that), so every probe reaches
+    // an empty slot.
     private TKey[] _keys;
     private int[] _stamps;
     private int _generation;
@@ -41,35 +43,32 @@ public sealed class FrameLookup<TKey>
     // CSR flat rows
     private RowRef[] _flatRows;
     private int _totalRows;
-
-    private int _capacity;
-    private int _rowCapacity;
     private int _keyCountTotal;
 
     private int[]? _scratchCounts;
 
     /// <summary>
-    /// Creates an empty lookup with the specified initial capacity.
-    /// Internal storage is rounded up to the next power of two.
-    /// Call <see cref="EnsureCapacity"/> before <see cref="TryBuild{TSel}"/>
-    /// if you know the expected key/row counts in advance.
+    /// Creates an empty lookup with room for the given number of distinct keys and rows.
+    /// Internal storage is rounded up to a power of two.
+    /// Pass the expected counts (or call <see cref="EnsureCapacity"/>) before
+    /// <see cref="TryBuild{TSel}"/> if you know them in advance.
     /// </summary>
     /// <param name="initialKeyCapacity">Hint for the number of distinct keys (0 = default).</param>
     /// <param name="initialRowCapacity">Hint for the total number of rows across all keys (0 = default).</param>
     /// <exception cref="ArgumentOutOfRangeException">
-    /// A capacity is negative or exceeds <see cref="MaxCapacity"/>.
+    /// <paramref name="initialKeyCapacity"/> is negative or exceeds half of <see cref="MaxCapacity"/>,
+    /// or <paramref name="initialRowCapacity"/> is negative or exceeds <see cref="MaxCapacity"/>.
     /// </exception>
     public FrameLookup(int initialKeyCapacity = 0, int initialRowCapacity = 0)
     {
-        ValidateCapacity(initialKeyCapacity, nameof(initialKeyCapacity));
-        ValidateCapacity(initialRowCapacity, nameof(initialRowCapacity));
-        _capacity = CeilPow2(Math.Max(initialKeyCapacity, DefaultKeyCapacity));
-        _rowCapacity = CeilPow2(Math.Max(initialRowCapacity, DefaultRowCapacity));
-        _keys = new TKey[_capacity];
-        _stamps = new int[_capacity];
-        _keyStart = new int[_capacity];
-        _keyCount = new int[_capacity];
-        _flatRows = new RowRef[_rowCapacity];
+        ValidateCapacity(initialKeyCapacity, MaxCapacity / 2, nameof(initialKeyCapacity));
+        ValidateCapacity(initialRowCapacity, MaxCapacity, nameof(initialRowCapacity));
+        var keySlots = KeySlotsFor(Math.Max(initialKeyCapacity, DefaultKeyCapacity));
+        _keys = new TKey[keySlots];
+        _stamps = new int[keySlots];
+        _keyStart = new int[keySlots];
+        _keyCount = new int[keySlots];
+        _flatRows = new RowRef[CeilPow2(Math.Max(initialRowCapacity, DefaultRowCapacity))];
         _generation = 1;
     }
 
@@ -93,54 +92,22 @@ public sealed class FrameLookup<TKey>
     }
 
     /// <summary>
-    /// Ensures the lookup has at least the specified capacity.
+    /// Ensures the lookup has room for <paramref name="minKeyCapacity"/> distinct keys
+    /// and <paramref name="minRowCapacity"/> rows.
     /// Existing build results (if any) are preserved: the key-table is rehashed
     /// into the new capacity so that indexer spans remain valid.
     /// Call before <see cref="TryBuild{TSel}"/> if you know the expected counts
     /// in advance and want to avoid incremental growth during Build.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">
-    /// A capacity is negative or exceeds <see cref="MaxCapacity"/>.
+    /// <paramref name="minKeyCapacity"/> is negative or exceeds half of <see cref="MaxCapacity"/>,
+    /// or <paramref name="minRowCapacity"/> is negative or exceeds <see cref="MaxCapacity"/>.
     /// </exception>
     public void EnsureCapacity(int minKeyCapacity, int minRowCapacity)
     {
-        ValidateCapacity(minKeyCapacity, nameof(minKeyCapacity));
-        ValidateCapacity(minRowCapacity, nameof(minRowCapacity));
-
-        var newKeyCapacity = CeilPow2(Math.Max(minKeyCapacity, _capacity));
-        var newRowCapacity = CeilPow2(Math.Max(minRowCapacity, _rowCapacity));
-        if (newKeyCapacity == _capacity && newRowCapacity == _rowCapacity)
-            return;
-
-        var newKeys = _keys;
-        var newStamps = _stamps;
-        var newStarts = _keyStart;
-        var newCounts = _keyCount;
-
-        if (newKeyCapacity > _capacity)
-        {
-            newKeys = new TKey[newKeyCapacity];
-            newStamps = new int[newKeyCapacity];
-            newStarts = new int[newKeyCapacity];
-            newCounts = new int[newKeyCapacity];
-            Rehash(newKeyCapacity, newKeys, newStamps, newStarts, newCounts);
-        }
-
-        var newRows = _flatRows;
-        if (newRowCapacity > _rowCapacity)
-        {
-            newRows = new RowRef[newRowCapacity];
-            Array.Copy(_flatRows, newRows, _totalRows);
-        }
-
-        // Publish only after every allocation and rehash has succeeded.
-        _keys = newKeys;
-        _stamps = newStamps;
-        _keyStart = newStarts;
-        _keyCount = newCounts;
-        _capacity = newKeyCapacity;
-        _flatRows = newRows;
-        _rowCapacity = newRowCapacity;
+        ValidateCapacity(minKeyCapacity, MaxCapacity / 2, nameof(minKeyCapacity));
+        ValidateCapacity(minRowCapacity, MaxCapacity, nameof(minRowCapacity));
+        Grow(KeySlotsFor(minKeyCapacity), CeilPow2(minRowCapacity));
     }
 
     /// <summary>
@@ -162,7 +129,9 @@ public sealed class FrameLookup<TKey>
 
     /// <summary>
     /// Builds the index from the world snapshot matching the query.
-    /// Grows internal storage as needed up to <see cref="MaxCapacity"/>.
+    /// Grows internal storage as needed: rows are sized from the matched row count
+    /// before any key is hashed, and the key table doubles until the distinct keys fit.
+    /// If anything throws, the lookup is cleared and the exception is rethrown.
     /// </summary>
     /// <exception cref="ArgumentNullException"><paramref name="world"/> is null.</exception>
     /// <exception cref="InvalidOperationException">The data exceeds <see cref="MaxCapacity"/> and cannot be represented.</exception>
@@ -171,15 +140,25 @@ public sealed class FrameLookup<TKey>
     {
         ArgumentNullException.ThrowIfNull(world);
 
-        while (!TryBuild(world, query, selector))
+        try
         {
-            var newKeyCap = _capacity >= MaxCapacity / 2 ? MaxCapacity : _capacity * 2;
-            var newRowCap = _rowCapacity >= MaxCapacity / 2 ? MaxCapacity : _rowCapacity * 2;
-
-            if (newKeyCap <= _capacity && newRowCap <= _rowCapacity)
+            var chunks = world.Query(in query).GetChunks();
+            var rows = CountRows(chunks);
+            if (rows > MaxCapacity)
                 ThrowBuildFailed();
+            Grow(_keys.Length, CeilPow2(rows));
 
-            EnsureCapacity(newKeyCap, newRowCap);
+            while (!TryBuildCore(chunks, selector))
+            {
+                if (_keys.Length >= MaxCapacity)
+                    ThrowBuildFailed();
+                Grow(_keys.Length * 2, 0);
+            }
+        }
+        catch
+        {
+            Clear();
+            throw;
         }
     }
 
@@ -199,7 +178,7 @@ public sealed class FrameLookup<TKey>
 
         try
         {
-            return TryBuildCore(world, query, selector);
+            return TryBuildCore(world.Query(in query).GetChunks(), selector);
         }
         catch
         {
@@ -208,16 +187,15 @@ public sealed class FrameLookup<TKey>
         }
     }
 
-    private bool TryBuildCore<TSel>(World world, QueryDescription query, TSel selector)
+    private bool TryBuildCore<TSel>(ReadOnlySpan<ChunkView> chunks, TSel selector)
         where TSel : struct, IFrameKeySelector<TKey>
     {
-        var q = world.Query(in query);
-        var chunks = q.GetChunks();
         Clear();
+        if (CountRows(chunks) > _flatRows.Length)
+            return false;
 
         var tempCounts = GetScratchCounts();
         var distinctKeys = 0;
-        var totalMatches = 0;
 
         // Copy selector for each pass so that a mutable-struct selector
         // (one whose Select mutates its own fields) produces the same
@@ -228,11 +206,9 @@ public sealed class FrameLookup<TKey>
         // Pass 1: count per key
         for (var ci = 0; ci < chunks.Length; ci++)
         {
-            ref readonly var chunk = ref chunks[ci];
-            var entities = chunk.GetEntities();
-            for (var ri = 0; ri < chunk.Count; ri++)
+            var entities = chunks[ci].GetEntities();
+            for (var ri = 0; ri < entities.Length; ri++)
             {
-                totalMatches++;
                 var key = countSelector.Select(entities[ri], chunks, ci, ri);
                 var slot = FindOrCreateSlot(key, ref distinctKeys);
                 if (slot < 0) { Clear(); return false; }
@@ -240,15 +216,9 @@ public sealed class FrameLookup<TKey>
             }
         }
 
-        if (totalMatches > _rowCapacity)
-        {
-            Clear();
-            return false;
-        }
-
         // Prefix sum
         var cursor = 0;
-        for (var i = 0; i < _capacity; i++)
+        for (var i = 0; i < _keys.Length; i++)
         {
             if (_stamps[i] != _generation) continue;
             _keyStart[i] = cursor;
@@ -259,9 +229,8 @@ public sealed class FrameLookup<TKey>
         // Pass 2: stable scatter
         for (var ci = 0; ci < chunks.Length; ci++)
         {
-            ref readonly var chunk = ref chunks[ci];
-            var entities = chunk.GetEntities();
-            for (var ri = 0; ri < chunk.Count; ri++)
+            var entities = chunks[ci].GetEntities();
+            for (var ri = 0; ri < entities.Length; ri++)
             {
                 var key = scatterSelector.Select(entities[ri], chunks, ci, ri);
                 var slot = FindSlot(key);
@@ -280,78 +249,107 @@ public sealed class FrameLookup<TKey>
 
     // ── Private helpers ───────────────────────────────────────────────────
 
+    private static int CountRows(ReadOnlySpan<ChunkView> chunks)
+    {
+        var rows = 0;
+        foreach (var chunk in chunks)
+            rows += chunk.Count;
+        return rows;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int FindSlot(TKey key)
     {
-        var mask = (uint)(_capacity - 1);
+        var mask = (uint)(_keys.Length - 1);
         var idx = (uint)key.GetHashCode() & mask;
-        var start = idx;
-        do
+        while (true)
         {
             if (_stamps[idx] != _generation) return -1;
             if (EqualityComparer<TKey>.Default.Equals(_keys[idx], key)) return (int)idx;
             idx = (idx + 1) & mask;
-        } while (idx != start);
-
-        return -1;
+        }
     }
 
     /// <summary>
     /// Finds the slot for <paramref name="key"/>, creating it if absent.
     /// Probes the existing entries first so that a key already in the table
-    /// is accepted even when <c>distinctKeys == _capacity</c>.
+    /// is always accepted; a new key is refused (-1) once half the table is occupied.
     /// </summary>
     private int FindOrCreateSlot(TKey key, ref int distinctKeys)
     {
-        var mask = (uint)(_capacity - 1);
+        var mask = (uint)(_keys.Length - 1);
         var idx = (uint)key.GetHashCode() & mask;
-        var start = idx;
-
-        do
+        while (true)
         {
             if (_stamps[idx] != _generation)
             {
-                // Empty slot — insert here.
+                if (distinctKeys >= _keys.Length >> 1)
+                    return -1;
                 _stamps[idx] = _generation;
                 _keys[idx] = key;
                 distinctKeys++;
                 return (int)idx;
             }
             if (EqualityComparer<TKey>.Default.Equals(_keys[idx], key))
-            {
-                // Existing key — found.
                 return (int)idx;
-            }
             idx = (idx + 1) & mask;
-        } while (idx != start);
-
-        // Table is completely full (all slots occupied, key not found).
-        return -1;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int[] GetScratchCounts()
     {
-        if (_scratchCounts == null || _scratchCounts.Length < _capacity)
+        var keySlots = _keys.Length;
+        if (_scratchCounts == null || _scratchCounts.Length < keySlots)
         {
-            _scratchCounts = new int[_capacity];
+            _scratchCounts = new int[keySlots];
         }
         else
         {
-            Array.Clear(_scratchCounts, 0, _capacity);
+            Array.Clear(_scratchCounts, 0, keySlots);
         }
         return _scratchCounts;
     }
 
-    private void Rehash(
-        int newCapacity,
-        TKey[] newKeys,
-        int[] newStamps,
-        int[] newStarts,
-        int[] newCounts)
+    /// <summary>
+    /// Grows the key table to at least <paramref name="keySlots"/> slots and the row
+    /// array to at least <paramref name="rowCapacity"/> rows, preserving the current result.
+    /// </summary>
+    private void Grow(int keySlots, int rowCapacity)
     {
-        var mask = (uint)(newCapacity - 1);
-        for (var i = 0; i < _capacity; i++)
+        var newKeys = _keys;
+        var newStamps = _stamps;
+        var newStarts = _keyStart;
+        var newCounts = _keyCount;
+
+        if (keySlots > _keys.Length)
+        {
+            newKeys = new TKey[keySlots];
+            newStamps = new int[keySlots];
+            newStarts = new int[keySlots];
+            newCounts = new int[keySlots];
+            Rehash(newKeys, newStamps, newStarts, newCounts);
+        }
+
+        var newRows = _flatRows;
+        if (rowCapacity > _flatRows.Length)
+        {
+            newRows = new RowRef[rowCapacity];
+            Array.Copy(_flatRows, newRows, _totalRows);
+        }
+
+        // Publish only after every allocation and rehash has succeeded.
+        _keys = newKeys;
+        _stamps = newStamps;
+        _keyStart = newStarts;
+        _keyCount = newCounts;
+        _flatRows = newRows;
+    }
+
+    private void Rehash(TKey[] newKeys, int[] newStamps, int[] newStarts, int[] newCounts)
+    {
+        var mask = (uint)(newKeys.Length - 1);
+        for (var i = 0; i < _keys.Length; i++)
         {
             if (_stamps[i] != _generation)
                 continue;
@@ -368,31 +366,31 @@ public sealed class FrameLookup<TKey>
         }
     }
 
+    /// <summary>Key-table length that holds <paramref name="keys"/> distinct keys at load 1/2.</summary>
+    private static int KeySlotsFor(int keys) => CeilPow2(2 * keys);
+
     private static void ThrowBuildFailed() =>
         throw new InvalidOperationException(
-            $"FrameLookup<{typeof(TKey).Name}>.Build failed: " +
-            $"both key and row capacities have reached the representable limit ({MaxCapacity}).");
+            $"FrameLookup<{typeof(TKey).Name}>.Build failed: the matched rows or distinct keys exceed " +
+            $"the representable limit ({MaxCapacity} rows, {MaxCapacity / 2} keys).");
 
     private static void ThrowUnstableSelector() =>
         throw new InvalidOperationException(
             $"FrameLookup<{typeof(TKey).Name}>.TryBuild requires the selector to return " +
             "the same key for each row in both build passes.");
 
-    private static void ValidateCapacity(int capacity, string paramName)
+    private static void ValidateCapacity(int capacity, int max, string paramName)
     {
-        if ((uint)capacity > MaxCapacity)
+        if ((uint)capacity > (uint)max)
         {
             throw new ArgumentOutOfRangeException(
-                paramName, capacity, $"Capacity must be between 0 and {MaxCapacity}.");
+                paramName, capacity, $"Capacity must be between 0 and {max}.");
         }
     }
 
     private static int CeilPow2(int n)
     {
         if (n <= 0) return 1;
-        if (n > MaxCapacity)
-            throw new ArgumentOutOfRangeException(nameof(n), n,
-                $"Value exceeds maximum capacity of {MaxCapacity}.");
         n--;
         n |= n >> 1;
         n |= n >> 2;

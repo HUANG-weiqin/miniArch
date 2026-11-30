@@ -766,8 +766,10 @@ public sealed class TrickyEdgeCaseTests
     }
 
     // Minimal handler for dispose test
-    private struct DestructiveWatchHandler : IChangeHandler<Position>, ITransitionHandler
+    private struct DestructiveWatchHandler : IChangeHandler<Position, Position>, ITransitionHandler
     {
+        public Position Project(in Position component) => component;
+
         public void OnChange(World world, Entity entity, in Position oldValue, in Position newValue) { }
         public void OnChange(World world, Entity entity, TransitionKind kind) { }
     }
@@ -958,7 +960,7 @@ public sealed class TrickyEdgeCaseTests
         world.Dispose();
 
         Assert.Throws<ObjectDisposedException>(() => world.Has<Position>(default));
-        Assert.Throws<ObjectDisposedException>(() => world.Watch<Position, DestructiveWatchHandler>());
+        Assert.Throws<ObjectDisposedException>(() => world.Watch<Position, Position, DestructiveWatchHandler>());
         Assert.Throws<ObjectDisposedException>(() => world.Watch<DestructiveWatchHandler>(new QueryDescription().With<Position>()));
     }
 #endif

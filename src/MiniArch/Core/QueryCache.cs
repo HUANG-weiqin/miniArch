@@ -91,20 +91,6 @@ internal sealed class QueryCache
         return _snapshotChunkViews.AsSpan(0, _chunkViewCount);
     }
 
-    /// <summary>
-    /// Returns the underlying chunk-view snapshot array and live count.
-    /// The array length may exceed <paramref name="count"/>; consumers must bound by <paramref name="count"/>.
-    /// Parallel iteration borrows this cached array without allocating a copy.
-    /// Consumers must not retain it across structural changes.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal ChunkView[] GetChunkViewArray(out int count)
-    {
-        EnsureRefreshed();
-        count = _chunkViewCount;
-        return _snapshotChunkViews;
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void EnsureRefreshed()
     {

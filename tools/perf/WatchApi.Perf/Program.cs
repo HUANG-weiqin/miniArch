@@ -24,8 +24,10 @@ readonly struct MarkerComp : IEquatable<MarkerComp>
 
 // ── Handler structs (must consume inputs to prevent JIT elision) ─
 
-struct ChangeHandler : IChangeHandler<CompInt>
+struct ChangeHandler : IChangeHandler<CompInt, CompInt>
 {
+    public CompInt Project(in CompInt component) => component;
+
     public long Checksum;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -43,7 +45,7 @@ struct ProjectedChangeHandler : IChangeHandler<CompInt, int>
     public int Project(in CompInt component) => component.Value;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    public void OnChange(World world, Entity entity, int oldValue, int newValue)
+    public void OnChange(World world, Entity entity, in int oldValue, in int newValue)
     {
         Checksum += entity.Id + (long)oldValue + (long)newValue;
     }
@@ -218,7 +220,7 @@ static class Program
             entities[i] = world.Create(new CompInt(i));
 
         var handler = new ChangeHandler();
-        var watch = world.Watch<CompInt, ChangeHandler>();
+        var watch = world.Watch<CompInt, CompInt, ChangeHandler>();
         watch.Handler = handler;
 
         // Warmup — stabilize internal buffers/HashSets
@@ -253,7 +255,7 @@ static class Program
             entities[i] = world.Create(new CompInt(0));
 
         var handler = new ChangeHandler();
-        var watch = world.Watch<CompInt, ChangeHandler>();
+        var watch = world.Watch<CompInt, CompInt, ChangeHandler>();
         watch.Handler = handler;
 
         // Warmup — stabilize internal buffers and exercise all-changed path

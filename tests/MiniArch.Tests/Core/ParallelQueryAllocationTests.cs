@@ -231,10 +231,8 @@ public sealed class ParallelQueryAllocationTests
             var error = Record.Exception(() => call.GetAwaiter().GetResult());
             if (throwOnOtherCallback)
             {
-                Assert.NotNull(error);
-                Assert.True(error is CallbackFailure ||
-                    error is AggregateException aggregate &&
-                    aggregate.Flatten().InnerExceptions.Any(e => e is CallbackFailure));
+                var aggregate = Assert.IsType<AggregateException>(error);
+                Assert.Contains(aggregate.Flatten().InnerExceptions, e => e is CallbackFailure);
             }
             else Assert.Null(error);
             Assert.Equal(1, probe.BlockerFinished);

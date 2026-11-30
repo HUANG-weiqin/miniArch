@@ -35,8 +35,10 @@ public sealed class CrossFeatureParityTests
         }
     }
 
-    private struct PositionHandler : IChangeHandler<Position>
+    private struct PositionHandler : IChangeHandler<Position, Position>
     {
+        public Position Project(in Position component) => component;
+
         public System.Collections.Generic.List<(Entity, Position, Position)> Changes;
 
         public PositionHandler(int _)
@@ -209,7 +211,7 @@ public sealed class CrossFeatureParityTests
 
         // Set up Watch before CommandStream operations
         var handler = new PositionHandler(0);
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = handler;
         watch.Snapshot(world);
 
@@ -235,7 +237,7 @@ public sealed class CrossFeatureParityTests
         var entity = world.CreateEmpty(); // no Position initially
 
         var handler = new PositionHandler(0);
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = handler;
         watch.Snapshot(world);
 
@@ -485,7 +487,7 @@ public sealed class CrossFeatureParityTests
         var e = world.Create(new Position(10, 20));
 
         var handler = new PositionHandler(0);
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = handler;
 
         // Capture state, snapshot watch baseline, mutate, verify diff

@@ -2530,7 +2530,7 @@ public static class ScenarioBenchmark
         Console.WriteLine();
         Console.WriteLine("Both variants: same goal — find changed entities, read Old+New, compute delta.");
         Console.WriteLine("  Manual = shadow Position[] before Set, full scan after to find diffs");
-        Console.WriteLine("  Watch  = World.Watch<Position, Handler>() → Snapshot/Diff Old/New pairs per tick");
+        Console.WriteLine("  Watch  = World.Watch<Position, Position, Handler>() → Snapshot/Diff Old/New pairs per tick");
 
         // Same-type consumer scaling section
         RunSameTypeConsumerScaling();
@@ -2645,7 +2645,7 @@ public static class ScenarioBenchmark
             entities[i] = w.Create(new Position { X = i, Y = i + 1, Z = i + 2 }, new Velocity { X = 1, Y = 0.5f });
 
         // Set up Watch for Position value changes
-        var positionWatch = w.Watch<Position, PositionWatchHandler>();
+        var positionWatch = w.Watch<Position, Position, PositionWatchHandler>();
         positionWatch.Handler = new PositionWatchHandler();
 
         var updateIndices = new int[updateCount];
@@ -2738,10 +2738,10 @@ public static class ScenarioBenchmark
             entities[i] = w.Create(new Position { X = i, Y = i + 1, Z = i + 2 }, new Velocity { X = 1, Y = 0.5f });
 
         // Create N independent Watch handles
-        var handles = new MiniArch.ChangeWatch<Position, PositionWatchHandler>[consumerCount];
+        var handles = new MiniArch.ChangeWatch<Position, Position, PositionWatchHandler>[consumerCount];
         for (var i = 0; i < consumerCount; i++)
         {
-            handles[i] = w.Watch<Position, PositionWatchHandler>();
+            handles[i] = w.Watch<Position, Position, PositionWatchHandler>();
             handles[i].Handler = new PositionWatchHandler();
         }
 
@@ -2795,8 +2795,10 @@ public static class ScenarioBenchmark
 // Local handler struct to prevent JIT dead-code elimination.
 // Position is a record struct and auto-implements IEquatable<Position>.
 // Uses fully qualified MiniArch types to avoid ambiguity with DefaultEcs.
-file struct PositionWatchHandler : MiniArch.IChangeHandler<Position>
+file struct PositionWatchHandler : MiniArch.IChangeHandler<Position, Position>
 {
+    public Position Project(in Position component) => component;
+
     public int TotalChanges;
     public int Checksum;
 
