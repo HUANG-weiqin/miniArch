@@ -43,7 +43,8 @@ var stream = new CommandStream(world, deferredEntities: true);  // Create() 返�
 ┌─ Host B ──────────────────────────────────────────────┐
 │ 2d. 接收 N 个 host 的 delta                            │
 │   deltaA.Deserialize(socketA.Recv()); // 复用实例      │
-│   deltaB.Deserialize(socketB.Recv()); // 校验后再拷贝  │
+│   deltaB.Deserialize(socketB.Recv()); // 拷贝后扫结构  │
+│   // 不可信 wire：Replay 前先调 deltaX.Validate()      │
 │                                                        │
 │ 2e. 按固定 host 顺序 replay                            │
 │   stream.Replay(deltaA);  // placeholder→local id 映射 │

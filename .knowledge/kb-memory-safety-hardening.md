@@ -47,7 +47,8 @@ updated: 2026-11-30
   │                                    ArrayMaxLength / perEntity 限制（2^30 钳位是死代码，已删）
   ├── Archetype ctor / EnsureCapacity ─→ flat 容量夹到一段；超过一段即晋升（无单块超大数组）
   ├── ComputeColumnLayout ──────────── checked { } 块包装
-  ├── WriteColumnOrderedTo ─────────── checked((uint)(count * size))
+  ├── CopyFlatColumnsTo / CopyToPackedBackup ── checked((uint)(count * size))
+  ├── ComputePackedBackupLayout ────── checked 累加列字节数
   └── EnsureEntityCapacity ─────────── cap * 2 溢出防护（已存在路径）
 ```
 

@@ -44,7 +44,7 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 ### 1. 实体身份 (Entity / Version / FreeList)
 - `Entity = (id, version)` 二元组；World 维护 `_records: EntityRecord[]`（唯一 version 权威）与 `_freeIds: int[]`（有序 LIFO id 栈）。不再存冗余 `RecycledEntity`/`FreeEntityEntry` version。
 - 分配：free-list pop 后从对应 record 读 version，或 `_entitySlotCount++`；销毁：`record.Version++` + 清空 location + free-list push id。LIFO 顺序不能由 records 推导；`RepushFreeEntry(expectedVersion)` 先核 record 的当前代际再保序移动，stale 取消不得扰动新代 id。
-- 分配器操作只有一个 owner，且全部在单一写线程上运行（World 无内部同步）：`AcquireEntityId`（Create 路径）、`ReserveEntity`（CommandStream 预留与 placeholder Replay）、`KillEntityRecord(s)`、`TryReleaseReserved`、`RepushFreeEntry`、`TryRemoveFromFreeList`；`EnsureFreeIdCapacity` 是 free-list 唯一增长路径。带锁的 `ReserveDeferredEntity` 与 `_entityIdLock` 于 2026-11-30 删除（无生产调用者）
+- 分配器操作只有一个 owner，且全部在单一写线程上运行（World 无内部同步）：`AcquireEntityId`（Create 路径）、`ReserveEntity`（CommandStream 预留与 placeholder Replay）、`KillEntityRecord(s)`、`TryReleaseReserved`、`RepushFreeEntry`、`TryRemoveFromFreeList`；这些分配器操作只经 `EnsureFreeIdCapacity` 增长 free-list；Load/Clone 的 snapshot bridge（`InitializeSnapshotSlots`、`SetSnapshotFreeList`）在新建 World 上自行 `Array.Resize` `_freeIds`。带锁的 `ReserveDeferredEntity` 与 `_entityIdLock` 于 2026-11-30 删除（无生产调用者）
 - liveness 只有一个谓词 `TryGetLocation`；需要抛错的入口经 `RequireLocation` → 冷路径 `ThrowNotAlive`（从未创建 / slot 空 / 版本已更新三分诊断）
 - 代码位置：`World.EntityLifecycle.cs`
 
@@ -132,7 +132,7 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 
 ### 10. World（编排者）
 - 拆分为 5 个 partial 文件：
-  - `World.cs`：字段 + TryGet/Get/Has + Clone + Replay + archetype lookup + Checksum/CanonicalChecksum（唯一公开 checksum 入口）/CaptureState/RestoreState + snapshot bridge methods（`SetSnapshot*`、`WriteFreeList`/`ReadFreeList`、`FreeList`、`ValidateSnapshotEntitySlot`；`CopyFreeIdsFrom` 已删，Clone 用 `SetSnapshotFreeList(source.FreeList)`）
+  - `World.cs`：字段 + TryGet/Get/Has + Clone + Replay + archetype lookup + Checksum/CanonicalChecksum（唯一公开 checksum 入口）/CaptureState/RestoreState + snapshot bridge methods（`InitializeSnapshotSlots`、`SetSnapshotEntityVersion`/`SetSnapshotLocation`/`SetSnapshotFreeList`、`FreeList`、`RecalculateReservedCount`、`ValidateSnapshotEntitySlot`；`CopyFreeIdsFrom` 已删，Clone 用 `SetSnapshotFreeList(source.FreeList)`）
   - `World.EntityLifecycle.cs`：Create/Destroy + free list + 版本管理
   - `World.Create.cs`：手工维护的泛型 Create 重载 + 每 World archetype 缓存
   - `World.QueryCache.cs`：Query 缓存管理 + `GetSingleton<T>`

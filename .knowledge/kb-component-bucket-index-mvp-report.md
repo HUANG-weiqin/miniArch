@@ -39,7 +39,7 @@ updated: 2026-11-30
 
 - 核心组成：
   - `ComponentBucketQuery<TComponent>`：泛型主类型，内部无 buffer，无 Bucket class 或 Dictionary。每次 `Get` 直接写入调用者提供的 `Span<Entity>`。
-  - 构造函数 `ComponentBucketQuery<TComponent>(World world)` 和 `(World world, QueryDescription scope)`：必须传入 World；可选 scope 限定查询范围。构造函数使用 `scope.GetRequiredTypes()` 代替 `RequiredTypes.ToArray()` 避免冷路径分配。
+  - 构造函数 `ComponentBucketQuery<TComponent>(World world)` 和 `(World world, QueryDescription scope)`：必须传入 World；可选 scope 限定查询范围。构造函数只做 `_scope = scope.With<TComponent>()`（scope 已要求该组件时 `With` 返回原值）。
   - 无内部缓存，无 `_buffer` 字段。
 - 数据流：
   - `Get(key, destination)` → `_world.Query(_scope)` → 预检 destination 不与任何 key-component chunk 重叠 → 遍历 chunk → 比较 `TComponent` 值 → 最多写入 `destination.Length` 个实体 → 返回总匹配数（可大于 destination 长度，用于检测截断）。
@@ -52,7 +52,7 @@ updated: 2026-11-30
 - **`Refresh()` 不必要。** 因为每次 public read 都已自验证，无需独立的刷新入口。删除 `Refresh()` 减少 API surface。
 - **调用者提供 span 替代内部 buffer。** 不再维护内部 `Entity[]` 缓存。调用者通过 `Span<Entity>` 提供输出缓冲区，控制内存生命周期。消除 span 过期风险，简化内部状态管理。
 - **零 core 入侵优先。** `ComponentBucketQuery` 不修改任何 `src/MiniArch/Core/` 代码，保持 core 的纯净和稳定性。
-- **构造函数冷路径优化。** 使用 `scope.GetRequiredTypes()` 代替 `RequiredTypes.ToArray()`，避免冷启动时不必要的数组分配。
+- **构造函数只合并 key 组件（2026-11-30）。** 用幂等的 `scope.With<TComponent>()` 代替旧的 `GetRequiredTypes()` + 手写 `hasRequired` 循环：同一件事只保留一种写法。
 - **极简 API。** 只暴露一个泛型类型、两个构造重载（无 scope / 带 scope）、两个读方法（Get/ContainsKey；2026-11-30 前还有 TryGet/Count，按"概念唯一"删除）。不实现 IDisposable——无内部资源需要释放。降低学习和使用成本。
 
 ## 认知模型

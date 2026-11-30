@@ -46,7 +46,7 @@ updated: 2026-11-30
 
 ### 1. Entity ID 分配确定性
 
-**机制**：LIFO free-list stack。`AcquireEntityId` 弹出 `_freeIds[--_freeIdCount]`（空时追加 fresh slot），`KillEntityRecord` 推进 version 并压入 `_freeIds[_freeIdCount++]`。分配器操作只有一个 owner（`World.EntityLifecycle.cs`），free-list 唯一的增长路径是 `EnsureFreeIdCapacity`（调用方在首个存储变更前预留容量）。2026-11-30 的 owner 收敛（删除 `Push/PopFreeIdUnsafe`、`AcquireEntityIdUnsafe` 改名）不改变 free-list 顺序、分配顺序或 wire 字节。
+**机制**：LIFO free-list stack。`AcquireEntityId` 弹出 `_freeIds[--_freeIdCount]`（空时追加 fresh slot），`KillEntityRecord` 推进 version 并压入 `_freeIds[_freeIdCount++]`。分配器操作只有一个 owner（`World.EntityLifecycle.cs`），且只经 `EnsureFreeIdCapacity` 增长 free-list（调用方在首个存储变更前预留容量）；Load/Clone 经 `SetSnapshotFreeList` 按原顺序整体装入 free list（自行 resize）。2026-11-30 的 owner 收敛（删除 `Push/PopFreeIdUnsafe`、`AcquireEntityIdUnsafe` 改名）不改变 free-list 顺序、分配顺序或 wire 字节。
 
 **保证**：同一 destroy 序列 → 同一 push 顺序 → 同一 pop 顺序。
 
@@ -73,25 +73,25 @@ updated: 2026-11-30
 - Soak test `--sweep` 模式含 `Version Rollover` 边界测试（cap=10 floor=1, 500K 帧, 353K creates）
 
 **代码位置**：
-- `src/MiniArch/Core/World.EntityLifecycle.cs:573-576`（NextEntityVersion）
+- `src/MiniArch/Core/World.EntityLifecycle.cs`（NextEntityVersion）
 
 ### 3. Submit/Replay 顺序确定性
 
-**机制**：Submit、Replay、BuildDelta 三个路径显式共享同一操作顺序：`Create → Ops(Set/Add/Remove) → Destroy`。
+**机制**：Submit（`ApplyPrepared`）、emit（`EmitPrepared`，Snapshot/SnapshotInto/async 共用）与 Replay 三个路径显式共享同一操作顺序：`Create → Ops(Set/Add/Remove) → Destroy`。
 
-**保证**：Submit 与 BuildDelta 实现均显式保持相同阶段顺序。
+**保证**：`ApplyPrepared` 与 `EmitPrepared` 实现均显式保持相同阶段顺序。
 
 **守护**：
 - `AlignCancelledBatchFreeListOrder` 保证 cancelled batch 的 free-list entries 在 Submit 时对齐 wire 顺序
-- `EmitPendingEntitiesToDelta` 的 deferred mode 两阶段 emit（Reserve 全部 → Create 全部）保证 placeholder→real 映射在 Create payload 读取前已建立
+- `VisitPendingEntities<TSink>` 的 deferred mode 两阶段遍历（Reserve 全部 → Create 全部；`WriterSink` 写 wire、`BudgetSink` 算预算，共用同一遍历）保证 placeholder→real 映射在 Create payload 读取前已建立
 
 **测试链接**：
 - `tests/MiniArch.Tests/Core/SubmitReplayParityTests.cs`（8 个 `[Fact]`）
 - `tests/MiniArch.Tests/Core/SubmitReplayRestoreParityTests.cs`（8 个三路 parity：P1-P4、P6-P9；**没有 P5**）
 
 **代码位置**：
-- `src/MiniArch/Core/CommandStream.Submit.cs`（SubmitFromFrozen、BuildFromFrozen）
-- `src/MiniArch/Core/CommandStream.Pending.cs`（EmitPendingEntitiesToDelta）
+- `src/MiniArch/Core/CommandStream.Submit.cs`（ApplyPrepared、EmitPrepared、SubmitAndEmitAsync、AlignCancelledBatchFreeListOrder）
+- `src/MiniArch/Core/CommandStream.Pending.cs`（VisitPendingEntities、WriterSink、BudgetSink）
 
 ### 4. Sort/Dedup 确定性
 

@@ -167,7 +167,7 @@ CRC 只检测传输/存储损坏，不提供 schema migration 或兼容能力。
 - `IsRecycled` 对 default、已 Restore/Dispose、stale generation 或来源 World 已 Dispose 的 lease 返回 `true`。
 
 - 支持多帧 rollback window：覆盖 ring slot 前先 `Dispose()` 未消费 lease；一轮 warm-up 后相同深度的 capture/restore/dispose 可复用 payload。
-- payload 缓冲按倍增增长（2026-11-30）：Records/FreeIds 与 backup entry 的实体/数据缓冲经 `WorldStateSnapshotPayload.GrowDiscarding<T>` 至少翻倍并丢弃旧内容，`ArchetypeBackups` 保留式翻倍；因此 ring 跟着增长中的 World 时分配是摊销的（`CaptureState_amortizes_payload_growth_while_the_slot_table_grows`），代价是每个 pooled payload 最多保留约 2× slot 数。
+- payload 缓冲按倍增增长（2026-11-30）：Records/FreeIds 与 backup entry 的实体/数据缓冲经 `WorldStateSnapshotPayload.GrowDiscarding<T>` 至少翻倍并丢弃旧内容；`ArchetypeBackups` 不翻倍，只在原型数增加时保留式扩到恰好 `_archetypes.Count`（entry 与原型一一对应）；因此 ring 跟着增长中的 World 时分配是摊销的（`CaptureState_amortizes_payload_growth_while_the_slot_table_grows`），代价是每个 pooled payload 最多保留约 2× slot 数。
 - 公开 `IsRecycled` 由 lease generation 与源 World 是否已 Dispose 派生（payload 内的 `IsRecycled` 标志已删除，`EndLease` 推进 generation）。`RestoreState` 中不可达的 resize 分支已删除。
 - payload 每个原型一条 packed backup：只含活行（实体按行序，再各列行数据首尾相接），flat 与 chunked 同一格式，拷贝量随活实体而非原型容量增长。entry i 固定对应 `_archetypes.Values` 的第 i 个原型（只追加），空原型记 `Count=0`，因此原型空/非空切换时池化缓冲不换形状、稳态仍 0 分配（2026-11-30，`BUG_CaptureState_stays_zero_alloc_when_an_archetype_toggles_empty`）。
 - `RestoreState` 不重扫 slot 表：Capture 已拒绝 reservation，恢复后直接置 `_reservedCount = 0`（`Debug.Assert(CountReservedSlots() == 0)`）；只清 `_replayMapCount`，保留 placeholder map 数组供下一次 Replay 复用。

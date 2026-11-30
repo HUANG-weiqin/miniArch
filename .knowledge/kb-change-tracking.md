@@ -90,10 +90,10 @@ handler.Count = 0;
 6. **无 per-consumer cursor 管理**：Watch 不维护消费游标，不自动推进 baseline。消费端完全控制何时 `Snapshot`（推进 baseline）。
 7. **删除旧 API，无兼容层**：旧 `TrackValueChanges`/`TrackTransitions`/`CreateDenseValueDiff`/`SharedValueChanges`/`TransitionLog`/`DenseValueDiff` 全部删除。旧 consumer 须迁移到 Watch API。
 8. **默认 query vs 显式 query**：`ChangeWatch` 的 `query` 参数可选；无论是否显式传入，Watch 都会把 `.With<TComponent>()` 合并为 required 条件，保证内部读取的组件列存在，调用方传入的其他过滤条件保持不变。`TransitionWatch` 的 filter 必填，空时抛 `ArgumentException`。
-9. **（2026-11-30 推翻 2026-07-09 的 epoch 决定）两种 watch 共用版本成员表**：TransitionWatch 原用 `long[]` epoch marks + 后加的 `int[]` versions，两套编码表达同一件事；现与 ChangeWatch 一样用 `EntityVersionSet`，开头按上一批成员定点清除。每个 entity-id slot 少 16 B（两张 `long[]`），删除 `_snapshotMarks`/`_currentMarks`/两个 epoch/`EnsureMarkCapacity`。清除成本与上一批成员数成正比，不是整表 `Array.Clear`。WatchApi 场景 A/B 为 +5–48%（见 `kb-changelog.md` 2026-11-30），全部仍 0 B/op。
+9. **（2026-11-30 推翻 2026-07-09 的 epoch 决定）两种 watch 共用版本成员表**：TransitionWatch 原用 `long[]` epoch marks + 后加的 `int[]` versions，两套编码表达同一件事；现与 ChangeWatch 一样用 `EntityVersionSet`，开头按上一批成员定点清除。每个 entity-id slot 少 16 B（两张 `long[]`），删除 `_snapshotMarks`/`_currentMarks`/两个 epoch/`EnsureMarkCapacity`。清除成本与上一批成员数成正比，不是整表 `Array.Clear`。GameTickSim Watch 场景 A/B 为 +5–48%（见 `kb-changelog.md` 2026-11-30）；本轮没有记录 WatchApi.Perf 的 A/B 数据。
 10. **同 watch 不可重入**：Snapshot、扫描状态和 callback buffer 都是实例级复用内存；嵌套调用会覆写外层操作的状态，因此统一以实例级 operation guard 拒绝。guard 使用 `try/finally` 恢复，不增加稳态分配。不同 watch 仍可互相调用。
 11. **失败 Snapshot 使 baseline 失效**：不为罕见异常路径保留双份 dense arrays；投影或扫描失败后明确要求重新 Snapshot，避免暴露半写 baseline，同时保持正常路径的内存规模和零分配特征。
-12. **一个值 watch 家族（2026-11-30）**：恒等 watch 只是投影为自身的特例，因此删除双参 `ChangeWatch<TComponent, THandler>`、`IChangeHandler<TComponent>` 与 `World.Watch<TComponent, THandler>`，并内联原 `ChangeWatchCore`/`IChangeWatchPolicy`/`ChangeWatchState`。接受的代价：调用方要重复写一次 `T` 并写一个恒等 `Project`。不提供默认接口方法桥接：经受约束的 struct 调用走 DIM 可能装箱。`OnChange` 参数改为 `in TValue`，大投影值不再按值拷贝。这同时解除了 2026-08 重构"保留公共 API"的范围限制（`kb-design-rationale.md` §2.11）。
+12. **一个值 watch 家族（2026-11-30）**：恒等 watch 只是投影为自身的特例，因此删除双参 `ChangeWatch<TComponent, THandler>`、`IChangeHandler<TComponent>` 与 `World.Watch<TComponent, THandler>`，并内联原 `ChangeWatchCore`/`IChangeWatchPolicy`/`ChangeWatchState`。接受的代价：调用方要重复写一次 `T` 并写一个恒等 `Project`。不提供默认接口方法桥接：经受约束的 struct 调用走 DIM 可能装箱。`OnChange` 参数改为 `in TValue`，大投影值不再按值拷贝。这同时解除了 2026-10-05 Watch 简化（`08d507a`）"保留公共 API"的范围限制（`kb-design-rationale.md` §2.11）。
 13. **不把 watch 绑定到 World（2026-11-30 决定不做）**：审阅提出"Snapshot(A) 后 Diff(B) 静默比较不同 World"，但 Clone/Load 之间按 `(Id, Version)` 做差分是合法用法；只在 XML 中写明不绑定。
 
 ## 认知模型

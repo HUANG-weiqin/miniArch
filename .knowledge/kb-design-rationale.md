@@ -174,7 +174,7 @@ lockstep 要求：N 个独立 host 的 World 在 replay 同一个 delta 序列�
 - `world.Watch<TComponent, TValue, THandler>(QueryDescription?)` → `ChangeWatch<TComponent, TValue, THandler>`：值变更追踪；观察整个组件即 `TValue = TComponent` + 恒等 `Project`。
 - `world.Watch<THandler>(QueryDescription)` → `TransitionWatch<THandler>`：结构变更追踪。
 
-**2026-11-30 合并**：原第三个入口 `Watch<TComponent, THandler>` → `ChangeWatch<TComponent, THandler>`（`IChangeHandler<TComponent>`）只是恒等投影，按"概念唯一"删除；这解除了 2026-08 Watch 重构时"保留公共 API"的范围限制（`08d507a`）。代价是调用方多写一次 `T` 与一个恒等 `Project`；不用默认接口方法桥接，因为经受约束 struct 调用的 DIM 可能装箱。两种 watch 的成员表示也统一为 `EntityVersionSet`（版本成员表，0 = 不在集合）。细节见 `kb-change-tracking.md` 决策 #9/#12/#13。
+**2026-11-30 合并**：原第三个入口 `Watch<TComponent, THandler>` → `ChangeWatch<TComponent, THandler>`（`IChangeHandler<TComponent>`）只是恒等投影，按"概念唯一"删除；这解除了 2026-10-05 Watch 简化（`08d507a`）时"保留公共 API"的范围限制。代价是调用方多写一次 `T` 与一个恒等 `Project`；不用默认接口方法桥接，因为经受约束 struct 调用的 DIM 可能装箱。两种 watch 的成员表示也统一为 `EntityVersionSet`（版本成员表，0 = 不在集合）。细节见 `kb-change-tracking.md` 决策 #9/#12/#13。
 
 所有 Watch 类型遵循相同的两阶段模式：
 1. `Snapshot(World)`：记录当前 world 状态的 baseline（按 entity.Id 的版本成员表 + 值数组）。

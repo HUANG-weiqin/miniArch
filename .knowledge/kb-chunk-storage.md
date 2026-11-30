@@ -119,7 +119,7 @@ ConvertToChunked():
 - 多段切分循环已删除（2026-11-30）：它只服务于"flat 超过一段"这一现已不可能的状态。剩余段由随后的 `GrowChunked(required - Capacity)` 追加。
 
 - **旧 fast path 已删**：曾当 `_capacity == _segmentCapacity` 时将平坦数组直接当 segment[0] 零拷贝包装。统一到拷贝路径的理由：分段不变式一致执行、消除一个模式分支。
-- 转换后状态：`_entities = null`，`_data = null`，`_segments` 填充，`AssertConvertedInvariants()` 在 DEBUG 下验证全部不变式（segment 等长、count 求和一致）。
+- 转换后状态：`_entities = null`，`_data = null`，`_segments` 填充，`AssertConvertedInvariants()` 在 DEBUG 下只验证 flat 字段已清空、`_segments` 非空；段容量等长与段覆盖 `_count` 由随后的 `AssertSegmentInvariants()` 验证（见下文"DEBUG 不变式断言"）。
 
 ### 3.2 GrowChunked（逐段扩容零拷贝）
 
