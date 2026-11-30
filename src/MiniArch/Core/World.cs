@@ -42,12 +42,12 @@ public sealed partial class World : IDisposable
     internal const int MaxChunkCapacity = 1 << 20;
 
     private readonly Dictionary<Signature, Archetype> _archetypes = new();
-    // Mask-keyed cache for zero-allocation archetype lookup on the Replay path.
-    // Only populated for archetypes whose ComponentMask is canonical —i.e. every
-    // component id is < 512 (PopCount(mask) == component count). Archetypes with
-    // high-id components are intentionally absent from this cache and always go
-    // through the Signature-keyed dictionary above, preserving the library's
-    // "arbitrary component id range" contract.
+    // Secondary index of every archetype whose ComponentMask is canonical (all
+    // component ids < 512, so PopCount(mask) == component count and the mask is
+    // a unique key), filled when the archetype is created; mask lookups resolve
+    // without allocating a Signature. A non-canonical mask is not a unique key,
+    // so those archetypes are only in _archetypes (plus the lazily filled
+    // _archetypeByHash lookup cache); component ids stay unbounded.
     private readonly Dictionary<ComponentMask, Archetype> _archetypeByMask = new();
 
     // Hash-keyed cache for non-canonical masks (component ids >= 512).
@@ -93,14 +93,14 @@ public sealed partial class World : IDisposable
     internal int _deferredEpoch;
 #endif
 
-    // Placeholder —local real entity mapping for FrameDelta replay.
+    // Placeholder -> local real entity mapping for FrameDelta replay.
     // Indexed by placeholder seq (Entity.Version when Id == -1).
-    // Reused across ReplayCore calls —never allocated per-call in steady state.
+    // Reused across ReplayCore calls; never allocated per call in steady state.
     // mapLen resets to 0 at the start of each ReplayCore call to prevent stale
     // mappings from previous frames leaking into the current replay.
     private Entity[] _replayPlaceholderMap = [];
-    // Number of valid entries in _replayPlaceholderMap (power-of-two array length).
-    // Snapshot by Replay() to populate the internal mapping for TryResolvePlaceholder.
+    // Valid prefix length of _replayPlaceholderMap: published by ReplayCore,
+    // read by TryResolvePlaceholder, reset to 0 by RestoreState and Dispose.
     private int _replayMapCount;
 
     private EntityRecord[] _records;
@@ -225,14 +225,9 @@ public sealed partial class World : IDisposable
     public int EntityCapacity => _records.Length;
 
     /// <summary>
-    /// Gets the number of currently alive entities.
+    /// Number of alive entities. Ids reserved by a <c>CommandStream</c> that has
+    /// not been submitted are not counted. O(1) and allocation-free.
     /// </summary>
-    /// <remarks>
-    /// This value is computed from internal counters and may be negative if
-    /// invariants are temporarily violated (e.g., during rollback or replay).
-    /// Use <c>Math.Max(0, world.EntityCount)</c> for display or allocation sizing.
-    /// This property is O(1) and allocation-free.
-    /// </remarks>
     public int EntityCount
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

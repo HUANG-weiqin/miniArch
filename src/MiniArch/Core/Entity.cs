@@ -38,7 +38,7 @@ public readonly record struct Entity(int Id, int Version) : IComparable<Entity>
     public override string ToString() => $"Entity({Id}, v{Version})";
 
     /// <summary>
-    /// Compares by Id then Version. Used for sorted deduplication.
+    /// Orders by Id, then Version.
     /// </summary>
     public int CompareTo(Entity other)
     {
