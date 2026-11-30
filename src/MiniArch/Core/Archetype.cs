@@ -10,8 +10,9 @@ namespace MiniArch.Core;
 /// <b>Two storage modes</b>, switched automatically by <see cref="EnsureCapacity"/>:
 /// <list type="bullet">
 /// <item><b>Non-chunked</b> (small archetype): a single flat
-/// <c>_data</c> buffer + <c>_entities</c> array. Doubles in place until
-/// <c>_capacity * 2</c> would exceed <see cref="_segmentCapacity"/>.</item>
+/// <c>_data</c> buffer + <c>_entities</c> array of at most
+/// <see cref="_segmentCapacity"/> rows. Doubles until the growth target
+/// would exceed one segment, then promotes.</item>
 /// <item><b>Chunked</b> (large archetype): a <see cref="Segment"/>[] where each
 /// segment owns its own <c>Entities</c>/<c>Data</c> arrays of fixed size
 /// <see cref="_segmentCapacity"/> (target ~2 MB per segment, rounded up to a
@@ -26,7 +27,7 @@ internal sealed partial class Archetype
     private Entity[] _entities;
     private byte[] _data;
     private int[] _columnByteOffsets;
-    internal int[] _elementSizes;
+    internal readonly int[] _elementSizes;
     private int _count;
     private int _capacity;
 
@@ -61,15 +62,18 @@ internal sealed partial class Archetype
             throw new ArgumentException("Component type count must match signature count.", nameof(componentTypes));
 
         _signature = signature;
-        _capacity = capacity;
         _componentTypes = componentTypes;
         _componentIdToColumnIndex = BuildColumnMap(signature);
-        var segCap = ComputeSegmentEntityCapacity(componentTypes);
+        _elementSizes = ComputeElementSizes(componentTypes);
+        var segCap = ComputeSegmentEntityCapacity(componentTypes, _elementSizes);
         _segmentCapacity = segCap;
         _segmentBitShift = BitOperations.TrailingZeroCount((uint)segCap);
         _segmentMask = segCap - 1;
-        _entities = new Entity[capacity];
-        (_data, _columnByteOffsets, _elementSizes) = CreateStorage(signature, componentTypes, capacity);
+        // Flat storage never holds more than one segment; rows past it promote.
+        _capacity = Math.Min(capacity, segCap);
+        _entities = new Entity[_capacity];
+        (_columnByteOffsets, var dataBytes) = ComputeColumnLayout(_elementSizes, _capacity);
+        _data = GC.AllocateArray<byte>(dataBytes);
     }
 
     /// <summary>
@@ -126,11 +130,10 @@ internal sealed partial class Archetype
     // Target 2 MB per segment: large enough for L3 cache residency,
     // small enough that allocation and GC compaction are near-instant.
     private const int TargetSegmentBytes = 2 * 1024 * 1024;
-    private const int MaxSegmentEntityCapacity = 1 << 30;
 
-    private static int ComputeSegmentEntityCapacity(Type[] componentTypes)
+    private static int ComputeSegmentEntityCapacity(Type[] componentTypes, int[] elementSizes)
     {
-        var perEntity = ComputeAlignedPerEntitySize(componentTypes);
+        var perEntity = ComputeAlignedPerEntitySize(elementSizes);
         if (perEntity > ArrayMaxLength)
             ThrowEntityTooLarge(componentTypes, perEntity);
 
@@ -149,23 +152,21 @@ internal sealed partial class Archetype
         if (perEntityBytes == 0)
             return 65536;
 
-        // Both limits stay unsigned until after clamping. In particular,
-        // RoundUpToPowerOf2(ArrayMaxLength) is 0x80000000, which becomes negative
-        // if cast to int before the clamp.
+        // Both limits stay unsigned until after clamping. The target is at most
+        // TargetSegmentBytes rows (one byte per row), far below 2^31.
         var target = BitOperations.RoundUpToPowerOf2(
             (uint)Math.Max(1, TargetSegmentBytes / perEntityBytes));
         var maxByArray = (uint)(ArrayMaxLength / perEntityBytes);
         var safeByArray = 1u << BitOperations.Log2(maxByArray);
-        var capacity = Math.Min(target, Math.Min(safeByArray, (uint)MaxSegmentEntityCapacity));
-        return checked((int)capacity);
+        return checked((int)Math.Min(target, safeByArray));
     }
 
-    private static int ComputeAlignedPerEntitySize(Type[] componentTypes)
+    private static int ComputeAlignedPerEntitySize(int[] elementSizes)
     {
         var perEntity = 0;
-        for (var i = 0; i < componentTypes.Length; i++)
+        for (var i = 0; i < elementSizes.Length; i++)
         {
-            var elemSize = ComponentSizeCache.GetSize(componentTypes[i]);
+            var elemSize = elementSizes[i];
             perEntity = AlignUp(perEntity, Math.Min(elemSize, 8));
             perEntity += elemSize;
         }

@@ -645,15 +645,15 @@ public sealed class ArchetypeTests
         Assert.Equal(0, archetype.EntityCount);
     }
 
-    // BUG: ReserveRows deadlocks when EnsureCapacity promotes a fresh archetype
-    // to chunked and GrowChunked creates multiple empty tail segments.
+    // BUG: ReserveRows deadlocked when EnsureCapacity promoted a fresh archetype
+    // to chunked and GrowChunked created multiple empty tail segments.
     //
-    // Trigger: capacity: 4096 + Component1024 (segCap = 2048).
+    // Trigger at the time: capacity: 4096 + Component1024 (segCap = 2048).
     //   _capacity * 2 (8192) > _segmentCapacity (2048) → first EnsureCapacity
-    //   inside ReserveRows takes the promotion branch:
-    //     1. ConvertToChunked general path creates 1 segment (Count=0).
+    //   inside ReserveRows took the promotion branch:
+    //     1. ConvertToChunked general path created 1 segment (Count=0).
     //     2. requiredCapacity (5000) > Capacity (2048) → GrowChunked(5000)
-    //        creates 3 more empty segments → 4 segments, ALL empty.
+    //        created 3 more empty segments → 4 segments, ALL empty.
     //   ReserveRows' chunked loop then fills ONLY the last segment
     //   (lastSegIdx = _segmentCount - 1 = 3). After filling seg[3] (2048 rows),
     //   remaining = 2952, but seg[3] is full and seg[0..2] are empty. The loop
@@ -707,67 +707,62 @@ public sealed class ArchetypeTests
         public fixed byte Pad[1020];
     }
 
-    // BUG: when non-chunked _capacity > _segmentCapacity at promotion time,
-    // ConvertToChunked wrapped the oversized flat buffer as segment[0].
-    // GetSegmentAndLocal then mapped globalRow >= _segmentCapacity to
-    // non-existent segments, returning zero / corrupt data.
-    //
-    // Path A: constructor capacity overshoots segment capacity.
+    // BUG: the constructor took its capacity unclamped, so a capacity above one
+    // segment produced an oversized flat buffer (which once also corrupted the
+    // row mapping when promoted). Flat capacity is now at most one segment and
+    // rows past it promote to chunked storage with correct row mapping.
     [Fact]
-    public void BUG_capacity_above_segment_capacity_corrupts_row_mapping_on_promote()
+    public void BUG_constructor_capacity_is_clamped_to_one_segment_and_rows_map_after_promotion()
     {
         var registry = new ComponentRegistry();
         var comp = registry.GetOrCreate<Component1024>();
         var archetype = new Archetype(new Signature(comp), [typeof(Component1024)], capacity: 4096);
+        Assert.False(archetype.IsChunked);
+        Assert.Equal(archetype.SegmentCapacity, archetype.Capacity);
 
         for (var i = 0; i < 3000; i++)
         {
             archetype.AddEntity(new Entity(i + 1, 1));
             archetype.SetComponentAtTyped(0, i, new Component1024 { Value = i + 100 });
         }
-        Assert.False(archetype.IsChunked);
-
-        archetype.ForceChunkedForTesting();
         Assert.True(archetype.IsChunked);
+        Assert.Equal(2, archetype.SegmentCount);
 
-        // Rows >= 2048 must land in segment[1] with correct, rebased data.
+        // Rows >= 2048 land in segment[1] with the data written to them.
         Assert.Equal(2148, archetype.GetComponentAt<Component1024>(0, 2048).Value);
         Assert.Equal(3099, archetype.GetComponentAt<Component1024>(0, 2999).Value);
     }
 
-    // BUG path B: EnsureCapacity doubling branch (newCapacity = max(required,
-    // _capacity*2)) can inflate _capacity past _segmentCapacity via a bulk
-    // ReserveRows, leaving an oversized flat buffer that corrupts on promote.
+    // BUG: a bulk AllocateRows above one segment grew the flat buffer to the
+    // requested size (EnsureCapacity took max(required, 2 * capacity) with no
+    // cap); the next growth then copied every row into segments. Bulk
+    // allocation now promotes directly to the segments it needs.
     [Fact]
-    public void BUG_bulk_reserve_above_segment_capacity_corrupts_row_mapping_on_promote()
+    public void BUG_bulk_allocate_above_segment_capacity_promotes_instead_of_growing_flat()
     {
         var registry = new ComponentRegistry();
         var comp = registry.GetOrCreate<Component1024>();
         var archetype = new Archetype(new Signature(comp), [typeof(Component1024)], capacity: 4);
 
-        // Bulk reserve overshoots: EnsureCapacity(3000) → newCapacity=3000.
         archetype.AllocateRows(3000);
+        Assert.True(archetype.IsChunked);
+        Assert.Equal(2, archetype.SegmentCount);
 
         for (var i = 0; i < 3000; i++)
         {
             archetype.WriteEntityAt(i, new Entity(i + 1, 1));
             archetype.SetComponentAtTyped(0, i, new Component1024 { Value = i + 100 });
         }
-        Assert.False(archetype.IsChunked);
-
-        archetype.ForceChunkedForTesting();
-        Assert.True(archetype.IsChunked);
 
         Assert.Equal(2148, archetype.GetComponentAt<Component1024>(0, 2048).Value);
         Assert.Equal(3099, archetype.GetComponentAt<Component1024>(0, 2999).Value);
     }
 
-    // Regression: multi-column offset rebasing during oversized-capacity
-    // promotion. Column byte offsets differ between the flat layout (based on
-    // _capacity) and the segment layout (based on _segmentCapacity). Each
-    // column's data must be independently rebased.
+    // Column byte offsets differ between the flat layout (based on the flat
+    // capacity) and the segment layout (based on _segmentCapacity). Promotion
+    // must rebase each column independently.
     [Fact]
-    public void Promote_above_segment_capacity_preserves_multi_column_offsets()
+    public void Natural_promotion_above_segment_capacity_preserves_multi_column_offsets()
     {
         var registry = new ComponentRegistry();
         var posComp = registry.GetOrCreate<Position>();
@@ -781,7 +776,6 @@ public sealed class ArchetypeTests
             archetype.SetComponentAtTyped(0, i, new Position(i, i + 1));
             archetype.SetComponentAtTyped(1, i, new Component1024 { Value = i + 100 });
         }
-        archetype.ForceChunkedForTesting();
         Assert.True(archetype.IsChunked);
 
         // Row 2048 = first row of segment[1]. Both columns must rebase correctly.

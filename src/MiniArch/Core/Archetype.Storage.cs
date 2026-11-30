@@ -7,7 +7,7 @@ namespace MiniArch.Core;
 [SkipLocalsInit]
 internal sealed partial class Archetype
 {
-    // .NET maximum array element count; avoids overflow in _capacity * 2.
+    // .NET maximum array element count; bounds the segment capacity.
     private const int ArrayMaxLength = 0x7FFFFFC7; // Array.MaxLength
 
     // ──────────────────────────────────────────────
@@ -57,61 +57,49 @@ internal sealed partial class Archetype
     //  Conversion & segment growth
     // ──────────────────────────────────────────────
 
-    // Promote non-chunked storage to chunked segments. Guarantees the
-    // chunked invariant: every segment owns exactly _segmentCapacity entity
-    // slots and column offsets are based on _segmentCapacity.
-    //
-    // Single path: entities are split across standard segments and column data
-    // is rebased onto segment-capacity offsets, regardless of whether the flat
-    // buffer happened to match _segmentCapacity. The old flat buffer is
-    // abandoned. (Previously a "fast path" wrapped the flat arrays as segment[0]
-    // when sizes matched; unifying on the copy path keeps the promotion
-    // invariant enforced uniformly and removes a mode branch.)
+    // Promotes flat storage to chunked storage. Flat capacity never exceeds
+    // _segmentCapacity, so every live row moves into segment 0; column data is
+    // rebased onto segment-capacity offsets and the flat buffer is abandoned.
     private void ConvertToChunked()
     {
-        var segOffsets = ComputeColumnLayout(_elementSizes, _segmentCapacity).Offsets;
-        var segCount = Math.Max(1, (_count + _segmentCapacity - 1) / _segmentCapacity);
-        var segments = new Segment[segCount];
-
-        for (var s = 0; s < segCount; s++)
+        Debug.Assert(_count <= _segmentCapacity,
+            $"Flat storage holds {_count} rows, more than one segment ({_segmentCapacity}).");
+        var (segOffsets, segBytes) = ComputeColumnLayout(_elementSizes, _segmentCapacity);
+        var segment = new Segment
         {
-            var segStart = s * _segmentCapacity;
-            var rowsInSeg = Math.Min(_segmentCapacity, _count - segStart);
+            Entities = new Entity[_segmentCapacity],
+            Data = GC.AllocateArray<byte>(segBytes)
+        };
+        Array.Copy(_entities, segment.Entities, _count);
+        CopyFlatColumnsTo(segment.Data, segOffsets);
 
-            var segEntities = new Entity[_segmentCapacity];
-            Array.Copy(_entities, segStart, segEntities, 0, rowsInSeg);
-
-            var segData = CreateStorageBytes(_signature, _componentTypes, _segmentCapacity);
-            for (var col = 0; col < _elementSizes.Length; col++)
-            {
-                var elemSize = _elementSizes[col];
-                var byteCount = checked((uint)(rowsInSeg * elemSize));
-                if (byteCount == 0) continue;
-                ref var srcRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_data),
-                    _columnByteOffsets[col] + segStart * elemSize);
-                ref var dstRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(segData),
-                    segOffsets[col]);
-                Unsafe.CopyBlockUnaligned(ref dstRef, ref srcRef, byteCount);
-            }
-
-            segments[s] = new Segment
-            {
-                Entities = segEntities,
-                Data = segData
-            };
-        }
-
-        // Publish the new representation only after every segment has been
+        // Publish the new representation only after the segment has been
         // allocated and populated. Until this point the flat representation
         // remains complete and observable.
-        _segments = segments;
-        _segmentCount = segCount;
+        _segments = [segment];
+        _segmentCount = 1;
         _columnByteOffsets = segOffsets;
         _entities = null!;
         _data = null!;
 
         AssertConvertedInvariants();
         AssertSegmentInvariants();
+    }
+
+    // Copies the live rows of every flat column into `data`, laid out by `offsets`.
+    private void CopyFlatColumnsTo(byte[] data, int[] offsets)
+    {
+        ref var srcRef = ref MemoryMarshal.GetArrayDataReference(_data);
+        ref var dstRef = ref MemoryMarshal.GetArrayDataReference(data);
+        for (var col = 0; col < _elementSizes.Length; col++)
+        {
+            var byteCount = checked((uint)(_count * _elementSizes[col]));
+            if (byteCount == 0) continue;
+            Unsafe.CopyBlockUnaligned(
+                ref Unsafe.Add(ref dstRef, offsets[col]),
+                ref Unsafe.Add(ref srcRef, _columnByteOffsets[col]),
+                byteCount);
+        }
     }
 
     [Conditional("DEBUG")]
@@ -140,14 +128,19 @@ internal sealed partial class Archetype
             $"{_segmentCount} segments of {_segmentCapacity} rows cannot hold {_count} rows.");
     }
 
+    // Appends segments until `need` more rows fit. Existing segments are not touched.
     private void GrowChunked(int need)
     {
+        // Columns sit back to back, so a segment's bytes end where its last column ends.
+        var segBytes = _elementSizes.Length == 0
+            ? 0
+            : _columnByteOffsets[^1] + _elementSizes[^1] * _segmentCapacity;
         while (need > 0)
         {
             var seg = new Segment
             {
                 Entities = new Entity[_segmentCapacity],
-                Data = CreateStorageBytes(_signature, _componentTypes, _segmentCapacity)
+                Data = GC.AllocateArray<byte>(segBytes)
             };
             var newIdx = _segmentCount;
             if (_segments.Length == newIdx)
@@ -167,44 +160,35 @@ internal sealed partial class Archetype
     {
         if (requiredCapacity <= Capacity) return;
 
-        if (!IsChunked && _capacity * 2 > _segmentCapacity)
-        {
-            ConvertToChunked();
-            if (requiredCapacity <= Capacity) return;
-            GrowChunked(requiredCapacity - _count);
-            return;
-        }
-
         if (!IsChunked)
         {
-            var doubleCapacity = Math.Min(_capacity * 2, ArrayMaxLength);
-            var newCapacity = Math.Max(requiredCapacity, doubleCapacity);
-
-            var newEntities = new Entity[newCapacity];
-            Array.Copy(_entities, newEntities, _count);
-
-            var (newData, newOffsets, _) = CreateStorage(_signature, _componentTypes, newCapacity);
-
-            for (var col = 0; col < _elementSizes.Length; col++)
+            // Flat storage doubles up to one segment; a larger target promotes.
+            // _capacity <= _segmentCapacity <= 2^21, so the doubling cannot overflow.
+            var newCapacity = Math.Max(requiredCapacity, _capacity * 2);
+            if (newCapacity <= _segmentCapacity)
             {
-                var elemSize = _elementSizes[col];
-                var byteCount = checked((uint)(_count * elemSize));
-                if (byteCount == 0) continue;
-
-                ref var srcRef = ref _data[_columnByteOffsets[col]];
-                ref var dstRef = ref newData[newOffsets[col]];
-                Unsafe.CopyBlockUnaligned(ref dstRef, ref srcRef, byteCount);
+                GrowFlat(newCapacity);
+                return;
             }
 
-            _entities = newEntities;
-            _data = newData;
-            _columnByteOffsets = newOffsets;
-            _capacity = newCapacity;
+            ConvertToChunked();
         }
-        else
-        {
-            GrowChunked(requiredCapacity - Capacity);
-        }
+
+        GrowChunked(requiredCapacity - Capacity);
+    }
+
+    private void GrowFlat(int newCapacity)
+    {
+        var newEntities = new Entity[newCapacity];
+        Array.Copy(_entities, newEntities, _count);
+        var (newOffsets, dataBytes) = ComputeColumnLayout(_elementSizes, newCapacity);
+        var newData = GC.AllocateArray<byte>(dataBytes);
+        CopyFlatColumnsTo(newData, newOffsets);
+
+        _entities = newEntities;
+        _data = newData;
+        _columnByteOffsets = newOffsets;
+        _capacity = newCapacity;
     }
 
     // ──────────────────────────────────────────────
@@ -1066,18 +1050,15 @@ internal sealed partial class Archetype
         }
     }
 
-    private static (byte[] Data, int[] ColumnByteOffsets, int[] ElementSizes) CreateStorage(
-        Signature signature, Type[] componentTypes, int capacity)
+    // Validates every component type once, at archetype creation, and returns
+    // the per-row byte size of each column.
+    private static int[] ComputeElementSizes(Type[] componentTypes)
     {
-        var componentCount = signature.Count;
-        if (componentCount == 0)
-            return (Array.Empty<byte>(), Array.Empty<int>(), Array.Empty<int>());
+        if (componentTypes.Length == 0)
+            return Array.Empty<int>();
 
-        if (componentTypes.Length != componentCount)
-            throw new ArgumentException("Component type count must match signature count.", nameof(componentTypes));
-
-        var elementSizes = new int[componentCount];
-        for (var index = 0; index < componentCount; index++)
+        var elementSizes = new int[componentTypes.Length];
+        for (var index = 0; index < componentTypes.Length; index++)
         {
             ThrowIfManagedComponent(componentTypes[index]);
             var elementSize = ComponentSizeCache.GetSize(componentTypes[index]);
@@ -1085,9 +1066,7 @@ internal sealed partial class Archetype
             elementSizes[index] = elementSize;
         }
 
-        var (columnByteOffsets, totalBytes) = ComputeColumnLayout(elementSizes, capacity);
-        var data = GC.AllocateArray<byte>(totalBytes);
-        return (data, columnByteOffsets, elementSizes);
+        return elementSizes;
     }
 
     // Computes per-column byte offsets and total buffer size for a given
@@ -1109,13 +1088,6 @@ internal sealed partial class Archetype
             }
             return (offsets, totalBytes);
         }
-    }
-
-    private static byte[] CreateStorageBytes(
-        Signature signature, Type[] componentTypes, int capacity)
-    {
-        var (data, _, _) = CreateStorage(signature, componentTypes, capacity);
-        return data;
     }
 
     private static void ThrowIfManagedComponent(Type type)
