@@ -1004,7 +1004,6 @@ public sealed class TrickyEdgeCaseTests
         var liveWorld = new World();
         world.Dispose();
 
-        Assert.Throws<ObjectDisposedException>(() => world.GetStats());
         Assert.Throws<ObjectDisposedException>(() => world.GetArchetypeStats());
         Assert.Throws<ObjectDisposedException>(() => MiniArch.Diagnostics.WorldValidator.Validate(world));
         Assert.Throws<ObjectDisposedException>(() => MiniArch.Diagnostics.WorldDigest.Compute(world));

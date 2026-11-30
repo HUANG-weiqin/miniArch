@@ -264,15 +264,6 @@ public sealed partial class World : IDisposable
     }
 
     /// <summary>
-    /// Gets a snapshot of world-level statistics.
-    /// </summary>
-    public WorldStats GetStats()
-    {
-        AssertNotDisposed();
-        return new WorldStats(EntityCount, _records.Length, _freeIdCount, _archetypes.Count);
-    }
-
-    /// <summary>
     /// Gets archetype-level statistics for all archetypes.
     /// </summary>
     public ArchetypeStats[] GetArchetypeStats()

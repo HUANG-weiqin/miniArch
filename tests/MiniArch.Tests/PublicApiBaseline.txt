@@ -94,9 +94,6 @@ class: MiniArch.Core.WorldSnapshot
 struct: MiniArch.Core.WorldStateSnapshot
   Method: Dispose() -> System.Void
   Property: IsRecycled -> System.Boolean [get; ]
-struct: MiniArch.Diagnostics.ArchetypeInfo
-  Property: ComponentTypes -> System.Collections.ObjectModel.ReadOnlyCollection<System.Type> [get; ]
-  Property: EntityCount -> System.Int32 [get; ]
 class: MiniArch.Diagnostics.ComponentDiff
   Method: ToString() -> System.String
   Property: ComponentType -> System.Type [get; ]
@@ -127,7 +124,6 @@ class: MiniArch.Diagnostics.EntityDump
   Method: Describe(MiniArch.World world, MiniArch.Entity entity) -> MiniArch.Diagnostics.EntityReport
 struct: MiniArch.Diagnostics.EntityReport
   Method: ToString() -> System.String
-  Property: Archetype -> System.Nullable<MiniArch.Diagnostics.ArchetypeInfo> [get; ]
   Property: Components -> System.Collections.ObjectModel.ReadOnlyCollection<MiniArch.Diagnostics.ComponentInfo> [get; ]
   Property: Id -> System.Int32 [get; ]
   Property: IsAlive -> System.Boolean [get; ]
@@ -305,7 +301,6 @@ class: MiniArch.World
   Method: GetArchetypeStats() -> MiniArch.ArchetypeStats[]
   Method: GetRef(MiniArch.Entity entity) -> T& where T : struct, System.ValueType
   Method: GetSingleton() -> MiniArch.Entity where T : struct, System.ValueType
-  Method: GetStats() -> MiniArch.WorldStats
   Method: Has(MiniArch.Entity entity) -> System.Boolean where T : struct, System.ValueType
   Method: IsAlive(MiniArch.Entity entity) -> System.Boolean
   Method: Query(in MiniArch.QueryDescription& description) -> MiniArch.Query
@@ -318,8 +313,3 @@ class: MiniArch.World
   Method: Watch(System.Nullable<MiniArch.QueryDescription> query = default) -> MiniArch.ChangeWatch<TComponent, TValue, THandler> where TComponent : struct, System.ValueType, TValue : struct, System.ValueType, System.IEquatable<TValue>, THandler : struct, MiniArch.IChangeHandler<TComponent, TValue>, System.ValueType
   Property: EntityCapacity -> System.Int32 [get; ]
   Property: EntityCount -> System.Int32 [get; ]
-struct: MiniArch.WorldStats
-  Property: ArchetypeCount -> System.Int32 [get; ]
-  Property: EntityCapacity -> System.Int32 [get; ]
-  Property: EntityCount -> System.Int32 [get; ]
-  Property: RecycledEntityCount -> System.Int32 [get; ]

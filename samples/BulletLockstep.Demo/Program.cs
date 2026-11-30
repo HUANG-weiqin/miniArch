@@ -298,8 +298,9 @@ static int RunSlice8(int hostCount, int frameCount)
     Console.WriteLine($"  GC:        {gc}");
     Console.WriteLine($"  Allocated: {alloc:N0} bytes ({(double)alloc / frameCount:N0} bytes/frame)");
     Console.WriteLine();
-    var stats = authSim.Authority.World.GetStats();
-    Console.WriteLine($"  authority: {stats.EntityCount} alive, {stats.ArchetypeCount} archetypes");
+    var authorityWorld = authSim.Authority.World;
+    Console.WriteLine($"  authority: {authorityWorld.EntityCount} alive, " +
+                      $"{authorityWorld.GetArchetypeStats().Length} archetypes");
     return 0;
 }
 
@@ -529,9 +530,7 @@ static int RunSlice3(int hostCount, int frameCount)
     Console.WriteLine();
     foreach (var hh in sim.Hosts)
     {
-        var st = hh.World.GetStats();
-        Console.WriteLine($"  host {hh.HostId}: {st.EntityCount} alive, " +
-                          $"{st.RecycledEntityCount} recycled, checksum " +
+        Console.WriteLine($"  host {hh.HostId}: {hh.World.EntityCount} alive, checksum " +
                           $"{Convert.ToHexString(hh.Checksum())[..8]}");
     }
     return 0;
@@ -587,8 +586,8 @@ static void Report(System.Diagnostics.Stopwatch sw, int frameCount,
     Console.WriteLine();
     foreach (var h in sim.Hosts)
     {
-        var s = h.World.GetStats();
-        Console.WriteLine($"  host {h.HostId}: {s.EntityCount} alive, {s.RecycledEntityCount} recycled, {s.ArchetypeCount} archetypes");
+        Console.WriteLine($"  host {h.HostId}: {h.World.EntityCount} alive, " +
+                          $"{h.World.GetArchetypeStats().Length} archetypes");
     }
 }
 

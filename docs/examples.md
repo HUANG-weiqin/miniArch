@@ -717,7 +717,7 @@ stream.Add(bullet, new Velocity(10, 0));
 // Snapshot → Clear — source world is untouched
 var sourceDelta = stream.Snapshot();
 stream.Clear();
-Console.WriteLine(sourceWorld.GetStats().EntityCount); // 0
+Console.WriteLine(sourceWorld.EntityCount); // 0
 
 // ── Distribution: peer replays the delta ──────────────────────────────
 var peer = new World();
@@ -895,7 +895,7 @@ stream.Add(maybe, new Health(100));
 stream.Destroy(maybe); // cancel the pending entity
 
 stream.Submit();
-Console.WriteLine(world.GetStats().EntityCount); // 0 — nothing materialized
+Console.WriteLine(world.EntityCount); // 0 — nothing materialized
 
 // ── Cancellation affects only the selected pending entity ────────────
 var cancelled = stream.Create();

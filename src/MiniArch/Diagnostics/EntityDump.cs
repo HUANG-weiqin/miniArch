@@ -3,8 +3,8 @@ using MiniArch.Core;
 namespace MiniArch.Diagnostics;
 
 /// <summary>
-/// Inspects a single entity's full state: alive status, version, archetype
-/// membership and component values.
+/// Inspects a single entity's full state: alive status, version and
+/// component values.
 /// </summary>
 public static class EntityDump
 {
@@ -21,8 +21,7 @@ public static class EntityDump
 
         if ((uint)id >= (uint)records.Length)
         {
-            return new EntityReport(false, id, entity.Version, null,
-                Array.Empty<ComponentInfo>());
+            return new EntityReport(false, id, entity.Version, Array.Empty<ComponentInfo>());
         }
 
         var record = records[id];
@@ -31,24 +30,16 @@ public static class EntityDump
 
         if (!isAlive)
         {
-            return new EntityReport(false, id, version, null,
-                Array.Empty<ComponentInfo>());
+            return new EntityReport(false, id, version, Array.Empty<ComponentInfo>());
         }
 
-        // Alive — read archetype info.
         var arch = record.Archetype!;
         var row = record.RowIndex;
-        var archInfo = new ArchetypeInfo(arch.EntityCount, arch.ComponentTypes);
-
-        // Component values.
         var components = new List<ComponentInfo>();
         var types = arch.ComponentTypes;
         for (var col = 0; col < types.Count; col++)
-        {
-            var bytes = arch.GetComponentBytes(col, row).ToArray();
-            components.Add(new ComponentInfo(types[col], bytes.Length, bytes));
-        }
+            components.Add(new ComponentInfo(types[col], arch.GetComponentBytes(col, row).ToArray()));
 
-        return new EntityReport(true, id, version, archInfo, components);
+        return new EntityReport(true, id, version, components);
     }
 }

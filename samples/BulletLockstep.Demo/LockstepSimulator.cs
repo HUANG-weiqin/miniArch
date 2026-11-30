@@ -92,7 +92,7 @@ public sealed class LockstepSimulator
         foreach (var h in _hosts)
         {
             RunSystems(h.World, frame);
-            var count = h.World.GetStats().EntityCount;
+            var count = h.World.EntityCount;
             if (count > PeakEntityCount)
                 PeakEntityCount = count;
         }
