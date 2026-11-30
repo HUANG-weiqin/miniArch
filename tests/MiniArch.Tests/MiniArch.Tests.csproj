@@ -23,6 +23,7 @@
 
   <ItemGroup>
     <Content Include="PublicApiBaseline.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Persistence\V5FormatSentinel.snapshot" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
