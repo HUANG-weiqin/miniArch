@@ -1270,6 +1270,147 @@ public sealed class WorldSnapshotTests
         Assert.Equal(0, allocated);
     }
 
+    [Fact]
+    public void BUG_CaptureState_stays_zero_alloc_when_an_archetype_toggles_empty()
+    {
+        // The first-created archetype alternates between empty and non-empty.
+        // Backup entries must stay bound to their archetype; if they shift with
+        // occupancy, each capture reallocates differently-shaped buffers.
+        using var world = new World();
+        var toggled = world.Create(new Position(0, 0));
+        world.Create(new Position(1, 1), new Velocity(1, 1));
+        world.Create(new Position(2, 2), new Velocity(2, 2), new Health(2));
+
+        void Frame(int frame)
+        {
+            if (world.IsAlive(toggled))
+                world.Destroy(toggled);
+            else
+                toggled = world.Create(new Position(frame, frame));
+
+            var snapshot = world.CaptureState();
+            snapshot.Dispose();
+        }
+
+        for (var frame = 0; frame < 8; frame++) Frame(frame);
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var frame = 8; frame < 72; frame++) Frame(frame);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, allocated);
+    }
+
+    [Fact]
+    public void BUG_Replay_after_RestoreState_reuses_placeholder_map_without_allocation()
+    {
+        using var source = new World();
+        var recorder = new CommandStream(source) { DeferredEntities = true };
+        for (var i = 0; i < 4; i++)
+            recorder.Add(recorder.Create(), new Position(i, i));
+        var delta = recorder.Snapshot();
+        recorder.Clear();
+
+        using var replica = new World();
+        var replayer = new CommandStream(replica);
+
+        void RollbackFrame()
+        {
+            var snapshot = replica.CaptureState();
+            replayer.Replay(delta);
+            replica.RestoreState(snapshot);
+        }
+
+        for (var i = 0; i < 4; i++) RollbackFrame();
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 64; i++) RollbackFrame();
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, allocated);
+        Assert.Equal(0, replica.EntityCount);
+    }
+
+    [Fact]
+    public void Capture_backs_up_live_rows_not_archetype_capacity()
+    {
+        // Archetype capacity never shrinks. A rollback checkpoint must scale
+        // with the live rows it restores, not with the archetype's peak size.
+        using var world = new World();
+        var entities = new Entity[4096];
+        for (var i = 0; i < entities.Length; i++)
+            entities[i] = world.Create(new Position(i, i), new Velocity(i, -i));
+        world.Destroy(entities.AsSpan(16));
+
+        var snapshot = world.CaptureState();
+        var payload = snapshot.Payload;
+        Assert.Equal(1, payload.ArchetypeBackupCount);
+        ref var entry = ref payload.ArchetypeBackups[0];
+        Assert.Equal(16, entry.Count);
+        Assert.True(entry.Data.Length <= 1024,
+            $"Backup data holds {entry.Data.Length} bytes for 16 live rows.");
+
+        for (var i = 0; i < 16; i++)
+            world.Set(entities[i], new Position(-1, -1));
+        world.RestoreState(snapshot);
+
+        for (var i = 0; i < 16; i++)
+        {
+            Assert.Equal(new Position(i, i), world.Get<Position>(entities[i]));
+            Assert.Equal(new Velocity(i, -i), world.Get<Velocity>(entities[i]));
+        }
+    }
+
+    [Fact]
+    public void Chunked_archetype_restores_live_rows_after_peak_and_growth()
+    {
+        // Peak, shrink across a segment boundary, capture, then grow again
+        // (new segments) and mutate before restoring.
+        using var world = new World();
+        var first = world.Create(new BigPayload(0), new Health(0));
+        Assert.True(world.TryGetLocation(first, out var location));
+        var archetype = location.Archetype;
+        var segmentCapacity = archetype.SegmentCapacity;
+
+        var entities = new List<Entity> { first };
+        for (var i = 1; i < segmentCapacity * 3; i++)
+            entities.Add(world.Create(new BigPayload(i), new Health(i)));
+        Assert.True(archetype.IsChunked);
+        Assert.True(archetype.SegmentCount >= 3);
+
+        var liveCount = segmentCapacity + 37;
+        world.Destroy(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(entities)[liveCount..]);
+        var live = entities.GetRange(0, liveCount);
+        var expected = new Dictionary<Entity, (int Tag, Health Health)>();
+        foreach (var e in live) expected[e] = (world.Get<BigPayload>(e).Tag, world.Get<Health>(e));
+        var checksum = world.Checksum();
+
+        var snapshot = world.CaptureState();
+        for (var i = 0; i < segmentCapacity * 2; i++)
+            world.Create(new BigPayload(-i), new Health(-i));
+        foreach (var e in live.GetRange(0, 100)) world.Destroy(e);
+        world.Set(live[^1], new Health(int.MinValue));
+
+        world.RestoreState(snapshot);
+
+        Assert.Equal(liveCount, world.EntityCount);
+        foreach (var (e, values) in expected)
+        {
+            Assert.Equal(values.Tag, world.Get<BigPayload>(e).Tag);
+            Assert.Equal(values.Health, world.Get<Health>(e));
+        }
+        Assert.Equal(checksum, world.Checksum());
+        Assert.True(MiniArch.Diagnostics.WorldValidator.Validate(world).IsValid);
+    }
+
     // ══════════════════════════════════════════════════════════
     // Canonical field wire format (v5)
     // ══════════════════════════════════════════════════════════

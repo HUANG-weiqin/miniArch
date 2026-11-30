@@ -2,7 +2,7 @@
 title: Snapshot Persistence
 module: MiniArch.Core Snapshot
 description: WorldSnapshot v5 字段级 canonical 持久化（canonical 只含非空原型）、双 checksum 观察边界，以及 Clone/CaptureState 的职责分工
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 # Snapshot Persistence
 
@@ -160,6 +160,8 @@ CRC 只检测传输/存储损坏，不提供 schema migration 或兼容能力。
 - `IsRecycled` 对 default、已 Restore/Dispose、stale generation 或来源 World 已 Dispose 的 lease 返回 `true`。
 
 - 支持多帧 rollback window：覆盖 ring slot 前先 `Dispose()` 未消费 lease；一轮 warm-up 后相同深度的 capture/restore/dispose 可复用 payload。
+- payload 每个原型一条 packed backup：只含活行（实体按行序，再各列行数据首尾相接），flat 与 chunked 同一格式，拷贝量随活实体而非原型容量增长。entry i 固定对应 `_archetypes.Values` 的第 i 个原型（只追加），空原型记 `Count=0`，因此原型空/非空切换时池化缓冲不换形状、稳态仍 0 分配（2026-11-30，`BUG_CaptureState_stays_zero_alloc_when_an_archetype_toggles_empty`）。
+- `RestoreState` 不重扫 slot 表：Capture 已拒绝 reservation，恢复后直接置 `_reservedCount = 0`；只清 `_replayMapCount`，保留 placeholder map 数组供下一次 Replay 复用。
 - `RestoreState` 先将各原型实体数清零、再恢复快照中的活原型；原型对象仍留在 `_archetypes` 中，所以创建实体用的原型缓存保持有效：预热后“拍快照 → 用多种组合 Create/Destroy → 退回 → 再 Create”的稳态分配为 0 字节。`World.Reset` 已于 2026-10-05（`08d507a`）删除；它当时会整体清空并作废该缓存，现在 Load/Clone 直接新建 World，`Dispose` 清状态。
 
 ```csharp

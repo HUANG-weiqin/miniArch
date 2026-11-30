@@ -1217,19 +1217,14 @@ public sealed partial class World : IDisposable
         Array.Copy(_freeIds, snap.FreeIds, _freeIdCount);
         snap.FreeIdCount = _freeIdCount;
 
-        // Per-archetype data
+        // Per-archetype data. _archetypes never removes entries, so its
+        // enumeration order is creation order and entry i always backs the
+        // same archetype. Empty archetypes keep their entry (Count = 0) so
+        // pooled buffers never shift to an archetype of a different shape.
         snap.EnsureArchetypeBackupsCapacity(_archetypes.Count);
         var backupIdx = 0;
         foreach (var arch in _archetypes.Values)
-        {
-            if (arch.EntityCount == 0) continue;
-            ref var entry = ref snap.ArchetypeBackups[backupIdx];
-            if (!arch.IsChunked)
-                ArchetypeBackupEntry.CopyFromNonChunked(arch, ref entry);
-            else
-                ArchetypeBackupEntry.CopyFromChunked(arch, ref entry);
-            backupIdx++;
-        }
+            snap.ArchetypeBackups[backupIdx++].CaptureFrom(arch);
         snap.ArchetypeBackupCount = backupIdx;
 
         snap.SourceWorld = this;
@@ -1283,7 +1278,10 @@ public sealed partial class World : IDisposable
         Array.Copy(snap.FreeIds, _freeIds, snap.FreeIdCount);
         _freeIdCount = snap.FreeIdCount;
 
-        RecalculateReservedCount();
+        // CaptureState rejects outstanding reservations, so the restored slot
+        // table has none; no need to rescan it.
+        _reservedCount = 0;
+        AssertNoReservedSlots();
 
         // Reset all archetypes to empty, then restore backed-up ones.
         // This handles prediction-created archetypes that have no backup.
@@ -1291,17 +1289,12 @@ public sealed partial class World : IDisposable
             arch.ResetCount();
 
         for (var i = 0; i < snap.ArchetypeBackupCount; i++)
-        {
-            ref var entry = ref snap.ArchetypeBackups[i];
-            entry.RestoreTo(entry.Archetype);
-        }
+            snap.ArchetypeBackups[i].RestoreTo();
 
-        // Clear replay state — stale after rollback.
-        // ReplayCore rebuilds these from scratch on next replay;
-        // stale mappings from a pre-rollback replay must not survive.
-        _replayPlaceholderMap = [];
+        // Mappings from a pre-rollback replay must not resolve. Keep the map
+        // array itself: ReplayCore re-initialises it before reading, so the
+        // next replay reuses it instead of allocating.
         _replayMapCount = 0;
-        _replayCreateCounts.Clear();
 
         CommandTimeline = nextTimeline;
         RecycleStateSnapshotPayload(snap);
@@ -1409,6 +1402,20 @@ public sealed partial class World : IDisposable
         }
 
         _reservedCount = _entitySlotCount - _freeIdCount - occupiedCount;
+    }
+
+    [Conditional("DEBUG")]
+    private void AssertNoReservedSlots()
+    {
+        var occupiedCount = 0;
+        for (var i = 0; i < _entitySlotCount; i++)
+        {
+            if (_records[i].IsOccupied)
+                occupiedCount++;
+        }
+
+        Debug.Assert(_entitySlotCount - _freeIdCount - occupiedCount == 0,
+            "A captured world state must not contain reserved entity slots.");
     }
 
     private void ValidateSnapshotEntitySlot(int entityId)

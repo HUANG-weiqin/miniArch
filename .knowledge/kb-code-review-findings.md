@@ -2,7 +2,7 @@
 title: 代码审阅发现
 module: Meta
 description: 审阅前必读的当前风险、已修复真 bug 回归索引与已排除非 bug 猜想；只保留结论和验证入口
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 # 代码审阅发现
 
@@ -31,6 +31,14 @@ updated: 2026-11-17
 CommandStream 的占位符/布局守卫（FieldKinds 探测 + flag 扫描器）修复了 lockstep 分叉路径（P0#1/P0#2），`Validate()` 覆盖仍保留的组件存在性等语义违规；nested Entity 现在由完整递归 offsets 合同支持，零校验 Submit 的存在性违规仍在 apply 期抛（部分应用），且不把 Submit 或 Replay 提升为灾难性异常下的通用事务。
 
 ## 已修复的真 bug 索引
+
+### 2026-11-30 回滚路径稳态零 GC 与按容量拷贝
+
+| 回归测试 | 位置 / witness | 修复边界 |
+|---|---|---|
+| `WorldSnapshotTests.BUG_CaptureState_stays_zero_alloc_when_an_archetype_toggles_empty` | `World.CaptureState` 跳过空原型，backup entry 下标随占用平移，旧 `CopyFromNonChunked/CopyFromChunked` 按列数/缓冲大小重分配。修复前 64 帧切换分配 4 352 B（`RollbackState.Perf`：68 B/帧）；旧零分配测试只用静态 World | entry i 固定对应 `_archetypes.Values` 第 i 个原型（只追加 = 创建顺序；不能用排序插入的 `_archetypeSnapshot`），空原型记 `Count=0`、Restore 跳过 |
+| `WorldSnapshotTests.BUG_Replay_after_RestoreState_reuses_placeholder_map_without_allocation` | `RestoreState` 把 `_replayPlaceholderMap` 置为空数组，回滚后首个带 placeholder 的 Replay 重新分配（536 B/回滚） | 只清 `_replayMapCount`；`ReplayCore` 从局部 `mapLen = 0` 起步并在读取前重置 sentinel，旧映射不可解析 |
+| `WorldSnapshotTests.Capture_backs_up_live_rows_not_archetype_capacity` / `Chunked_archetype_restores_live_rows_after_peak_and_growth`（契约，非 BUG） | 旧 Capture 拷整块 `_data`（容量）与 chunked 每段完整数组（含尾部空段），Restore 只读前 `count` 行；原型容量不收缩，峰值后 capture 仍按峰值付费 | 统一为单一 packed 格式（`Archetype.ComputeFlatBackupLayout` → `CopyToFlatBackup` → `RestoreFlatBackup`），flat/chunked 同一路径；删除 chunked 专用 backup 字段与 `SourceCapacity`。`RestoreState` 的 `RecalculateReservedCount()` 改为直接置 0（Capture 已拒绝 reservation），DEBUG 断言保留不变量。证据：`RollbackState.Perf` 与 Hero 门禁，见 `kb-perf-harnesses.md` |
 
 ### 2026-11-07 Get/GetRef 缺组件报错
 
@@ -283,6 +291,9 @@ B7-B16 属于旧 `ChangeQuery` / `Track().Capture().Previous()` / shared tracker
 | immediate `Create → Destroy → Destroy → Snapshot().Validate()` | public API 可达且能生成被 Validate 拒绝的 delta，是否必然是库 bug | 非 bug：用户明确取消后的 pending 句柄不能继续作为命令目标；该序列是非法输入，校验拒绝 released entity 符合契约。deferred 路径当前的 no-op 容忍不扩为通用保证；不为非法输入新增跟踪或放宽 wire 校验。与 World span 显式支持 duplicate/stale 输入无关 | 2026-10-11 用户契约裁决；`CommandStream.Destroy` / `FrameDelta.ValidateOperationTargetState` 走读；上轮 `double-destroy-7.0.0-final.log` 与 `double-destroy-current.log` 的失败是非法输入见证，不是待修回归 |
 | `World.Destroy(ReadOnlySpan<Entity>)` 的 visited/order/group scratch | 层级已删除，收集与去重是否都成了死成本 | 非 bug。显式 span 仍允许 duplicate/stale/dead handle、别名存储及部分 archetype 删除；只有 Query 全选原型路径可绕过这套机制 | 对照 `CollectDestroyTargetIfAlive` / `DestroyCollectedEntities`；`WorldLifecycleTests`、`FreeListAndDestroyScratchTests` 的 Release/Debug 回归通过，含新 Query 不初始化 scratch witness；实现见 `kb-hierarchy-runtime.md` |
 | `CommandStream.Clone` 不再扫描 cancelled-pending 表 | 不扫取消表就可能成功 Clone 已取消 source | 非 bug。成功取消会移除 pending 索引、real-id 释放并推进版本；Clone 后续两级查找仍拒绝。已删除取消表扫描，保留 queued existing Destroy 检查 | `CancelPendingEntity` → `ReleaseReservedEntity` → `TryGetPendingBatch`/`TryGetLocation` 走读；`Clone_throws_after_destroy_in_same_buffer` 与 immediate/deferred `Clone_throws_after_destroy_pending_source_in_same_buffer` 的 Release/Debug 回归通过，后者还检查 delta count/Validate 和无遗留 reservation |
+| `World.RestoreState` 不再调 `RecalculateReservedCount()` | 恢复后 reserved 计数需要从 records 重算 | 非必要，2026-11-30 已改为置 0 + DEBUG `AssertNoReservedSlots`。`CaptureState` 要求 `_reservedCount == 0`，所有合法 mutation 维持 `reserved == slot − free − occupied`。Load/Clone 的重算**必须保留**（源 World 可带 reservation） | 不变量逐入口走读；Debug 全量测试覆盖断言；Load/Clone 由 `BUG_snapshot_round_trip_preserves_reserved_entity_count` / `BUG_clone_preserves_reserved_entity_count` 守卫 |
+| `ComponentStore<T>` 的 `entry.Entity.IsPlaceholder` 分支（`PruneStale*`、`ReplacePlaceholders`） | store 条目可能是 placeholder 句柄，需要解析 | 死分支。`CommandStream.Add/Set/Remove` 只在 `!entity.IsPlaceholder` 时 Append，store 永不存 placeholder 句柄；`IsAlive` 的 `(uint)Id` 边界也已拒绝 Id=-1。另：`ReplacePlaceholders` 遇空 offsets 不提前返回，无 Entity 字段的类型仍全量空转 | 2026-11-30 `CommandStream.Record.cs` 三个写入口与全仓调用点 grep |
+| `CommandStream.Clear` 的 cancelled 分支 `TryReleaseReserved` | 取消的 batch 需要在 Clear 时归还 reservation | 空操作。immediate 取消在 `CancelPendingEntity` 已 `ReleaseReservedEntity`（version+1），旧句柄必然 version 不符；deferred 取消保持 Id=-1 已在前面 `continue` | 2026-11-30 `CancelPendingEntity` / `ReleaseReservedEntity` / `TryReleaseReserved` 走读 |
 | `CommandStream.Destroy` → `DestroyEntities` | deferred consume 仍需替换这张队列中的 placeholder | 当前无此生产者：合法 pending Destroy 当场取消、未知 placeholder 不 Append。已删除 Destroy 专用 placeholder 分支/resolve 循环，仍保留非法 handle preflight 和组件内 placeholder 解析 | 全仓 producer/writer 搜索与独立源码审阅；`BUG_snapshot_rejects_invalid_explicit_entity_shapes` 的 Release/Debug 回归及同步/async/多 host soak 通过。最终范围见 `kb-safety-proof.md` |
 
 ## 决策

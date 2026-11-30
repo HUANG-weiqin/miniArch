@@ -2,7 +2,7 @@
 title: Knowledge Index
 module: KnowledgeIndex
 description: .knowledge 知识库导航、模块地图与必读入口
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 
 # Knowledge Index
@@ -38,6 +38,7 @@ updated: 2026-11-17
 | GameTickSim.Perf（场景基准） | `kb-gameticksim-scenarios.md` |
 | FrifloGameScenarios.Perf（15 场景跨 ECS 对比） | `kb-ecs-comparison.md`、`kb-perf-harnesses.md` |
 | CommandBufferGame.Perf（CommandStream 真实游戏稳态压测；项目名沿用历史 `CommandBuffer`） | `kb-commandstream-game-perf.md` |
+| RollbackState.Perf（CaptureState/RestoreState 耗时 + 稳态分配门） | `kb-snapshot-persistence.md`、`kb-perf-harnesses.md` |
 | WatchApi.Perf（Watch API 专项吞吐/分配） | `kb-change-tracking.md`、`kb-perf-harnesses.md` |
 | samples/BulletLockstep.Demo（多 host 弹幕游戏集成测试） | `kb-bullet-lockstep-demo.md`（8 个 slice（2-9）：placeholder lockstep / archetype 迁移 / 显式 Boss 场景清理 / chunked / 持久化 / 回滚；不是全部公共能力的穷尽证明） |
 

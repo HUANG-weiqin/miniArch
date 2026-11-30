@@ -1,7 +1,3 @@
-using System.Diagnostics;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
-
 namespace MiniArch.Core;
 
 /// <summary>
@@ -178,194 +174,55 @@ internal sealed class WorldStateSnapshotPayload
 
 }
 
+/// <summary>
+/// Packed copy of one archetype's live rows: entities in row order, then each
+/// column's rows back to back at <see cref="ColumnByteOffsets"/>. Rows at or
+/// past the archetype's count are dead and are neither captured nor restored,
+/// so the copy scales with live rows rather than archetype capacity, and the
+/// same format serves flat and chunked storage.
+/// </summary>
 internal struct ArchetypeBackupEntry
 {
     public Archetype Archetype;
+    public int Count;
     public Entity[] Entities;
     public byte[] Data;
-    public int Count;
-    public bool IsChunked;
-
-    // Source layout snapshot (deep-copied, not a reference). RestoreTo uses
-    // these to interpret the backup data independently of the archetype's
-    // current layout, which may have changed during prediction.
-    //
-    // Non-chunked: SourceCapacity = arch.Capacity at capture time;
-    //              ColumnByteOffsets is the flat buffer layout for that capacity.
-    // Chunked:     SourceCapacity = 0 (sentinel — not used for chunked backups);
-    //              ColumnByteOffsets is the segment layout (= segment capacity).
-    public int SourceCapacity;
     public int[] ColumnByteOffsets;
 
-    // Chunked backup: per-segment arrays. SegmentEntities[i] and
-    // SegmentData[i] are sized to the source archetype's _segmentCapacity
-    // at capture time. Pool reuse may leave them larger than needed, but
-    // CopyFromChunked guarantees they are at least as large as necessary.
-    public Entity[][] SegmentEntities;
-    public byte[][] SegmentData;
-    public int[] SegmentCounts;
-    public int SegmentCount;
+    public void CaptureFrom(Archetype arch)
+    {
+        Archetype = arch;
+        Count = arch.EntityCount;
+        if (Count == 0)
+            return;
+
+        // A pooled entry always backs the same archetype (see World.CaptureState),
+        // so its column count never changes after the first capture.
+        var columnCount = arch.Signature.Count;
+        if (ColumnByteOffsets is null || ColumnByteOffsets.Length != columnCount)
+            ColumnByteOffsets = new int[columnCount];
+
+        var totalBytes = arch.ComputeFlatBackupLayout(Count, ColumnByteOffsets);
+        Entities = GrowToFit(Entities, Count);
+        Data = GrowToFit(Data, totalBytes);
+        arch.CopyToFlatBackup(Entities, Data, ColumnByteOffsets);
+    }
 
     /// <summary>
-    /// Minimum capacity for pooled backup arrays. Prevents pathological
-    /// allocation for very small archetypes while keeping steady-state
-    /// resize cost negligible.
+    /// Restores the captured rows. The caller has already reset every
+    /// archetype to empty, so an entry captured empty has nothing to do.
     /// </summary>
-    private const int MinBackupCapacity = 64;
-
-    public static void CopyFromNonChunked(Archetype arch, ref ArchetypeBackupEntry entry)
+    public readonly void RestoreTo()
     {
-        var count = arch.EntityCount;
-        entry.Archetype = arch;
-        entry.Count = count;
-        entry.IsChunked = false;
-        entry.SourceCapacity = arch.Capacity;
-        entry.SegmentCount = 0;
+        if (Count == 0)
+            return;
 
-        // Entities
-        var neededEntityLen = Math.Max(count, MinBackupCapacity);
-        if (entry.Entities is null || entry.Entities.Length < neededEntityLen)
-            entry.Entities = new Entity[neededEntityLen];
-        Array.Copy(arch.GetEntityStorageUnsafe(), entry.Entities, count);
-
-        // Data (flat buffer)
-        var totalBytes = arch.TotalDataBytes;
-        if (entry.Data is null || entry.Data.Length < totalBytes)
-            entry.Data = new byte[Math.Max(totalBytes, MinBackupCapacity * 16)];
-        arch.CopyDataTo(entry.Data);
-
-        // Column offsets: deep copy (not reference) so restore can translate
-        // even if the archetype's offsets changed after capture.
-        var srcOffsets = arch.ColumnByteOffsets;
-        if (entry.ColumnByteOffsets is null || entry.ColumnByteOffsets.Length != srcOffsets.Length)
-            entry.ColumnByteOffsets = new int[srcOffsets.Length];
-        Array.Copy(srcOffsets, entry.ColumnByteOffsets, srcOffsets.Length);
+        Archetype.RestoreFlatBackup(Entities, Data, ColumnByteOffsets, Count);
     }
 
-    public static void CopyFromChunked(Archetype arch, ref ArchetypeBackupEntry entry)
-    {
-        var segCount = arch.SegmentCount;
-        entry.Archetype = arch;
-        entry.Count = arch.EntityCount;
-        entry.IsChunked = true;
-        entry.SourceCapacity = 0; // chunked sentinel
-        entry.SegmentCount = segCount;
-
-        var segCap = arch.SegmentCapacity;
-
-        if (entry.SegmentEntities is null || entry.SegmentEntities.Length < segCount)
-            entry.SegmentEntities = new Entity[segCount][];
-        if (entry.SegmentData is null || entry.SegmentData.Length < segCount)
-            entry.SegmentData = new byte[segCount][];
-        if (entry.SegmentCounts is null || entry.SegmentCounts.Length < segCount)
-            entry.SegmentCounts = new int[segCount];
-
-        for (var i = 0; i < segCount; i++)
-        {
-            ref var seg = ref arch.GetSegmentRef(i);
-            Debug.Assert(seg.Entities.Length == segCap,
-                "All segments in a chunked archetype share the same _segmentCapacity.");
-
-            if (entry.SegmentEntities[i] is null || entry.SegmentEntities[i].Length < seg.Entities.Length)
-                entry.SegmentEntities[i] = new Entity[seg.Entities.Length];
-            Array.Copy(seg.Entities, entry.SegmentEntities[i], seg.Entities.Length);
-
-            if (entry.SegmentData[i] is null || entry.SegmentData[i].Length < seg.Data.Length)
-                entry.SegmentData[i] = new byte[seg.Data.Length];
-            Array.Copy(seg.Data, entry.SegmentData[i], seg.Data.Length);
-
-            entry.SegmentCounts[i] = seg.Count;
-        }
-
-        entry.Entities = null!;
-        entry.Data = null!;
-
-        // Deep-copy column byte offsets (not used by chunked→chunked restore,
-        // but stored for uniformity and so non-chunked→chunked restore via
-        // RestoreFlatBackup works if the backup type is chunked).
-        var srcOffsets = arch.ColumnByteOffsets;
-        if (entry.ColumnByteOffsets is null || entry.ColumnByteOffsets.Length != srcOffsets.Length)
-            entry.ColumnByteOffsets = new int[srcOffsets.Length];
-        Array.Copy(srcOffsets, entry.ColumnByteOffsets, srcOffsets.Length);
-    }
-
-    public readonly void RestoreTo(Archetype arch)
-    {
-        Debug.Assert(Count >= 0, "Backup entity count must be non-negative.");
-        Debug.Assert(ColumnByteOffsets is not null, "Column offsets must not be null.");
-        Debug.Assert(ColumnByteOffsets.Length == 0 || ColumnByteOffsets.Length == arch.ComponentTypes.Count,
-            "Column offset count must match archetype component count (or be empty).");
-
-        if (!IsChunked)
-        {
-            // Sanity: SourceCapacity should match what the archetype's
-            // capacity was at capture time. If it doesn't (because
-            // EnsureCapacity ran between capture and restore), that's
-            // expected — RestoreFlatBackup handles offset translation.
-            Debug.Assert(SourceCapacity > 0,
-                "Non-chunked backup must have a positive SourceCapacity.");
-            Debug.Assert((uint)Count <= (uint)arch.Capacity,
-                $"Backup Count ({Count}) must fit in archetype capacity ({arch.Capacity}).");
-
-            // Delegating to RestoreFlatBackup handles both:
-            //
-            // non-chunked → non-chunked: column-by-column copy with offset
-            // translation from SourceColumnByteOffsets to current
-            // _columnByteOffsets. Correct even when EnsureCapacity changed
-            // the layout.
-            //
-            // non-chunked → chunked: Distributes flat backup across segments,
-            // translating from backup-time offsets to segment-capacity offsets.
-            arch.RestoreFlatBackup(Entities, Data, ColumnByteOffsets, Count);
-        }
-        else
-        {
-            Debug.Assert(SourceCapacity == 0,
-                "Chunked backup must have SourceCapacity == 0 (sentinel).");
-            Debug.Assert(SegmentCount <= arch.SegmentCount,
-                "Backup segment count must not exceed the archetype's current " +
-                "segment count (segments only grow between capture and restore).");
-
-            arch.ResetCount();
-            for (var i = 0; i < SegmentCount; i++)
-            {
-                ref var seg = ref arch.GetSegmentRef(i);
-                var entityCount = SegmentCounts[i];
-
-                Debug.Assert((uint)entityCount <= (uint)seg.Entities.Length,
-                    "Backup segment entity count must fit in the destination segment.");
-                Debug.Assert(entityCount >= 0,
-                    "Backup per-segment entity count must be non-negative.");
-
-                // Copy exactly entityCount entities and their component data.
-                // Do NOT copy by seg.Entities.Length — that would copy stale
-                // tail slots from pool-reused oversized arrays (BUG #2).
-                // Do NOT copy by SegmentEntities[i].Length — that would
-                // overflow the destination if pool reuse left a larger array
-                // (BUG #2, original form).
-                Array.Copy(SegmentEntities[i], seg.Entities, entityCount);
-                seg.Count = entityCount;
-
-                // Copy component data: for each column, copy entityCount rows
-                // from the backup segment data to the destination segment data
-                // at the current segment-capacity offsets.
-                for (var col = 0; col < ColumnByteOffsets.Length; col++)
-                {
-                    var elemSize = arch.ComponentElementSize(col);
-                    var byteCount = checked((uint)(entityCount * elemSize));
-                    if (byteCount == 0) continue;
-
-                    ref var srcRef = ref Unsafe.Add(
-                        ref MemoryMarshal.GetArrayDataReference(SegmentData[i]),
-                        ColumnByteOffsets[col]);
-                    ref var dstRef = ref Unsafe.Add(
-                        ref MemoryMarshal.GetArrayDataReference(seg.Data),
-                        arch.ColumnByteOffsets[col]);
-                    Unsafe.CopyBlockUnaligned(ref dstRef, ref srcRef, byteCount);
-                }
-            }
-            arch.SetCount(Count);
-            arch.RebuildFlatEntities();
-        }
-    }
+    // Doubling keeps a slowly growing archetype from reallocating every frame.
+    private static T[] GrowToFit<T>(T[]? buffer, int required) =>
+        buffer is not null && buffer.Length >= required
+            ? buffer
+            : new T[Math.Max(required, (int)Math.Min(2L * (buffer?.Length ?? 0), Array.MaxLength))];
 }

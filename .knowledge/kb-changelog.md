@@ -2,12 +2,27 @@
 title: Knowledge Base Changelog
 module: Meta
 description: Chronological log of significant changes to the miniArch knowledge base and architecture
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 # Knowledge Base Changelog
 
 > 这个页面只记录**重大架构变更和知识库校准事件**，供追溯。
 > 当前状态请看 `INDEX.md` 和各 `kb-*.md` 页。
+
+## 2026-11-30 回滚路径修复：只拷活行 + 稳态零 GC
+
+- 落地同日审阅中回滚路径的四项：`CaptureState` 只拷活行（flat/chunked 统一为一种 packed backup，删除 chunked 专用 backup 字段、`SourceCapacity`、`Archetype.TotalDataBytes/CopyDataTo/SetCount/GetSegmentRef/RebuildFlatEntities/ColumnByteOffsets`）；backup entry 按原型固定编号（修原型空/非空切换时的分配）；`RestoreState` 保留 placeholder map 数组（修回滚后 Replay 分配）；`RestoreState` 不再 O(slot) 重算 reserved。
+- 新增 `tools/perf/RollbackState.Perf`（耗时 + 稳态分配门），因为 Hero 门禁与 soak 都不调用 Capture/Restore。改前→改后与门禁数据见 `kb-design-rationale.md` §4、`kb-perf-harnesses.md`。
+- 验证：MiniArch.Tests Release 1137 / Debug 1152 全过，HeroPipeline.Tests 7 全过；Hero 门禁 Movement 2171.0 / Attack 1247.0（阈值 1642/997），内存 OK；BulletLockstep slice 3（回滚）/7（chunked）/9（Clone+回滚）PASS。回归测试见 `kb-code-review-findings.md` 2026-11-30 条。
+
+## 2026-11-30 设计/核心代码优化审阅（只读，`src/` 未改）
+
+- 范围：存储/Query/生命周期（主会话通读），CommandStream 与 FrameDelta/Snapshot/回滚（两个并行子审阅）。所有结论先核对 `kb-design-rationale.md` §2/§3 与 2026-10-15 "仍成立但不改"清单，已裁决项不重复。
+- **推翻一条旧判断**：§3.13 的"`CaptureState` 整块 memcpy 已接近最优"隐含"拷贝量 ≈ 活数据"，实测为按容量拷贝（含 chunked 尾部空段），已在原文加注。
+- **新增未修风险**：回滚路径两处违反稳态零 GC（Capture 在原型空/非空切换时分配；Restore 丢弃 placeholder map 致下一次 Replay 分配），见 `kb-code-review-findings.md` "当前未修风险"。
+- **新增非 bug / 可删项**：Restore 的 reserved 重算、store 的 placeholder 句柄分支、`Clear` 的 cancelled release，见同页非 bug 表。
+- **存储不变量精确化**：`kb-chunk-storage.md` §3.6 补"`seg[i].Count == clamp(_count − i·segCap, 0, segCap)`"，现有 DEBUG 断言比它弱。
+- 有测量证据的优化候选汇总在 `kb-design-rationale.md` §4；实施任一项都要跑 Hero 门禁并另补 rollback/checksum/chunked-query 基准（`tools/perf` 目前没有 CaptureState 基准）。
 
 ## 2026-11-17 知识库维护：三组并行审计后的校准
 

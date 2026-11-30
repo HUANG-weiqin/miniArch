@@ -2,7 +2,7 @@
 title: Deferred Create — Multi-Host Lockstep Design
 module: MiniArch.Core CommandStream
 description: DeferredEntities flag 让 Create/Clone 在 placeholder（多 host lockstep）和 immediate（单机/权威服务器）之间切换。Snapshot 按 flag 输出 placeholder delta 或 real-id delta；SubmitAndSnapshotAsync 始终输出 real-id delta。
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 
 # Deferred Create — Multi-Host Lockstep Design
@@ -229,6 +229,6 @@ slot.Value  // real Entity ✅
 - **placeholder 失效契约**：Snapshot/Submit 后外部 placeholder 引用变成 stale。合法使用下不会触发（placeholder 仅在 record → Snapshot/Submit 之间有效）。
 - **cancelled deferred vs cancelled immediate**：cancelled deferred emit 什么都不 emit（不占 id）；cancelled immediate emit Reserve+Release（占 id 槽位保持 host/replica 同步）。
 - **跨帧引用用真实 ID**：placeholder 不跨帧，但 `Track()` 得到的 `EntitySlot.Value`（解析后的真实 Entity）可以跨帧直接存组件用。见决策 #3。
-- **`_replayPlaceholderMap` 跨帧清零**：`mapLen` 在 `ReplayCore` 入口重置为 0。如果不清零，上一帧的 stale mapping 会被 malformed delta 静默误用。
+- **`_replayPlaceholderMap` 跨帧清零**：`mapLen` 在 `ReplayCore` 入口重置为 0。如果不清零，上一帧的 stale mapping 会被 malformed delta 静默误用。`RestoreState` 同理只清 `_replayMapCount`（使 `TryResolvePlaceholder` 失效），保留数组本身；2026-11-30 前它丢弃数组，导致回滚后的首个 placeholder Replay 每次分配。
 - **取消后不得继续把 pending 句柄作为命令目标**：immediate 与 deferred 都适用。非法序列在校验/消费边界被拒绝是允许的，不承诺各入口以相同方式容错，也不为它增加热路径跟踪。`Create → Destroy → Destroy → Snapshot().Validate()` 的 released-entity 异常已按此契约排除为非 bug，见 `kb-code-review-findings.md`。
 - **deferred 的当前容忍不是通用 no-op 保证**：`CommandStream.Destroy` 的 `else if (!entity.IsPlaceholder)` 阻止未知/已取消 placeholder 入队；`KnownLimitationTests.Deferred_destroy_twice_on_same_placeholder_cancels_cleanly` 保留这个历史 guard 的见证，不据此要求 immediate 非法输入也被接受。旧层级/并行录制解析路径已退役。

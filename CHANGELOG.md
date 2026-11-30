@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Faster rollback capture that stays allocation-free:** `CaptureState()` now copies only live rows instead of each archetype's full capacity, so an archetype that once grew large (including chunked storage with spare segments) no longer makes every capture pay for its peak size. `RestoreState()` no longer rescans the slot table. Two steady-state allocations are fixed: a capture when an archetype switches between empty and non-empty, and the first placeholder `Replay` after a `RestoreState()`. Restored state and public API are unchanged. Measure with `tools/perf/RollbackState.Perf`.
 - **Clear error for a missing component on `Get`/`GetRef`:** `World.Get<T>` and `World.GetRef<T>` on a live entity without `T` now throw `InvalidOperationException` naming the entity and the component type, the same error `World.Set<T>` already raises. They used to throw a bare `IndexOutOfRangeException`. Callers that caught `IndexOutOfRangeException` for this case must catch `InvalidOperationException` instead. `EntityAccessor.Get/Set` and `ChunkView.GetSpan` are unchanged.
 
 ## 7.2.0 (2026-10-12)

@@ -947,21 +947,66 @@ internal sealed partial class Archetype
     //  Snapshot/restore helpers (Tier 1 rollback)
     // ──────────────────────────────────────────────
 
-    internal int TotalDataBytes => _data?.Length ?? 0;
-
-    internal void CopyDataTo(byte[] dest) => Array.Copy(_data, dest, _data.Length);
-
-    internal void SetCount(int count) => _count = count;
-
-    internal ref Segment GetSegmentRef(int index) => ref _segments[index];
-
-
-    internal void RebuildFlatEntities()
+    /// <summary>
+    /// Fills <paramref name="offsets"/> with the packed backup layout for
+    /// <paramref name="count"/> rows — each column's rows back to back — and
+    /// returns its total byte size. <see cref="CopyToFlatBackup"/> writes this
+    /// layout and <see cref="RestoreFlatBackup"/> reads it.
+    /// </summary>
+    internal int ComputeFlatBackupLayout(int count, Span<int> offsets)
     {
-        // Bumping the generation invalidates GetEntityStorage's cache; the
-        // next read will rebuild _cachedFlatEntities from current segments.
-        InvalidateFlatEntityCache();
-        AssertSegmentInvariants();
+        var totalBytes = 0;
+        for (var col = 0; col < _elementSizes.Length; col++)
+        {
+            offsets[col] = totalBytes;
+            totalBytes = checked(totalBytes + count * _elementSizes[col]);
+        }
+        return totalBytes;
+    }
+
+    /// <summary>
+    /// Copies the live rows into a packed backup laid out by
+    /// <see cref="ComputeFlatBackupLayout"/> for <see cref="EntityCount"/> rows.
+    /// Dead rows past the count are skipped, so the cost follows live rows,
+    /// not capacity.
+    /// </summary>
+    internal void CopyToFlatBackup(Entity[] entities, byte[] data, ReadOnlySpan<int> offsets)
+    {
+        ref var dataRef = ref MemoryMarshal.GetArrayDataReference(data);
+        if (!IsChunked)
+        {
+            Array.Copy(_entities, entities, _count);
+            ref var srcRef = ref MemoryMarshal.GetArrayDataReference(_data);
+            for (var col = 0; col < _elementSizes.Length; col++)
+            {
+                Unsafe.CopyBlockUnaligned(
+                    ref Unsafe.Add(ref dataRef, offsets[col]),
+                    ref Unsafe.Add(ref srcRef, _columnByteOffsets[col]),
+                    checked((uint)(_count * _elementSizes[col])));
+            }
+            return;
+        }
+
+        // Live rows fill segments front to back, so segment s holds global
+        // rows [s * _segmentCapacity, s * _segmentCapacity + seg.Count).
+        var row = 0;
+        for (var s = 0; s < _segmentCount && row < _count; s++)
+        {
+            ref var seg = ref _segments[s];
+            var rows = seg.Count;
+            Array.Copy(seg.Entities, 0, entities, row, rows);
+            ref var segRef = ref MemoryMarshal.GetArrayDataReference(seg.Data);
+            for (var col = 0; col < _elementSizes.Length; col++)
+            {
+                var elemSize = _elementSizes[col];
+                Unsafe.CopyBlockUnaligned(
+                    ref Unsafe.Add(ref dataRef, offsets[col] + row * elemSize),
+                    ref Unsafe.Add(ref segRef, _columnByteOffsets[col]),
+                    checked((uint)(rows * elemSize)));
+            }
+            row += rows;
+        }
+        Debug.Assert(row == _count, $"Copied {row} rows but the archetype holds {_count}.");
     }
 
     internal void ResetCount()
@@ -976,18 +1021,11 @@ internal sealed partial class Archetype
     }
 
     /// <summary>
-    /// Column byte offsets valid for the current storage layout. Snapshot at
-    /// capture time so a restore can translate across a layout change (e.g.
-    /// promotion from non-chunked to chunked rebases the offsets).
-    /// </summary>
-    internal int[] ColumnByteOffsets => _columnByteOffsets;
-
-    /// <summary>
-    /// Restores entity and component data from a non-chunked flat backup.
-    /// Handles the case where this archetype was promoted to chunked storage
-    /// after the backup was taken: entities and per-column data are split
-    /// across standard segments, translating from <paramref name="srcOffsets"/>
-    /// (backup-time layout) to the current segment-capacity layout.
+    /// Restores <paramref name="count"/> rows from a packed backup written by
+    /// <see cref="CopyToFlatBackup"/>: column <c>c</c>'s rows start at
+    /// <paramref name="srcOffsets"/>[c]. Works for flat and chunked storage,
+    /// including an archetype promoted to chunked after the capture; chunked
+    /// rows are refilled into segments front to back.
     /// </summary>
     internal void RestoreFlatBackup(Entity[] srcEntities, byte[] srcData, int[] srcOffsets, int count)
     {

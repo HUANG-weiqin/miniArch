@@ -2,7 +2,7 @@
 title: Performance Harnesses Disambiguation
 module: Meta
 description: Matrix of the performance harnesses in miniArch — what each measures, current baselines, and which one is the regression gate
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 # Performance Harnesses Disambiguation
 
@@ -23,6 +23,7 @@ miniArch 有 **多套性能测试工具**，以下矩阵记录主要工具。它
 | **WatchApi.Perf** | `tools/perf/WatchApi.Perf` | Watch API 专项：ChangeWatch/Projected/TransitionWatch 秒级吞吐、steady-state allocation、发布验证 | ops/s | 见 `kb-change-tracking.md` WatchApi.Perf 段 | ❌ API 发布/优化验证 | `kb-change-tracking.md` |
 | **ComponentBucketIndex.Perf** | `tools/perf/ComponentBucketIndex.Perf` | ComponentBucketQuery 与直接 scan / 手动全量建桶的 Count、Read、Write、freshness 对比 | rounds/s、B/round | 见 `kb-component-bucket-index-mvp-report.md` | ❌ API 专项证明 | `kb-component-bucket-index-mvp-report.md` |
 | **DestroyMany.Perf** | `tools/perf/DestroyMany.Perf` | `Destroy(ReadOnlySpan<Entity>)` / `Destroy(query)` / `Clear(query)` vs guarded `for Destroy`，稳态吞吐 + steady-state alloc + threshold sweep + correctness verify | speedup / us/op | 2026-07-10 稳态：full dense 1.9×；query 2.3×；Clear 4.0×；sweep crossover ≈30%（cascade 场景随层级退役删除）。现行验收：Query 两场景 ≥1.20×；full 与 R/M ≥50% 冷 span 共用 ≥0.65× 底线（见 `kb-safety-proof.md`） | ❌ API 专项证明 | `kb-core-ecs.md` |
+| **RollbackState.Perf** | `tools/perf/RollbackState.Perf` | `CaptureState` / `CaptureState+RestoreState` 每帧耗时（7 次取最小）与每帧分配；场景：steady 1k/100k、flat/chunked 原型峰值后回落、原型每帧空/非空切换、回滚 + placeholder Replay | us/frame、B/frame | 2026-11-30 改后：steady 1k 1.1/2.2；steady 100k 88/176；flat 峰值 30/51；chunked 峰值 191/418（capture / capture+restore µs）。耗时仅看趋势 | ⚠️ 分配门：任一场景稳态分配 >0 则退出码 1；耗时不设门 | `kb-snapshot-persistence.md` |
 | **QueryPlan.ValueLab** | `tools/perf/QueryPlan.ValueLab` | 同语义投影、批量聚合、Top-K、逻辑 key 关联的手写候选策略；含每操作索引重建与输出，不含语言编译 | us/op、B/op | 见价值报告，非固定回归 baseline | ❌ 语言价值验证（未实现语言） | `kb-query-language-value.md` |
 
 ## 如何选择
@@ -35,6 +36,7 @@ miniArch 有 **多套性能测试工具**，以下矩阵记录主要工具。它
 ├── 验证 Watch API 吞吐/分配发布状态 → WatchApi.Perf
 ├── 验证 ComponentBucketQuery 的 scan/建桶性能定位 → ComponentBucketIndex.Perf
 ├── 证明 Destroy(ReadOnlySpan<Entity>)/Destroy(query) 快于 guarded for Destroy → DestroyMany.Perf
+├── 改动 CaptureState/RestoreState 或回滚相关存储 → RollbackState.Perf（Hero 不覆盖回滚）
 ├── 判断声明式查询层是否有策略选择价值 → QueryPlan.ValueLab（不是语言性能测试）
 ├── 微观 per-operation 分析 → PipelineBenchmarkTests
 ├── 聚焦 CommandStream 热点定位 → CommandStream.Profile + dotnet-trace
@@ -84,6 +86,9 @@ dotnet run -c Release --project tools/perf/ComponentBucketIndex.Perf
 
 # Destroy(ReadOnlySpan<Entity>) / Destroy(query) API 专项证明（内置 correctness verify）
 dotnet run -c Release --project tools/perf/DestroyMany.Perf
+
+# CaptureState/RestoreState 回滚耗时 + 稳态分配门（任一场景分配 >0 则退出码 1）
+dotnet run -c Release --project tools/perf/RollbackState.Perf
 
 # 声明式查询层价值验证（手写候选策略，不是语言实现）
 dotnet run -c Release --project tools/perf/QueryPlan.ValueLab

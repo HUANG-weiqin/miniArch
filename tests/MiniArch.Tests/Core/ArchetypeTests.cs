@@ -1553,22 +1553,11 @@ public sealed class ArchetypeTests
         }
         Assert.False(srcArch.IsChunked);
 
-        // Copy the flat backup data
-        var backupEntities = srcArch.GetEntities().ToArray();
-        var backupData = new byte[20 * 1024]; // Component1024 = 1024 bytes each
-        // Use reflection to access internal _data... can't do that easily.
-        // Instead, we capture from the archetype: get column byte range
-        var colOffset = srcArch.ColumnByteOffsets[0];
-        // Copy directly from the flat buffer. Use ReadComponentRaw via a byte buffer
-        var buf = new byte[20 * 1024];
-        unsafe
-        {
-            fixed (byte* ptr = buf)
-            {
-                for (var i = 0; i < 20; i++)
-                    srcArch.ReadComponentRaw(0, i, ptr + i * 1024);
-            }
-        }
+        // Capture the packed backup the way CaptureState does.
+        var offsets = new int[1];
+        var buf = new byte[srcArch.ComputeFlatBackupLayout(20, offsets)];
+        var backupEntities = new Entity[20];
+        srcArch.CopyToFlatBackup(backupEntities, buf, offsets);
 
         // Create chunked destination archetype with larger entity count
         var dstArch = new Archetype(sig, [typeof(Component1024)], capacity: 4);
@@ -1583,7 +1572,7 @@ public sealed class ArchetypeTests
         Assert.Equal(50, dstArch.EntityCount);
 
         // Restore the smaller backup (20 entities) into the larger chunked archetype
-        dstArch.RestoreFlatBackup(backupEntities, buf, srcArch.ColumnByteOffsets, 20);
+        dstArch.RestoreFlatBackup(backupEntities, buf, offsets, 20);
 
         Assert.Equal(20, dstArch.EntityCount);
         // RestoreFlatBackup bumps generation, so GetEntities rebuilds cache
@@ -1758,7 +1747,7 @@ public sealed class ArchetypeTests
         var comp = registry.GetOrCreate<Component1024>();
         var sig = new Signature(comp);
 
-        // Create source (flat, to be our backup)
+        // Source grows past one segment, so capture exercises the chunked path.
         var src = new Archetype(sig, [typeof(Component1024)], capacity: 4);
         for (var i = 0; i < 5000; i++)
         {
@@ -1766,18 +1755,13 @@ public sealed class ArchetypeTests
             var row = src.AddEntity(e);
             src.SetComponentAtTyped(0, row, new Component1024 { Value = i * 10 });
         }
+        Assert.True(src.IsChunked);
 
-        // Read backup data
-        var backupEntities = src.GetEntities().ToArray();
-        var buf = new byte[5000 * 1024];
-        unsafe
-        {
-            fixed (byte* ptr = buf)
-            {
-                for (var i = 0; i < 5000; i++)
-                    src.ReadComponentRaw(0, i, ptr + i * 1024);
-            }
-        }
+        // Capture the packed backup the way CaptureState does.
+        var offsets = new int[1];
+        var buf = new byte[src.ComputeFlatBackupLayout(5000, offsets)];
+        var backupEntities = new Entity[5000];
+        src.CopyToFlatBackup(backupEntities, buf, offsets);
 
         // Create small chunked destination
         var dst = new Archetype(sig, [typeof(Component1024)], capacity: 4);
@@ -1786,7 +1770,7 @@ public sealed class ArchetypeTests
         Assert.Equal(1, dst.SegmentCount);
 
         // Restore 5000 entities into it — must GrowChunked
-        dst.RestoreFlatBackup(backupEntities, buf, src.ColumnByteOffsets, 5000);
+        dst.RestoreFlatBackup(backupEntities, buf, offsets, 5000);
         Assert.Equal(5000, dst.EntityCount);
         Assert.True(dst.SegmentCount > 2);
 

@@ -2,7 +2,7 @@
 title: 设计决策总纲 — 为什么是这样而不是那样
 module: Meta
 description: 集中解释 miniArch 每个子系统的设计选择、被拒绝的替代方案及其原因，以及常见"优化提案"为什么是误判。新人必读，读完这个再碰代码。
-updated: 2026-11-07
+updated: 2026-11-30
 ---
 # 设计决策总纲
 
@@ -334,7 +334,7 @@ HeroComing.Perf 真实场景也验证过：把同一机制试套到 `CollisionSy
 3. 单一写入通道：直写 span 需要写屏障（写意图 API，或 chunk 级 before-image）。
 4. 时间线 epoch：handle 持有方能检测到回退；不再依赖 version 单调性做惰性失效。（2026-10-10 已有帧级实现：`World.CommandTimeline` + `CommandStream.ThrowIfStaleFrame`；非 CommandStream 的持有方仍无守卫。）
 
-**替代方向**：如果目标只是"回滚代价与变更量成正比"，改动更小的做法是把存储改成定长页，按 epoch 写时复制、首次写入时保存页的 before-image（相当于增量版 `CaptureState`）。这一个机制同时覆盖直写、批量优化和物理布局，字节级恢复也满足现有确定性契约。前提是先证明目标 workload 每帧的脏数据远小于 World：移动类系统每帧改写大部分 Position 时，现有 `CaptureState` 的整块 memcpy 已接近最优。
+**替代方向**：如果目标只是"回滚代价与变更量成正比"，改动更小的做法是把存储改成定长页，按 epoch 写时复制、首次写入时保存页的 before-image（相当于增量版 `CaptureState`）。这一个机制同时覆盖直写、批量优化和物理布局，字节级恢复也满足现有确定性契约。前提是先证明目标 workload 每帧的脏数据远小于 World：移动类系统每帧改写大部分 Position 时，现有 `CaptureState` 的整块 memcpy 已接近最优——**前提是拷贝量 ≈ 活数据**。2026-11-30 前这个前提不成立：`CaptureState` 按容量拷贝（flat 整块 `_data`、chunked 每段完整 `Entities/Data` 含尾部空段），而 Restore 只读前 `count` 行，原型容量又从不收缩。同日已改为只拷活行的 packed backup（见 §4 与 `kb-code-review-findings.md` 2026-11-30 条）；剩余成本主要是 O(slot) 的 records 拷贝。
 
 **当前做法**：回滚用 `CaptureState/RestoreState`（见 `kb-snapshot-persistence.md`），并遵守 CommandStream 排空合同。
 
@@ -347,6 +347,16 @@ HeroComing.Perf 真实场景也验证过：把同一机制试套到 `CollisionSy
 - O4（FrozenState 字段对调）→ 已完成。`FrozenState` 是被整体换出/回收的引用对象；`SwapOutState` 做单次对象引用交换，不再逐字段 swap，消除了字段漏交换这类 bug。
 - O1/O3/O5 → 已评估，不值得做（见 §3.1、§3.6、§3.8）
 - O2 → 已有每 World Create archetype 缓存 + edge cache 解决（见 §3.7）
+
+**2026-11-30 审阅：有测量证据的候选**（都动 `src/MiniArch`，实施前须跑 Hero 门禁；Checksum/chunked query 不在 Hero 覆盖内，需另补基准。回滚两行已实施，用 `tools/perf/RollbackState.Perf` 度量）：
+
+| 候选 | 证据（scratch probe，Release，本机噪声约 ±30%） | 约束检查 |
+|---|---|---|
+| ✅ 已实施：`CaptureState` 只拷活行（flat 与 chunked 统一为一种 packed backup） | `RollbackState.Perf` 改前→改后 capture µs：steady 100k 168→88；flat 原型峰值 60k 后 1k 活 86→30；chunked 原型峰值 400k 后 1k 活 1311→191。steady 1k 不变（1.1） | 死行不可观察；与 canonical 字节无关 |
+| ✅ 已实施：`RestoreState` 去掉 `RecalculateReservedCount()`，直接置 0 | 与上行合计 capture+restore：steady 100k 310→176 µs；chunked 峰值场景 1847→418 µs | 见 `kb-code-review-findings.md` 非 bug 表 |
+| 删除 chunked 平坦实体缓存（`_cachedFlatEntities` + generation + 锁），实体枚举改按段（QueryCache 已有每段 ChunkView） | 1M 实体 chunked 原型每帧 1 次 Create+Destroy 后 `foreach (var e in query)`：1582 µs vs 静态 939 µs；按 chunk 遍历稳定约 430 µs | 段顺序 = 缓存拼接顺序，Query 顺序契约不变；同时删掉一份派生状态与并行发布锁 |
+| Checksum/CanonicalChecksum/Save 外包缓冲 sink（每 16 KB 调一次 `AppendData`/`Write`） | 10K 实体：CanonicalChecksum 3.8 → 1.35 ms，Checksum 3.3 → 0.95 ms；三种输出 SHA256 逐字节一致 | 不碰 `BuildCanonicalLayout` |
+| `FrameDelta.Validate` 复用集合（现每次 new 4 个 `HashSet<Entity>` + 每 Create 一个 `HashSet<int>`） | 8 op 每次 1.8 KB，512 op 每次约 91 KB；复用后 0 B | 无回调、不重入 |
 
 当前明确残留是 Replay 无通用事务回滚；它是接受的 P2 边界，不应被文档成“已完全修复”。后续优化仍必须按 workload 重新举证，不能把本页历史拒绝当永久真理。
 
