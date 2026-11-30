@@ -20,6 +20,16 @@ public sealed class PublicApiSentinelTests
         Assert.Equal(expected, actual);
     }
 
+    // Every .ctor carries the specialname flag; filtering on IsSpecialName dropped all
+    // constructors, so a changed World/CommandStream constructor never failed the sentinel.
+    [Fact]
+    public void BUG_PublicApi_surface_records_public_constructors()
+    {
+        string surface = GetPublicApiString();
+        Assert.Contains("Constructor: World(", surface);
+        Assert.Contains("Constructor: CommandStream(", surface);
+    }
+
     private static string GetPublicApiString()
     {
         var lines = new List<string>();
@@ -59,8 +69,7 @@ public sealed class PublicApiSentinelTests
         lines.Add(typeLine);
 
         // Constructors
-        var constructors = type.GetConstructors(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static)
-            .Where(c => !c.IsSpecialName)
+        var constructors = type.GetConstructors(BindingFlags.Public | BindingFlags.Instance)
             .OrderBy(c => GetConstructorDisplay(c), StringComparer.Ordinal);
         foreach (var ctor in constructors)
         {
@@ -69,7 +78,7 @@ public sealed class PublicApiSentinelTests
 
         // Methods (excluding property/event accessors)
         var methods = type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
-            .Where(m => !m.IsSpecialName && !m.IsConstructor)
+            .Where(m => !m.IsSpecialName)
             .OrderBy(m => GetMethodDisplay(m), StringComparer.Ordinal);
         foreach (var method in methods)
         {
@@ -161,82 +170,32 @@ public sealed class PublicApiSentinelTests
         return interfaces.Length > 0 ? string.Join(", ", interfaces) : string.Empty;
     }
 
-    private static string GetGenericConstraintsDisplay(Type type)
-    {
-        if (!type.IsGenericTypeDefinition)
-            return string.Empty;
+    private static string GetGenericConstraintsDisplay(Type type) =>
+        type.IsGenericTypeDefinition ? FormatConstraints(type.GetGenericArguments()) : string.Empty;
 
-        var args = type.GetGenericArguments();
+    private static string GetGenericConstraintsDisplay(MethodInfo method) =>
+        method.IsGenericMethodDefinition ? FormatConstraints(method.GetGenericArguments()) : string.Empty;
+
+    private static string FormatConstraints(Type[] args)
+    {
         var constraints = new List<string>();
         foreach (var arg in args)
         {
             var constraintList = new List<string>();
             var attrs = arg.GenericParameterAttributes;
-            
+
             if ((attrs & GenericParameterAttributes.NotNullableValueTypeConstraint) != 0)
                 constraintList.Add("struct");
             else if ((attrs & GenericParameterAttributes.ReferenceTypeConstraint) != 0)
-            {
-                if ((attrs & GenericParameterAttributes.DefaultConstructorConstraint) != 0)
-                    constraintList.Add("class");
-                else
-                    constraintList.Add("class");
-            }
-            
-            if ((attrs & GenericParameterAttributes.DefaultConstructorConstraint) != 0 && 
+                constraintList.Add("class");
+
+            if ((attrs & GenericParameterAttributes.DefaultConstructorConstraint) != 0 &&
                 (attrs & GenericParameterAttributes.NotNullableValueTypeConstraint) == 0)
             {
                 constraintList.Add("new()");
             }
 
-            var typeConstraints = arg.GetGenericParameterConstraints()
-                .Select(c => FormatType(c))
-                .Where(c => c != null)
-                .ToArray();
-            constraintList.AddRange(typeConstraints);
-
-            if (constraintList.Count > 0)
-            {
-                constraints.Add($"{FormatType(arg)} : {string.Join(", ", constraintList)}");
-            }
-        }
-
-        return constraints.Count > 0 ? $"where {string.Join(", ", constraints)}" : string.Empty;
-    }
-
-    private static string GetGenericConstraintsDisplay(MethodInfo method)
-    {
-        if (!method.IsGenericMethodDefinition)
-            return string.Empty;
-
-        var args = method.GetGenericArguments();
-        var constraints = new List<string>();
-        foreach (var arg in args)
-        {
-            var constraintList = new List<string>();
-            var attrs = arg.GenericParameterAttributes;
-            
-            if ((attrs & GenericParameterAttributes.NotNullableValueTypeConstraint) != 0)
-                constraintList.Add("struct");
-            else if ((attrs & GenericParameterAttributes.ReferenceTypeConstraint) != 0)
-            {
-                if ((attrs & GenericParameterAttributes.DefaultConstructorConstraint) != 0)
-                    constraintList.Add("class");
-                else
-                    constraintList.Add("class");
-            }
-            
-            if ((attrs & GenericParameterAttributes.DefaultConstructorConstraint) != 0 && 
-                (attrs & GenericParameterAttributes.NotNullableValueTypeConstraint) == 0)
-            {
-                constraintList.Add("new()");
-            }
-
-            var typeConstraints = arg.GetGenericParameterConstraints()
-                .Select(c => FormatType(c))
-                .Where(c => c != null)
-                .ToArray();
-            constraintList.AddRange(typeConstraints);
+            constraintList.AddRange(arg.GetGenericParameterConstraints().Select(FormatType));
 
             if (constraintList.Count > 0)
             {
@@ -251,8 +210,6 @@ public sealed class PublicApiSentinelTests
     {
         if (type is null)
             return "?";
-        if (type == null)
-            return "null";
 
         // Handle generic parameters
         if (type.IsGenericParameter)
