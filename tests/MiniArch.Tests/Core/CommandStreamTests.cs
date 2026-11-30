@@ -3389,6 +3389,47 @@ public sealed class DeferredCreateTests
     }
 
     [Fact]
+    public void Contract_replay_resolves_entity_fields_in_target_cells_for_create_add_and_set()
+    {
+        // Replay copies each payload into the target cell and resolves the
+        // placeholder there; the shared delta bytes never change, so worlds
+        // with different allocators each get their own ids.
+        using var host = new World();
+        var addOwner = host.Create(new Health(1));
+        var setOwner = host.Create(new Linked(0, addOwner));
+        using var worldA = WorldClone.Clone(host);
+        using var worldB = WorldClone.Clone(host);
+        worldB.Create(new Health(99)); // B's next fresh id differs from A's
+
+        var stream = MakeStream(host);
+        var target = stream.Create();
+        stream.Add(target, new Health(10));
+        var created = stream.Create();
+        stream.Add(created, new Linked(1, target));
+        stream.Add(addOwner, new Linked(2, target)); // Add moves addOwner to a new archetype
+        stream.Set(setOwner, new Linked(3, target));
+        var delta = stream.Snapshot();
+        stream.Clear();
+        var wire = delta.AsSpan().ToArray();
+
+        var resolvedTargets = new List<Entity>();
+        foreach (var world in new[] { worldA, worldB })
+        {
+            new CommandStream(world).Replay(delta);
+            Assert.Equal(wire, delta.AsSpan().ToArray());
+
+            Assert.True(world.TryResolvePlaceholder(target, out var realTarget));
+            Assert.True(world.TryResolvePlaceholder(created, out var realCreated));
+            Assert.Equal(new Linked(1, realTarget), world.Get<Linked>(realCreated));
+            Assert.Equal(new Linked(2, realTarget), world.Get<Linked>(addOwner));
+            Assert.Equal(new Linked(3, realTarget), world.Get<Linked>(setOwner));
+            resolvedTargets.Add(realTarget);
+        }
+
+        Assert.NotEqual(resolvedTargets[0], resolvedTargets[1]);
+    }
+
+    [Fact]
     public void BUG_Submit_rejects_cancelled_embedded_placeholder_before_allocator_mutation()
     {
         var world = new World();
