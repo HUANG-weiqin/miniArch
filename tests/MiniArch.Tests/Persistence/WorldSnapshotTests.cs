@@ -124,7 +124,7 @@ public sealed class WorldSnapshotTests
             "Q1JBTQUAAAAIAAAAAgAAAAAAAAABAAAAAAAAAAIAAAABAAAAAAAAAAIAAAAAAAAAAQAAAAAAAAAZ/hEo");
         using var world = new World(chunkCapacity: 8);
 
-        new CommandStream(world).Replay(FrameDelta.FromWire(wire));
+        new CommandStream(world).Replay(TestDelta.FromWire(wire));
 
         Assert.Equal(expected, SaveToBytes(world));
         Assert.Equal(new Entity(2, 1), world.CreateEmpty());

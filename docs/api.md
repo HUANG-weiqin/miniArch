@@ -334,7 +334,6 @@ it cannot be stored as an ECS component.
 | `IsEmpty` | Whether the delta has no entries |
 | `AsSpan()` | Expose the packed wire bytes without copying |
 | `Deserialize(ReadOnlySpan<byte>)` | Validate and copy wire bytes into a reusable delta |
-| `FromWire(ReadOnlySpan<byte>)` | Allocate a delta from wire bytes |
 | `Validate()` | Validate an untrusted delta's internal state machine and payloads |
 
 ---

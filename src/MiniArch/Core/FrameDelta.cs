@@ -172,22 +172,6 @@ public sealed class FrameDelta
         _opCount = computedOpCount;
     }
 
-    /// <summary>
-    /// Creates a new <see cref="FrameDelta"/> from wire bytes.
-    /// Convenience one-shot allocation entry point; prefer reusing a
-    /// <see cref="FrameDelta"/> instance with <see cref="Deserialize"/>
-    /// on hot paths to avoid per-call allocation.
-    /// </summary>
-    /// <remarks>
-    /// The returned delta owns its data independently of <paramref name="wire"/>.
-    /// </remarks>
-    public static FrameDelta FromWire(ReadOnlySpan<byte> wire)
-    {
-        var delta = new FrameDelta();
-        delta.Deserialize(wire);
-        return delta;
-    }
-
     // ── Validation (defense-in-depth for untrusted deltas) ─────────────
 
     /// <summary>

@@ -110,3 +110,15 @@ internal static class FrameDeltaTestExtensions
     public static List<Entity> DestroyedEntities(this FrameDelta delta) => Parse(delta).Destroyed;
     public static List<Entity> ReleasedEntities(this FrameDelta delta) => Parse(delta).Released;
 }
+
+/// <summary>Test-only shorthands for building a <see cref="FrameDelta"/>.</summary>
+internal static class TestDelta
+{
+    /// <summary>Allocates a delta and deserializes <paramref name="wire"/> into it.</summary>
+    public static FrameDelta FromWire(ReadOnlySpan<byte> wire)
+    {
+        var delta = new FrameDelta();
+        delta.Deserialize(wire);
+        return delta;
+    }
+}

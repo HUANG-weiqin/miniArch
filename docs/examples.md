@@ -762,8 +762,9 @@ sourceStream.Clear();
 var wireBytes = delta.AsSpan();
 
 // ── Consumer side (potentially untrusted source) ──────────────────────
-// 1. Deserialize from wire bytes
-var received = FrameDelta.FromWire(wireBytes);
+// 1. Deserialize from wire bytes (reuse one FrameDelta across frames)
+var received = new FrameDelta();
+received.Deserialize(wireBytes);
 
 // 2. Validate structural integrity (safe for untrusted deltas)
 received.Validate();

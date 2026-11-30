@@ -56,7 +56,6 @@ struct: MiniArch.Core.EntitySlot
 class: MiniArch.Core.FrameDelta
   Method: AsSpan() -> System.ReadOnlySpan<System.Byte>
   Method: Deserialize(System.ReadOnlySpan<System.Byte> wire) -> System.Void
-  Method: FromWire(System.ReadOnlySpan<System.Byte> wire) -> MiniArch.Core.FrameDelta
   Method: HasEntity(MiniArch.Entity entity) -> System.Boolean
   Method: Validate() -> System.Void
   Property: DeltaCount -> System.Int32 [get; ]

@@ -4,6 +4,7 @@ using System.IO.Hashing;
 using System.Text;
 using MiniArch;
 using MiniArch.Core;
+using MiniArch.Tests.Core.TestSupport;
 
 namespace MiniArchTests.Core;
 
@@ -81,7 +82,7 @@ public sealed class HardeningEdgeCaseTests
     ///       Entity ID encodes uint.MaxValue → ReadVarint reads -1 → throws.
     /// </summary>
     [Fact]
-    public void FromWire_rejects_entity_id_exceeding_int_maxvalue()
+    public void Deserialize_rejects_entity_id_exceeding_int_maxvalue()
     {
         // LEB128 of 0xFFFFFFFF = FF FF FF FF 0F
         var wire = new byte[]
@@ -91,7 +92,7 @@ public sealed class HardeningEdgeCaseTests
             0x01                            // version = 1
         };
 
-        var ex = Assert.Throws<InvalidOperationException>(() => FrameDelta.FromWire(wire));
+        var ex = Assert.Throws<InvalidOperationException>(() => TestDelta.FromWire(wire));
         Assert.Contains("exceeds int.MaxValue", ex.Message);
     }
 
@@ -105,7 +106,7 @@ public sealed class HardeningEdgeCaseTests
     ///       Entity ID encodes int.MaxValue (2147483647) → passes ≤int.MaxValue check.
     /// </summary>
     [Fact]
-    public void FromWire_accepts_entity_id_at_int_maxvalue_boundary()
+    public void Deserialize_accepts_entity_id_at_int_maxvalue_boundary()
     {
         // LEB128 of 0x7FFFFFFF = FF FF FF FF 07
         var wire = new byte[]
@@ -116,7 +117,7 @@ public sealed class HardeningEdgeCaseTests
         };
 
         // Should not throw — exact boundary value is valid.
-        var delta = FrameDelta.FromWire(wire);
+        var delta = TestDelta.FromWire(wire);
         Assert.False(delta.IsEmpty);
         Assert.True(delta.DeltaCount >= 1);
     }
@@ -128,7 +129,7 @@ public sealed class HardeningEdgeCaseTests
     /// Wire: [Set=0x07] [Entity(0,1)] [type=0x00] [size=uint.MaxValue]
     /// </summary>
     [Fact]
-    public void FromWire_rejects_component_size_exceeding_int_maxvalue()
+    public void Deserialize_rejects_component_size_exceeding_int_maxvalue()
     {
         var wire = new byte[]
         {
@@ -138,7 +139,7 @@ public sealed class HardeningEdgeCaseTests
             0xFF, 0xFF, 0xFF, 0xFF, 0x0F     // size = uint.MaxValue
         };
 
-        var ex = Assert.Throws<InvalidOperationException>(() => FrameDelta.FromWire(wire));
+        var ex = Assert.Throws<InvalidOperationException>(() => TestDelta.FromWire(wire));
         Assert.Contains("exceeds int.MaxValue", ex.Message);
     }
 
@@ -162,7 +163,7 @@ public sealed class HardeningEdgeCaseTests
         buf.AddRange(V(bigId));
         buf.AddRange(V(1));
 
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
 
         var world = new World();
         // The Reserve op fails because no slot at id=100M exists.
@@ -194,7 +195,7 @@ public sealed class HardeningEdgeCaseTests
         buf.AddRange(V(hugeId));
         buf.AddRange(V(1)); // version
         buf.Add(0x00);      // compCount = 0 (empty entity)
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
 
         var ex = Assert.Throws<InvalidOperationException>(() => delta.Validate());
         Assert.Contains("without preceding Reserve", ex.Message);
@@ -220,7 +221,7 @@ public sealed class HardeningEdgeCaseTests
         buf.AddRange(V(hugeId));
         buf.AddRange(V(1));
         buf.Add(0x00); // compCount = 0
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
 
         var world = new World();
         // No OOM, but the Create crashes because _records was never grown to 100M.
@@ -239,7 +240,7 @@ public sealed class HardeningEdgeCaseTests
     [Fact]
     public void Replay_create_small_entity_without_validate_creates_ghost()
     {
-        var delta = FrameDelta.FromWire([(byte)DeltaOpKind.Create, 0x01, 0x01, 0x00]);
+        var delta = TestDelta.FromWire([(byte)DeltaOpKind.Create, 0x01, 0x01, 0x00]);
         // Create(Entity(0, 1), compCount = 0) — small ID, fits in _records.
 
         var world = new World();
@@ -274,7 +275,7 @@ public sealed class HardeningEdgeCaseTests
         buf.AddRange(V(1));
         buf.Add(0x00);
 
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
         delta.Validate(); // passes: Reserve+Create is a valid state machine
 
         var world = new World();

@@ -1,5 +1,6 @@
 using MiniArch;
 using MiniArch.Core;
+using MiniArch.Tests.Core.TestSupport;
 
 namespace MiniArchTests.Core;
 
@@ -59,7 +60,7 @@ public sealed class FrameDeltaAttackSurfaceTests
     [Fact]
     public void Validate_rejects_create_without_reserve()
     {
-        var delta = FrameDelta.FromWire([0x03, 0x01, 0x01, 0x00]);
+        var delta = TestDelta.FromWire([0x03, 0x01, 0x01, 0x00]);
 
         var ex = Assert.Throws<InvalidOperationException>(() => delta.Validate());
         Assert.Contains("without preceding Reserve", ex.Message);
@@ -68,7 +69,7 @@ public sealed class FrameDeltaAttackSurfaceTests
     [Fact]
     public void Replay_without_validate_accepts_create_without_reserve_and_leaks_ghost()
     {
-        var delta = FrameDelta.FromWire([0x03, 0x01, 0x01, 0x00]);
+        var delta = TestDelta.FromWire([0x03, 0x01, 0x01, 0x00]);
         var world = new World();
 
         new CommandStream(world).Replay(delta); // no Validate → ghost created
@@ -89,7 +90,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         buf.AddRange([(byte)DeltaOpKind.Reserve, .. Enc(new Entity(0, 1))]);
         buf.AddRange([(byte)DeltaOpKind.Create, .. Enc(new Entity(0, 1)), 0x00]);
         buf.AddRange([(byte)DeltaOpKind.Create, .. Enc(new Entity(0, 1)), 0x00]);
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
 
         var ex = Assert.Throws<InvalidOperationException>(() => delta.Validate());
         Assert.Contains("without preceding Reserve", ex.Message);
@@ -102,7 +103,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         buf.AddRange([(byte)DeltaOpKind.Reserve, .. Enc(new Entity(0, 1))]);
         buf.AddRange([(byte)DeltaOpKind.Create, .. Enc(new Entity(0, 1)), 0x00]);
         buf.AddRange([(byte)DeltaOpKind.Create, .. Enc(new Entity(0, 1)), 0x00]);
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
         var world = new World();
 
         new CommandStream(world).Replay(delta); // no Validate → duplicate row leaked
@@ -121,7 +122,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         // Validate() only checks delta structure, not world allocator state.
         // Replay owns that boundary and must reject incompatibility atomically.
         var entity = new Entity(5, 1);
-        var delta = FrameDelta.FromWire([
+        var delta = TestDelta.FromWire([
             (byte)DeltaOpKind.Reserve, .. Enc(entity),
             (byte)DeltaOpKind.Create, .. Enc(entity), 0x00]);
         delta.Validate(); // passes —delta structure is fine
@@ -227,7 +228,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         buf.AddRange(V(healthType)); buf.AddRange(V(4)); buf.AddRange(System.BitConverter.GetBytes(1));
         buf.AddRange(V(healthType)); buf.AddRange(V(4)); buf.AddRange(System.BitConverter.GetBytes(100));
 
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
 
         var ex = Assert.Throws<InvalidOperationException>(() => delta.Validate());
         Assert.Contains("Duplicate component type", ex.Message);
@@ -245,7 +246,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         buf.AddRange(V(healthType)); buf.AddRange(V(4)); buf.AddRange(System.BitConverter.GetBytes(1));
         buf.AddRange(V(healthType)); buf.AddRange(V(4)); buf.AddRange(System.BitConverter.GetBytes(100));
 
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
         var world = new World();
 
         new CommandStream(world).Replay(delta); // no Validate → last write wins
@@ -268,7 +269,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         buf.AddRange([(byte)DeltaOpKind.Reserve, .. Enc(new Entity(0, 1))]);
         buf.AddRange([(byte)DeltaOpKind.Release, .. Enc(new Entity(0, 1))]);
         buf.AddRange([(byte)DeltaOpKind.Create, .. Enc(new Entity(0, 1)), 0x00]);
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
 
         var ex = Assert.Throws<InvalidOperationException>(() => delta.Validate());
         Assert.Contains("without preceding Reserve", ex.Message);
@@ -283,7 +284,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         buf.AddRange([(byte)DeltaOpKind.Reserve, .. Enc(new Entity(0, 1))]);
         buf.AddRange([(byte)DeltaOpKind.Create, .. Enc(new Entity(0, 1)), 0x00]);
         buf.AddRange([(byte)DeltaOpKind.Release, .. Enc(new Entity(0, 1))]);
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
 
         var ex = Assert.Throws<InvalidOperationException>(() => delta.Validate());
         Assert.Contains("without preceding Reserve", ex.Message);
@@ -293,7 +294,7 @@ public sealed class FrameDeltaAttackSurfaceTests
     public void Validate_rejects_release_without_reserve()
     {
         // Release(0,1) without Reserve
-        var delta = FrameDelta.FromWire([(byte)DeltaOpKind.Release, 0x00, 0x01]);
+        var delta = TestDelta.FromWire([(byte)DeltaOpKind.Release, 0x00, 0x01]);
 
         var ex = Assert.Throws<InvalidOperationException>(() => delta.Validate());
         Assert.Contains("without preceding Reserve", ex.Message);
@@ -302,7 +303,7 @@ public sealed class FrameDeltaAttackSurfaceTests
     [Fact]
     public void BUG_Validate_rejects_unterminated_reservation()
     {
-        var delta = FrameDelta.FromWire([(byte)DeltaOpKind.Reserve, .. Enc(new Entity(0, 1))]);
+        var delta = TestDelta.FromWire([(byte)DeltaOpKind.Reserve, .. Enc(new Entity(0, 1))]);
 
         var ex = Assert.Throws<InvalidOperationException>(() => delta.Validate());
         Assert.Contains("terminal", ex.Message);
@@ -320,7 +321,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         buf.AddRange(V(8));
         buf.AddRange(new byte[8]);
         buf.AddRange([(byte)DeltaOpKind.Create, .. Enc(placeholder), 0x00]);
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
 
         var ex = Assert.Throws<InvalidOperationException>(() => delta.Validate());
         Assert.Contains("before Create", ex.Message);
@@ -355,7 +356,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         else if (followingOp == (byte)DeltaOpKind.Remove)
             buf.AddRange(V(healthType));
 
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
         var before = world.CanonicalChecksum();
         var ex = Assert.Throws<InvalidOperationException>(() => delta.Validate());
         Assert.Contains("destroyed entity", ex.Message);
@@ -375,7 +376,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         var local = stream.Snapshot();
         Assert.Equal(2, local.DeltaCount);
         local.Validate();
-        var imported = FrameDelta.FromWire(local.AsSpan());
+        var imported = TestDelta.FromWire(local.AsSpan());
         imported.Validate();
 
         stream.Replay(local);
@@ -392,7 +393,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         var old = world.Create(new Health(1));
         var recycled = new Entity(old.Id, old.Version + 1);
         var healthType = Component<Health>.ComponentType.Value;
-        var delta = FrameDelta.FromWire([
+        var delta = TestDelta.FromWire([
             (byte)DeltaOpKind.Destroy, .. Enc(old),
             (byte)DeltaOpKind.Reserve, .. Enc(recycled),
             (byte)DeltaOpKind.Create, .. Enc(recycled), 0x00,
@@ -412,7 +413,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         var buf = new System.Collections.Generic.List<byte>();
         buf.AddRange([(byte)DeltaOpKind.Remove, .. Enc(new Entity(0, 1))]);
         buf.AddRange(V(int.MaxValue));
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
 
         var ex = Assert.Throws<InvalidOperationException>(() => delta.Validate());
         Assert.Contains("Unknown component type", ex.Message);
@@ -434,7 +435,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         buf.AddRange(V(linkedType));
         buf.AddRange(V(payloadBytes.Length));
         buf.AddRange(payloadBytes.ToArray());
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
 
         var ex = Assert.Throws<InvalidOperationException>(() => delta.Validate());
         Assert.Contains("embedded placeholder", ex.Message);
@@ -451,13 +452,13 @@ public sealed class FrameDeltaAttackSurfaceTests
         // nor a valid real entity (must be >= 0).
         // Wire: Reserve tag + id=-2 (unsigned LEB128: FE FF FF FF 0F) + ver=0
         // ReadVarint now rejects the negative encoding during Deserialize,
-        // so FromWire itself throws before Validate is called.
+        // so deserialization itself throws before Validate is called.
         var wire = new byte[] {
             (byte)DeltaOpKind.Reserve,
             0xFE, 0xFF, 0xFF, 0xFF, 0x0F,  // id = -2 (unsigned LEB128 of -2 exceeds int.MaxValue)
             0x00                              // version = 0
         };
-        var ex = Assert.Throws<InvalidOperationException>(() => FrameDelta.FromWire(wire));
+        var ex = Assert.Throws<InvalidOperationException>(() => TestDelta.FromWire(wire));
         Assert.Contains("int.MaxValue", ex.Message);
     }
 
@@ -470,7 +471,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         buf.Add((byte)DeltaOpKind.Reserve);
         buf.AddRange(V(0));  // placeholder id: bias -1 → 0
         buf.AddRange(V(hugeSeq));
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
 
         var ex = Assert.Throws<InvalidOperationException>(() => delta.Validate());
         Assert.Contains("exceeds max", ex.Message);
@@ -479,7 +480,7 @@ public sealed class FrameDeltaAttackSurfaceTests
     [Fact]
     public void BUG_Validate_rejects_zero_version_real_entity()
     {
-        var delta = FrameDelta.FromWire([(byte)DeltaOpKind.Destroy, .. Enc(new Entity(0, 0))]);
+        var delta = TestDelta.FromWire([(byte)DeltaOpKind.Destroy, .. Enc(new Entity(0, 0))]);
 
         var ex = Assert.Throws<InvalidOperationException>(() => delta.Validate());
         Assert.Contains("version", ex.Message, StringComparison.OrdinalIgnoreCase);
@@ -498,7 +499,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         buf.Add((byte)DeltaOpKind.Destroy);
         buf.AddRange(V(id));
         buf.AddRange(V(1));
-        var delta = FrameDelta.FromWire(buf.ToArray());
+        var delta = TestDelta.FromWire(buf.ToArray());
 
         // Must not allocate storage for the wire id.
         var world = new World();
@@ -628,7 +629,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         // 0x00 = component type, 0xFF,0xFF,0xFF,0xFF,0x07 = size = int.MaxValue
         var wire = new byte[] { 0x06, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x07 };
 
-        var ex = Record.Exception(() => FrameDelta.FromWire(wire));
+        var ex = Record.Exception(() => TestDelta.FromWire(wire));
         Assert.IsType<InvalidOperationException>(ex);
     }
 }

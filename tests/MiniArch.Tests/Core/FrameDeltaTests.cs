@@ -41,8 +41,8 @@ public sealed class FrameDeltaTests
 
         Assert.Equal(0, after - before);
 
-        // Verify replay behavior matches FromWire.
-        var fromWire = FrameDelta.FromWire(wire.AsSpan());
+        // Verify replay behavior matches a fresh delta.
+        var fromWire = TestDelta.FromWire(wire.AsSpan());
         Assert.Equal(fromWire.DeltaCount, reusable.DeltaCount);
 
         // Both should replay identically.
@@ -56,11 +56,11 @@ public sealed class FrameDeltaTests
     }
 
     // ══════════════════════════════════════════════════════════—
-    // FromWire returns independent owning delta
+    // Deserialize copies the wire into an owning delta
     // ══════════════════════════════════════════════════════════—
 
     [Fact]
-    public void FromWire_returns_independent_delta()
+    public void Deserialize_returns_independent_delta()
     {
         // Build a valid delta.
         var world = new World();
@@ -76,8 +76,9 @@ public sealed class FrameDeltaTests
         var wire = original.AsSpan().ToArray();
         var wireCopy = wire.AsSpan().ToArray(); // preserve expected content
 
-        // Create delta via FromWire.
-        var delta = FrameDelta.FromWire(wire.AsSpan());
+        // Deserialize into a fresh delta.
+        var delta = new FrameDelta();
+        delta.Deserialize(wire.AsSpan());
 
         // Mutate the source byte array.
         for (var i = 0; i < wire.Length; i++)
