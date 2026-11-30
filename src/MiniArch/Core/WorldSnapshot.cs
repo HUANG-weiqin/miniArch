@@ -151,9 +151,9 @@ public static class WorldSnapshot
     private static void WriteCanonicalWorld<TSink>(ref TSink sink, World world)
         where TSink : struct, IByteSink
     {
-        // Validate and sort persisted non-empty archetypes before Save emits
-        // its first byte. The resulting model contains metadata only, never a
-        // materialized snapshot payload.
+        // Validate persisted non-empty archetypes and order their columns and
+        // rows before Save emits its first byte. The resulting model contains
+        // metadata only, never a materialized snapshot payload.
         var layout = BuildCanonicalLayout(world);
 
         WriteInt32(ref sink, Magic);
@@ -206,6 +206,13 @@ public static class WorldSnapshot
         }
     }
 
+    /// <remarks>
+    /// Archetypes keep their <see cref="World.Archetypes"/> order, which
+    /// <c>World.PublishArchetypeSnapshot</c> maintains as the ordinal order of
+    /// each archetype's sorted identity sequence. Schema indices rank those
+    /// same identities, so that order is also the canonical signature order
+    /// Load validates. The v5 format sentinel test pins the resulting bytes.
+    /// </remarks>
     private static CanonicalLayout BuildCanonicalLayout(World world)
     {
         var archetypes = world.Archetypes;
@@ -266,16 +273,13 @@ public static class WorldSnapshot
             canonicalArchetypes[canonicalIndex++] = new CanonicalArchetype(archetype, columns, rows);
         }
 
-        Array.Sort(canonicalArchetypes, static (left, right) => CompareSignatures(left.Columns, right.Columns));
-        for (var index = 1; index < canonicalArchetypes.Length; index++)
-        {
-            if (CompareSignatures(canonicalArchetypes[index - 1].Columns, canonicalArchetypes[index].Columns) == 0)
-                throw new InvalidOperationException("World contains duplicate archetype signatures.");
-        }
-
         return new CanonicalLayout(schemas, canonicalArchetypes);
     }
 
+    /// <remarks>
+    /// Same archetype order as <see cref="BuildCanonicalLayout"/>: the
+    /// <see cref="World.Archetypes"/> order, which already sorts by identity.
+    /// </remarks>
     private static List<CanonicalArchetype> BuildChecksumArchetypes(World world)
     {
         var result = new List<CanonicalArchetype>();
@@ -298,32 +302,7 @@ public static class WorldSnapshot
                 StringComparer.Ordinal.Compare(left.Schema.Plan.Identity, right.Schema.Plan.Identity));
             result.Add(new CanonicalArchetype(archetype, columns, Array.Empty<int>()));
         }
-        result.Sort(static (left, right) => CompareIdentities(left.Columns, right.Columns));
         return result;
-    }
-
-    private static int CompareSignatures(CanonicalColumn[] left, CanonicalColumn[] right)
-    {
-        var length = Math.Min(left.Length, right.Length);
-        for (var index = 0; index < length; index++)
-        {
-            var comparison = left[index].Schema.SchemaIndex.CompareTo(right[index].Schema.SchemaIndex);
-            if (comparison != 0)
-                return comparison;
-        }
-        return left.Length.CompareTo(right.Length);
-    }
-
-    private static int CompareIdentities(CanonicalColumn[] left, CanonicalColumn[] right)
-    {
-        var length = Math.Min(left.Length, right.Length);
-        for (var index = 0; index < length; index++)
-        {
-            var comparison = StringComparer.Ordinal.Compare(left[index].Schema.Plan.Identity, right[index].Schema.Plan.Identity);
-            if (comparison != 0)
-                return comparison;
-        }
-        return left.Length.CompareTo(right.Length);
     }
 
     private static ValidatedSnapshot ValidateCanonicalSnapshot(ReadOnlySpan<byte> payload)
