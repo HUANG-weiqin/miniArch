@@ -596,17 +596,14 @@ public sealed partial class CommandStream
 
     /// <summary>
     /// Resolves an Archetype for a mask+types pair.
-    /// Canonical masks (all IDs &lt; 512) use a small local cache
-    /// (1-slot last + 8-slot LRU) on top of the World-level unified resolver.
-    /// Non-canonical masks bypass the local cache (they are not unique keys
-    /// for the mask alone) and go directly to <see cref="World.GetOrCreateArchetype(ComponentMask, ReadOnlySpan{ComponentType})"/>.
+    /// Canonical masks (all IDs &lt; 512) use a small local cache (1-slot last +
+    /// 8 slots, the slot chosen by mask hash once full) on top of the World-level
+    /// resolver. Non-canonical masks bypass the local cache (they are not unique
+    /// keys for the mask alone) and go directly to <see cref="World.GetOrCreateArchetype(ComponentMask, ReadOnlySpan{ComponentType})"/>.
     /// </summary>
     /// <remarks>
-    /// <b>Synchronization note:</b> <c>_maskCache</c>, <c>_lastMask</c>, and
-    /// <c>_lastMaskArchetype</c> are intentionally unsynchronized.
-    /// This method is only called from the Submit/materialize path
-    /// (<see cref="MaterializeFromBatchBuffer"/>), which is single-threaded
-    /// per <c>World</c>'s threading contract.
+    /// The cache fields are intentionally unsynchronized: only materialization
+    /// calls this, and it is single-threaded per <c>World</c>'s threading contract.
     /// </remarks>
     private Archetype ResolveArchetype(ComponentMask mask, scoped ReadOnlySpan<ComponentType> types)
     {
@@ -619,14 +616,6 @@ public sealed partial class CommandStream
             return _world.GetOrCreateArchetype(Signature.Empty);
 
         // ── Canonical mask: use local cache ──
-        var generation = _world.ArchetypeCacheGeneration;
-        if (_maskCacheGeneration != generation)
-        {
-            _maskCacheGeneration = generation;
-            _maskCacheCount = 0;
-            _lastMaskArchetype = null;
-        }
-
         if (_lastMaskArchetype is { } last && _lastMask.Equals(mask))
             return last;
 
