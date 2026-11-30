@@ -2252,6 +2252,52 @@ public sealed class WorldSnapshotTests
     }
 
     [Fact]
+    public void Schema_import_rejects_malformed_name_lengths_as_invalid_data()
+    {
+        // 0xFF FF FF FF 0F decodes to -1; a fifth byte above 0x0F overflows 32 bits.
+        foreach (var lengthBytes in new[]
+                 {
+                     new byte[] { 0xFF, 0xFF, 0xFF, 0xFF, 0x0F },
+                     new byte[] { 0x80, 0x80, 0x80, 0x80, 0x10 },
+                     new byte[] { 0x80, 0x80 },
+                 })
+        {
+            using var ms = new MemoryStream();
+            using (var writer = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
+            {
+                writer.Write(0x4D435343);
+                writer.Write(1);
+                writer.Write(1);
+                writer.Write(lengthBytes);
+            }
+
+            _ = Assert.Throws<InvalidDataException>(() => ComponentSchema.Import(ms.ToArray()));
+        }
+    }
+
+    [Fact]
+    public void Schema_import_rejects_nullable_and_void_as_invalid_data()
+    {
+        foreach (var type in new[] { typeof(int?), typeof(void) })
+        {
+            var data = BuildComponentSchemaBlob(type.AssemblyQualifiedName!);
+
+            _ = Assert.Throws<InvalidDataException>(() => ComponentSchema.Import(data));
+        }
+    }
+
+    [Fact]
+    public void BUG_schema_import_accepts_a_pointer_field_struct_like_storage()
+    {
+        using (var world = new World())
+            world.Create(new PointerComponent());
+
+        var data = BuildComponentSchemaBlob(typeof(PointerComponent).AssemblyQualifiedName!);
+
+        Assert.Equal([typeof(PointerComponent)], ComponentSchema.Import(data));
+    }
+
+    [Fact]
     public void Snapshot_load_rejects_unsupported_schema_types_as_invalid_data()
     {
         var shape = GetSchemaShape<int>();
