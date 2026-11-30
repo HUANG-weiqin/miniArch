@@ -39,7 +39,7 @@ public readonly struct WorldDigestResult
 
     /// <summary>
     /// Gets a defensive snapshot of non-empty archetype hashes keyed by their
-    /// dense ordinal in signature order: component identities, then entity ids
+    /// dense ordinal in identity order: component identities, then entity ids
     /// and field values in physical row order.
     /// </summary>
     public IReadOnlyDictionary<int, byte[]> PerArchetype => CopyHashes(_perArchetype);

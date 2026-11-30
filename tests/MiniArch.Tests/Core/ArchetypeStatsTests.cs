@@ -1,6 +1,6 @@
 namespace MiniArchTests.Core;
 
-public sealed class WorldStatsTests
+public sealed class ArchetypeStatsTests
 {
     private readonly record struct Position(int X, int Y);
     private readonly record struct Velocity(int Dx, int Dy);

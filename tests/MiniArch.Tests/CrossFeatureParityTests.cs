@@ -131,7 +131,7 @@ public sealed class CrossFeatureParityTests
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // Cell 2: CommandStream + DeferredEntities
+    // Cell 2: CommandStream + deferredEntities
     // ═══════════════════════════════════════════════════════════════
 
     [Fact]
@@ -397,13 +397,13 @@ public sealed class CrossFeatureParityTests
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // Cell 7: DeferredEntities + flat replay
+    // Cell 7: deferredEntities + flat replay
     // ═══════════════════════════════════════════════════════════════
 
     [Fact]
     public void X_Deferred_Flat_TrackThenReplay()
     {
-        // Use DeferredEntities=true with Track() for auto-updating handles.
+        // Use deferredEntities: true with Track() for auto-updating handles.
         var source = new World();
         var stream = new CommandStream(source, deferredEntities: true);
 

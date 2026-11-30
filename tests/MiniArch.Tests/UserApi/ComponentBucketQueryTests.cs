@@ -210,7 +210,7 @@ public sealed class ComponentBucketQueryTests
         Assert.Equal(1, query.Get(new CardZone(99), default));
     }
 
-    // ── 9. ContainsKey / Count ──────────────────────────────────────
+    // ── 9. ContainsKey / match counts ──────────────────────────────────────
 
     [Fact]
     public void ContainsKey_returns_correctly()
@@ -227,7 +227,7 @@ public sealed class ComponentBucketQueryTests
     }
 
     [Fact]
-    public void Count_returns_correctly()
+    public void Empty_destination_reports_match_count_per_key()
     {
         using var world = new World();
         var query = new ComponentBucketQuery<CardZone>(world);
@@ -255,19 +255,6 @@ public sealed class ComponentBucketQueryTests
 
         Assert.Equal(3, totalMatches);
         Assert.Equal(first, destination[0]);
-    }
-
-    [Fact]
-    public void Empty_destination_still_reports_matches()
-    {
-        using var world = new World();
-        var query = new ComponentBucketQuery<CardZone>(world);
-        world.Create(new CardZone(5));
-        world.Create(new CardZone(5));
-
-        var totalMatches = query.Get(new CardZone(5), Span<Entity>.Empty);
-
-        Assert.Equal(2, totalMatches);
     }
 
     [Fact]

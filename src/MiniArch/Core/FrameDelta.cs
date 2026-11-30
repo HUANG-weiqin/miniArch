@@ -78,10 +78,8 @@ public sealed class FrameDelta
 
     internal void EnsureCapacity(int capacityHint)
     {
-        if (capacityHint <= _buffer.Length)
-            return;
-
-        Array.Resize(ref _buffer, Math.Min(capacityHint, MaxFrameBytes));
+        if (capacityHint > _buffer.Length)
+            Reallocate(Math.Min(capacityHint, MaxFrameBytes));
     }
 
     /// <summary>
@@ -508,12 +506,23 @@ public sealed class FrameDelta
             ThrowProducerFrameBytesExceeded((long)_length + additionalBytes);
 
         var needed = _length + additionalBytes;
-        if (needed <= _buffer.Length) return;
+        if (needed > _buffer.Length)
+            Reallocate(Math.Max(needed, 256));
+    }
+
+    // One growth policy for presizing and for writes: at least double the
+    // current buffer (so a reused target that grows a little every frame
+    // reallocates O(log n) times; a fresh delta presizes exactly), capped at
+    // MaxFrameBytes. Only the written prefix is copied.
+    private void Reallocate(int needed)
+    {
         var doubled = _buffer.Length > MaxFrameBytes / 2
             ? MaxFrameBytes
             : _buffer.Length * 2;
-        var newSize = Math.Min(MaxFrameBytes, Math.Max(needed, Math.Max(doubled, 256)));
-        Array.Resize(ref _buffer, newSize);
+        var newSize = Math.Min(MaxFrameBytes, Math.Max(needed, doubled));
+        var grown = new byte[newSize];
+        _buffer.AsSpan(0, _length).CopyTo(grown);
+        _buffer = grown;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

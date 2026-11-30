@@ -3701,7 +3701,7 @@ public sealed class DeferredCreateTests
     }
 
     // ══════════════════════════════════════════════════════—
-    //  Deferred-mode Submit (DeferredEntities = true)
+    //  Deferred-mode Submit (deferredEntities: true)
     // ══════════════════════════════════════════════════════—
 
     [Fact]

@@ -260,7 +260,8 @@ public delegate void ChunkAction(ChunkView chunk);
 public interface IChunkForEach
 {
     /// <summary>
-    /// Processes a single matched chunk. Reads/writes happen via
+    /// Processes one matched chunk, or a row range of it under
+    /// <see cref="Query.ForEachChunkParallel{TForEach}(TForEach)"/>. Reads/writes happen via
     /// <see cref="ChunkView.GetSpan{T}"/> / <see cref="ChunkView.UnsafeGetComponentSpanAt{T}"/>.
     /// </summary>
     void OnChunk(ChunkView chunk);

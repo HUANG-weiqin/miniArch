@@ -162,7 +162,7 @@ public class WorldValidatorTests
     }
 
     [Fact]
-    public void BUG_WorldValidator_classifies_duplicate_free_id_as_error()
+    public void BUG_WorldValidator_reports_duplicate_free_id()
     {
         using var world = new World();
         var first = world.Create(new Position(1, 1));

@@ -440,7 +440,7 @@ if (!fp.AsSpan().SequenceEqual(peerFp))
 
 [`MiniArch`] Implement `OnChunk(ChunkView)` on a `struct`; the JIT specialises the call site, removing delegate allocations. Parallel iteration also reuses its dispatch state: cached delegates and struct jobs allocate no library objects after warming the calling thread, job type, nesting depth, and capacities. First use, growth, exceptions, and allocations made by callbacks or their execution-context notifications are not covered.
 
-Parallel calls normally flow and restore execution context. With explicit `ExecutionContext.SuppressFlow()`, callback changes on the calling thread can remain visible, as with the previous TPL path. The single-partition entity-split fast path also invokes directly. Nested queries may execute inline on the current callback thread.
+`ForEachChunkParallel` splits the matched rows into ranges of at most `ceil(rows / ProcessorCount)` and never calls back on an empty chunk, so a callback may receive a row range of a chunk rather than the whole chunk. Every call flows and restores the captured execution context, and callback failures always surface as `AggregateException`, even for a single partition. With explicit `ExecutionContext.SuppressFlow()`, callback changes on the calling thread can remain visible. A parallel query started from inside a parallel callback runs inline on that callback thread.
 
 ```csharp
 var job = new MoveJob();

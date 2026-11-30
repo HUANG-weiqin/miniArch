@@ -93,7 +93,7 @@ public sealed class FrameLookupTests
     }
 
     [Fact]
-    public void BUG_full_lookup_missing_key_returns_empty_span()
+    public void BUG_key_capacity_lookup_missing_key_returns_empty_span()
     {
         using var world = new World();
         var query = new QueryDescription().With<GridCell>();
@@ -171,12 +171,13 @@ public sealed class FrameLookupTests
     }
 
     [Fact]
-    public void BUG_full_lookup_accepts_additional_rows_for_existing_key()
+    public void BUG_key_capacity_lookup_accepts_additional_rows_for_existing_key()
     {
         using var world = new World();
         var query = new QueryDescription().With<GridCell>();
 
-        // Fill all 16 key slots with distinct keys.
+        // Fill the key capacity (16 distinct keys; the table keeps half its
+        // slots empty, so probes for absent keys stop at an empty slot).
         for (var i = 0; i < 16; i++)
             world.Create(new GridCell(i, 0));
 
@@ -189,7 +190,7 @@ public sealed class FrameLookupTests
         for (var i = 0; i < 5; i++)
             world.Create(new GridCell(i, 0));
 
-        // Old code rejected at distinctKeys >= _capacity BEFORE probing the
+        // Old code rejected at the key-capacity limit BEFORE probing the
         // existing key. Fixed code probes first and returns the existing slot.
         Assert.True(lookup.TryBuild(world, query, new CellKeySelector()));
         Assert.Equal(16, lookup.KeyCount);       // same 16 distinct keys

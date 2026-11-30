@@ -37,7 +37,7 @@ public sealed class NetworkSyncTests
         return w;
     }
 
-    // ── T1: Lockstep 2-host, 1 frame, DeferredEntities ─────────────────
+    // ── T1: Lockstep 2-host, 1 frame, deferredEntities ─────────────────
 
     [Fact]
     public void T1_Lockstep_two_host_single_frame()

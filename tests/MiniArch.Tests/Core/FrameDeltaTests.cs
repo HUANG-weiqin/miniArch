@@ -55,6 +55,34 @@ public sealed class FrameDeltaTests
         Assert.Equal(ha, hb);
     }
 
+    // BUG: SnapshotInto presized a reused target to the exact capacity hint, so
+    // a frame that was a little larger than the previous one reallocated the
+    // whole buffer every frame. Presizing now shares the doubling growth policy.
+    [Fact]
+    public void BUG_reused_SnapshotInto_target_grows_geometrically()
+    {
+        const int Frames = 200;
+        var world = new World();
+        var entities = new Entity[Frames];
+        for (var i = 0; i < Frames; i++)
+            entities[i] = world.Create(new Position(i, i));
+
+        var stream = new CommandStream(world);
+        var target = new FrameDelta();
+        var buffers = new HashSet<byte[]>(ReferenceEqualityComparer.Instance);
+        for (var frame = 0; frame < Frames; frame++)
+        {
+            for (var i = 0; i <= frame; i++)
+                stream.Set(entities[i], new Position(frame, i));
+            stream.SnapshotInto(target);
+            stream.Submit();
+            buffers.Add(target._buffer);
+        }
+
+        // Each frame adds one Set; doubling needs ~log2(200 * record size) buffers.
+        Assert.InRange(buffers.Count, 1, 16);
+    }
+
     // ══════════════════════════════════════════════════════════—
     // Deserialize copies the wire into an owning delta
     // ══════════════════════════════════════════════════════════—

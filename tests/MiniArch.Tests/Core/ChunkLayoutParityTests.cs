@@ -2,11 +2,13 @@ using MiniArch.Core;
 
 namespace MiniArchTests.Core;
 
-// Chunk layout (how many ChunkViews a query sees and how many rows each holds)
-// is observable through GetChunks/ForEachChunk/parallel partitioning. It must be
-// a function of the row count only, never of how the rows were allocated, so a
-// lockstep replica that Replays a frame sees the same chunks as the host that
-// Submitted it, and Clone/Load reproduce the source layout.
+// Non-empty chunk layout (the row counts of the ChunkViews that hold rows) is
+// observable through GetChunks/ForEachChunk. For a given peak row count it must
+// not depend on how the rows were allocated, so a lockstep replica that Replays
+// a frame sees the same non-empty chunks as the host that Submitted it, and
+// Clone/Load reproduce the source's non-empty chunks. Empty trailing views are
+// history (segments are never released after a shrink) and are not compared;
+// parallel partitioning skips them.
 public sealed class ChunkLayoutParityTests
 {
     // 8 KiB per row -> 256 rows per 2 MB segment.

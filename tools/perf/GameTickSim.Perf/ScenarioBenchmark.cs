@@ -2516,7 +2516,7 @@ public static class ScenarioBenchmark
             // ── Variant A: Manual shadow array + full scan diff ──
             var (manualOps, manualHeap, manualGen0, manualBytes) = RunManualShadowDiff(entityCount, updateCount, ticksToRun);
 
-            // ── Variant B: Watch<Position, Handler>() + Snapshot/Diff ──
+            // ── Variant B: Watch<Position, Position, Handler>() + Snapshot/Diff ──
             var (changesOps, changesHeap, changesGen0, changesBytes) = RunWatchPosition(entityCount, updateCount, ticksToRun);
 
             var manualKBpt = manualBytes / 1024.0 / ticksToRun;
@@ -2714,7 +2714,7 @@ public static class ScenarioBenchmark
         Console.WriteLine();
         Console.WriteLine("=== Same-Type Consumer Scaling ===");
         Console.WriteLine($"Entities: {entityCount}, Updates/tick: {updateCount}, Ticks: {ticksToRun}");
-        Console.WriteLine("Measures per-tick overhead when N independent Watch<Position, Handler>() handles");
+        Console.WriteLine("Measures per-tick overhead when N independent Watch<Position, Position, Handler>() handles");
         Console.WriteLine("each Snapshot+Diff once per tick.");
         Console.WriteLine();
         Console.WriteLine($"{"Consumers",10} | {"ops/s",10} | {"KB/tick",8}");
