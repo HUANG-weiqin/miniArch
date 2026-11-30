@@ -631,19 +631,7 @@ public sealed partial class CommandStream
         if (!HasAnyCommands())
             return Task.FromResult(new FrameDelta());
 
-        PrepareAsyncHandoff();
-        var frozen = SwapOutState();
-        // Static delegate + state parameter avoids the per-call closure allocation
-        // that Task.Run(() => ...) would create. FrozenState is a reference type,
-        // so passing it as `object` is a free upcast —no boxing.
-        var task = Task.Factory.StartNew(
-            s_buildFromFrozen, frozen, CancellationToken.None,
-            TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
-
-        _pendingFrozen = frozen;
-        _pendingTask = task;
-        SubmitFrozenWhileWorkerOwnsState(frozen, task);
-        return task;
+        return SubmitAndEmitAsync(new FrameDelta());
     }
 
     /// <summary>
@@ -715,10 +703,22 @@ public sealed partial class CommandStream
             return Task.CompletedTask;
         }
 
+        return SubmitAndEmitAsync(target);
+    }
+
+    /// <summary>
+    /// Shared core of the two async entries: prepares and swaps out the frame,
+    /// starts the worker that clears <paramref name="target"/> and emits the
+    /// frame into it, then applies the frame on the calling thread.
+    /// </summary>
+    private Task<FrameDelta> SubmitAndEmitAsync(FrameDelta target)
+    {
         PrepareAsyncHandoff();
         var frozen = SwapOutState();
+        // Static delegate + state parameter avoids a per-call closure; the
+        // (frozen, target) state tuple is the only boxing.
         var task = Task.Factory.StartNew(
-            s_buildFromFrozenInto, (frozen, target), CancellationToken.None,
+            s_emitFrozen, (frozen, target), CancellationToken.None,
             TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
 
         _pendingFrozen = frozen;
@@ -783,13 +783,12 @@ public sealed partial class CommandStream
         }
     }
 
-    private static readonly Func<object?, FrameDelta> s_buildFromFrozen =
-        state => BuildFromFrozen((FrozenState)state!);
-
-    private static readonly Action<object?> s_buildFromFrozenInto = state =>
+    private static readonly Func<object?, FrameDelta> s_emitFrozen = state =>
     {
         var (frozen, target) = ((FrozenState, FrameDelta))state!;
-        BuildFromFrozenInto(frozen, target);
+        target.Clear();
+        EmitPrepared(target, frozen, deferredMode: false);
+        return target;
     };
 
     private static void EmitPrepared(FrameDelta delta, FrozenState frozen, bool deferredMode)
@@ -982,7 +981,7 @@ public sealed partial class CommandStream
 
 #if DEBUG
         // The swapped-out state is now read-only: neither the local apply
-        // nor the background BuildFromFrozen task may mutate it.
+        // nor the background emit worker may mutate it.
         foreach (var store in frozen.Stores)
             if (store is not null) store._isReadOnly = true;
 #endif
@@ -1003,24 +1002,6 @@ public sealed partial class CommandStream
 
         for (var i = 0; i < frozen.DestroyCount; i++)
             _world.DestroyIfAlive(frozen.DestroyEntities[i]);
-    }
-
-    private static FrameDelta BuildFromFrozen(FrozenState frozen)
-    {
-        var delta = new FrameDelta();
-        EmitPrepared(delta, frozen, deferredMode: false);
-        return delta;
-    }
-
-    /// <summary>
-    /// Same as <see cref="BuildFromFrozen"/> but writes into an existing
-    /// <see cref="FrameDelta"/> instead of allocating a new one. After warmup
-    /// (buffer sized), repeated calls are zero-allocation.
-    /// </summary>
-    private static void BuildFromFrozenInto(FrozenState frozen, FrameDelta target)
-    {
-        target.Clear();
-        EmitPrepared(target, frozen, deferredMode: false);
     }
 
 }

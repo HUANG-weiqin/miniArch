@@ -20,7 +20,7 @@ public sealed partial class CommandStream
     private readonly World _world;
     // Pooled mutable buffer bundle. _frozen holds the current recording state;
     // _spareFrozen is a recycled standby (when the background worker is done);
-    // _pendingFrozen holds state handed off to the background BuildFromFrozen worker.
+    // _pendingFrozen holds state handed off to the background emit worker.
     // A single reference swap in SwapOutState replaces the old 13-field-by-field
     // swap, eliminating a class of silent correctness bugs that only surface on
     // the async path.
