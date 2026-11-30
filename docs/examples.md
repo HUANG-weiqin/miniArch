@@ -1118,29 +1118,31 @@ for (var i = 0; i < card.Length; i++)
 // Construct the query — scope covers all entities with CardZone.
 var query = new ComponentBucketQuery<CardZone>(world);
 
-// ── Count ────────────────────────────────────────────────────────
-int hand = query.Count(new CardZone(0));
-int deck = query.Count(new CardZone(1));
+// ── Count: an empty destination only counts ──────────────────────
+int hand = query.Get(new CardZone(0), default);
+int deck = query.Get(new CardZone(1), default);
 Console.WriteLine($"Hand: {hand}, Deck: {deck}");
 
 // ── Get with ArrayPool (safe, zero-alloc) ────────────────────────
-int total = query.Count(new CardZone(2));
-Entity[] pool = ArrayPool<Entity>.Shared.Rent(total);
-int written = query.Get(new CardZone(2), pool);
-foreach (var e in pool.AsSpan(0, written))
+// Get returns the total match count; retry with a bigger buffer if it did not fit.
+Entity[] pool = ArrayPool<Entity>.Shared.Rent(256);
+int total = query.Get(new CardZone(2), pool);
+if (total > pool.Length)
+{
+    ArrayPool<Entity>.Shared.Return(pool);
+    pool = ArrayPool<Entity>.Shared.Rent(total);
+    total = query.Get(new CardZone(2), pool);
+}
+foreach (var e in pool.AsSpan(0, total))
     Console.WriteLine($"  Id={e.Id}");
 ArrayPool<Entity>.Shared.Return(pool);
 
 // ── Get with stackalloc (convenient for small results) ────────────
 Span<Entity> buf = stackalloc Entity[64];
-written = query.Get(new CardZone(3), buf);
-Console.WriteLine($"Zone 3: {written} entities");
+int matches = query.Get(new CardZone(3), buf);
+Console.WriteLine($"Zone 3: {matches} entities, first {Math.Min(matches, buf.Length)} written");
 
-// ── TryGet ───────────────────────────────────────────────────────
-if (query.TryGet(new CardZone(0), buf, out int n))
-    Console.WriteLine($"Zone 0: {n} entities (via TryGet)");
-
-// Non-existent key returns false.
+// ContainsKey stops at the first match.
 Console.WriteLine($"Zone 99 exists? {query.ContainsKey(new CardZone(99))}");
 
 // ── Auto-freshness — no Refresh() needed ─────────────────────────
@@ -1155,15 +1157,15 @@ for (int i = 0; i < card.Length && moved < 100; i++)
     }
 }
 // Next read automatically reflects the change.
-Console.WriteLine($"Zone 0 after move: {query.Count(new CardZone(0))} (was {hand})");
-Console.WriteLine($"Zone 1 after move: {query.Count(new CardZone(1))} (was {deck})");
+Console.WriteLine($"Zone 0 after move: {query.Get(new CardZone(0), default)} (was {hand})");
+Console.WriteLine($"Zone 1 after move: {query.Get(new CardZone(1), default)} (was {deck})");
 
 readonly record struct CardZone(int Value);
 ```
 
 > **Key points:**
-> - `Get` and `TryGet` write into the span **you** provide — no internal buffer, no stale-span trap.
-> - `Count` and `ContainsKey` always do a direct world scan; they do not touch the callback buffer.
+> - `Get` writes into the span **you** provide — no internal buffer, no stale-span trap — and returns the total match count, so an empty span counts only.
+> - `ContainsKey` stops at the first match.
 > - Every public read re-scans the world for the requested key — correctness is deterministic.
 > - Zero GC in steady state when the caller buffer is reused.
 
