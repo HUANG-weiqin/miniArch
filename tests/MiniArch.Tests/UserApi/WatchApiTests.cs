@@ -15,8 +15,10 @@ public class WatchApiTests
 
     // ── Handler implementations for ChangeWatch<Position> ─────────────
 
-    private struct PositionChangeHandler : IChangeHandler<Position>
+    private struct PositionChangeHandler : IChangeHandler<Position, Position>
     {
+        public Position Project(in Position component) => component;
+
         public int CallCount;
         public Entity LastEntity;
         public Position LastOld;
@@ -50,7 +52,7 @@ public class WatchApiTests
 
         public int Project(in Position component) => component.X;
 
-        public void OnChange(World world, Entity entity, int oldValue, int newValue)
+        public void OnChange(World world, Entity entity, in int oldValue, in int newValue)
         {
             CallCount++;
             LastOld = oldValue;
@@ -80,13 +82,15 @@ public class WatchApiTests
 
     private sealed class ReentrantChangeState
     {
-        public ChangeWatch<Position, ReentrantChangeHandler>? Watch;
+        public ChangeWatch<Position, Position, ReentrantChangeHandler>? Watch;
         public bool Reenter = true;
         public int CallCount;
     }
 
-    private readonly struct ReentrantChangeHandler(ReentrantChangeState state) : IChangeHandler<Position>
+    private readonly struct ReentrantChangeHandler(ReentrantChangeState state) : IChangeHandler<Position, Position>
     {
+        public Position Project(in Position component) => component;
+
         public void OnChange(World world, Entity entity, in Position oldValue, in Position newValue)
         {
             state.CallCount++;
@@ -100,13 +104,15 @@ public class WatchApiTests
 
     private sealed class ReplacingChangeState
     {
-        public ChangeWatch<Position, ReplacingChangeHandler>? Watch;
+        public ChangeWatch<Position, Position, ReplacingChangeHandler>? Watch;
         public int FirstCalls;
         public int ReplacementCalls;
     }
 
-    private readonly struct ReplacingChangeHandler(ReplacingChangeState state, bool replace) : IChangeHandler<Position>
+    private readonly struct ReplacingChangeHandler(ReplacingChangeState state, bool replace) : IChangeHandler<Position, Position>
     {
+        public Position Project(in Position component) => component;
+
         public void OnChange(World world, Entity entity, in Position oldValue, in Position newValue)
         {
             if (replace)
@@ -150,7 +156,7 @@ public class WatchApiTests
     {
         using var world = new World();
         var handler = new PositionChangeHandler(0);
-        var watch = world.Watch<Position, PositionChangeHandler>();
+        var watch = world.Watch<Position, Position, PositionChangeHandler>();
         watch.Handler = handler;
         watch.Snapshot(world);
         watch.Diff(world);
@@ -162,7 +168,7 @@ public class WatchApiTests
     {
         using var world = new World();
         var handler = new PositionChangeHandler(0);
-        var watch = world.Watch<Position, PositionChangeHandler>();
+        var watch = world.Watch<Position, Position, PositionChangeHandler>();
         watch.Handler = handler;
         var e = world.Create(new Position(0, 0));
         watch.Snapshot(world);
@@ -180,7 +186,7 @@ public class WatchApiTests
         using var world = new World();
         var healthOnly = world.Create(new Health(100));
         var tracked = world.Create(new Position(1, 2), new Health(100));
-        var watch = world.Watch<Position, PositionChangeHandler>(
+        var watch = world.Watch<Position, Position, PositionChangeHandler>(
             new QueryDescription().With<Health>());
         watch.Handler = new PositionChangeHandler(0);
 
@@ -198,7 +204,7 @@ public class WatchApiTests
     {
         using var world = new World();
         var handler = new PositionChangeHandler(0);
-        var watch = world.Watch<Position, PositionChangeHandler>();
+        var watch = world.Watch<Position, Position, PositionChangeHandler>();
         watch.Handler = handler;
         var e = world.Create(new Position(0, 0));
         watch.Snapshot(world);
@@ -216,7 +222,7 @@ public class WatchApiTests
     {
         using var world = new World();
         var handler = new PositionChangeHandler(0);
-        var watch = world.Watch<Position, PositionChangeHandler>();
+        var watch = world.Watch<Position, Position, PositionChangeHandler>();
         watch.Handler = handler;
         var e = world.Create(new Position(0, 0));
         watch.Snapshot(world);
@@ -234,7 +240,7 @@ public class WatchApiTests
     {
         using var world = new World();
         var state = new ReentrantChangeState();
-        var watch = world.Watch<Position, ReentrantChangeHandler>();
+        var watch = world.Watch<Position, Position, ReentrantChangeHandler>();
         watch.Handler = new ReentrantChangeHandler(state);
         state.Watch = watch;
         var entity = world.Create(new Position(0, 0));
@@ -252,7 +258,7 @@ public class WatchApiTests
     {
         using var world = new World();
         var state = new ReplacingChangeState();
-        var watch = world.Watch<Position, ReplacingChangeHandler>();
+        var watch = world.Watch<Position, Position, ReplacingChangeHandler>();
         state.Watch = watch;
         watch.Handler = new ReplacingChangeHandler(state, true);
         var first = world.Create(new Position(1, 1));
@@ -272,7 +278,7 @@ public class WatchApiTests
     {
         using var world = new World();
         var handler = new PositionChangeHandler(0);
-        var watch = world.Watch<Position, PositionChangeHandler>();
+        var watch = world.Watch<Position, Position, PositionChangeHandler>();
         watch.Handler = handler;
         var e = world.Create(new Position(0, 0));
         watch.Snapshot(world);
@@ -286,7 +292,7 @@ public class WatchApiTests
     {
         using var world = new World();
         var handler = new PositionChangeHandler(0);
-        var watch = world.Watch<Position, PositionChangeHandler>();
+        var watch = world.Watch<Position, Position, PositionChangeHandler>();
         watch.Handler = handler;
         var e = world.Create(new Position(0, 0));
         watch.Snapshot(world);
@@ -299,7 +305,7 @@ public class WatchApiTests
     public void ChangeWatch_Diff_before_Snapshot_throws()
     {
         using var world = new World();
-        var watch = world.Watch<Position, PositionChangeHandler>();
+        var watch = world.Watch<Position, Position, PositionChangeHandler>();
         var ex = Assert.Throws<InvalidOperationException>((Action)(() => watch.Diff(world)));
     }
 
@@ -307,7 +313,7 @@ public class WatchApiTests
     public void ChangeWatch_Snapshot_null_world_throws()
     {
         using var world = new World();
-        var watch = world.Watch<Position, PositionChangeHandler>();
+        var watch = world.Watch<Position, Position, PositionChangeHandler>();
         // Cannot Snapshot with null world — ArgumentNullException
         Assert.Throws<ArgumentNullException>((Action)(() => watch.Snapshot(null!)));
     }
@@ -316,7 +322,7 @@ public class WatchApiTests
     public void ChangeWatch_Diff_null_world_throws()
     {
         using var world = new World();
-        var watch = world.Watch<Position, PositionChangeHandler>();
+        var watch = world.Watch<Position, Position, PositionChangeHandler>();
         watch.Snapshot(world);
         Assert.Throws<ArgumentNullException>((Action)(() => watch.Diff(null!)));
     }
@@ -325,7 +331,7 @@ public class WatchApiTests
     public void ChangeWatch_Diff_null_before_Snapshot_throws()
     {
         using var world = new World();
-        var watch = world.Watch<Position, PositionChangeHandler>();
+        var watch = world.Watch<Position, Position, PositionChangeHandler>();
         // ArgumentNullException takes priority over InvalidOperationException
         Assert.Throws<ArgumentNullException>((Action)(() => watch.Diff(null!)));
     }
@@ -334,7 +340,7 @@ public class WatchApiTests
     public void ChangeWatch_Disposed_world_throws()
     {
         var world = new World();
-        var watch = world.Watch<Position, PositionChangeHandler>();
+        var watch = world.Watch<Position, Position, PositionChangeHandler>();
         world.Dispose();
         Assert.Throws<ObjectDisposedException>((Action)(() => watch.Snapshot(world)));
     }
@@ -467,6 +473,49 @@ public class WatchApiTests
     }
 
     [Fact]
+    public void TransitionWatch_new_Snapshot_and_Diff_forget_previous_members()
+    {
+        using var world = new World();
+        var watch = world.Watch<TransitionRecorder>(new QueryDescription().With<Position>());
+        var e = world.Create(new Position(0, 0));
+
+        // A new Snapshot forgets a member that left before it.
+        watch.Snapshot(world);
+        world.Remove<Position>(e);
+        watch.Snapshot(world);
+        world.Add(e, new Position(0, 0));
+        watch.Handler = new TransitionRecorder(0);
+        watch.Diff(world);
+        Assert.Equal([(e, TransitionKind.Entered)], watch.Handler.AllChanges);
+
+        // A later Diff forgets a member the previous Diff saw.
+        watch.Snapshot(world);
+        watch.Handler = new TransitionRecorder(0);
+        watch.Diff(world);
+        Assert.Empty(watch.Handler.AllChanges);
+        world.Remove<Position>(e);
+        watch.Diff(world);
+        Assert.Equal([(e, TransitionKind.Exited)], watch.Handler.AllChanges);
+    }
+
+    [Fact]
+    public void ChangeWatch_new_Snapshot_forgets_entities_that_left_the_query()
+    {
+        using var world = new World();
+        var watch = world.Watch<Position, Position, PositionChangeHandler>();
+        var e = world.Create(new Position(5, 5));
+        watch.Snapshot(world);
+        world.Remove<Position>(e);
+        watch.Snapshot(world);
+        world.Add(e, new Position(5, 5));
+
+        watch.Handler = new PositionChangeHandler(0);
+        watch.Diff(world);
+
+        Assert.Equal([(e, default(Position), new Position(5, 5))], watch.Handler.AllChanges);
+    }
+
+    [Fact]
     public void BUG_TransitionWatch_recycled_entity_reports_exit_and_enter()
     {
         using var world = new World(entityCapacity: 1);
@@ -580,8 +629,10 @@ public class WatchApiTests
     //  Mutation safety: OnChange can mutate world without corruption
     // ═══════════════════════════════════════════════════════════════
 
-    private struct DestructiveHandler : IChangeHandler<Position>
+    private struct DestructiveHandler : IChangeHandler<Position, Position>
     {
+        public Position Project(in Position component) => component;
+
         public void OnChange(World world, Entity entity, in Position oldValue, in Position newValue)
         {
             // Destroy the entity reporting the change — must not corrupt Diff iteration
@@ -593,7 +644,7 @@ public class WatchApiTests
     public void ChangeWatch_OnChange_can_destroy_entity_without_corrupting_iteration()
     {
         using var world = new World();
-        var watch = world.Watch<Position, DestructiveHandler>();
+        var watch = world.Watch<Position, Position, DestructiveHandler>();
         watch.Handler = default;
         var e1 = world.Create(new Position(0, 0));
         var e2 = world.Create(new Position(1, 1));
@@ -604,8 +655,10 @@ public class WatchApiTests
         watch.Diff(world);
     }
 
-    private struct AddingHandler : IChangeHandler<Position>
+    private struct AddingHandler : IChangeHandler<Position, Position>
     {
+        public Position Project(in Position component) => component;
+
         public void OnChange(World world, Entity entity, in Position oldValue, in Position newValue)
         {
             // Add a component to the entity — changes archetype but must not corrupt
@@ -617,7 +670,7 @@ public class WatchApiTests
     public void ChangeWatch_OnChange_can_add_component_without_corrupting_iteration()
     {
         using var world = new World();
-        var watch = world.Watch<Position, AddingHandler>();
+        var watch = world.Watch<Position, Position, AddingHandler>();
         watch.Handler = default;
         var e1 = world.Create(new Position(0, 0));
         var e2 = world.Create(new Position(1, 1));

@@ -27,8 +27,7 @@
 | `Query(in QueryDescription)` | Create a query |
 | `Clone(Entity)` | Copy only the specified entity's components into a new entity |
 | `Clone()` | Materialize a new independent world (branching / checkpoint) |
-| `Watch<TComponent,THandler>(QueryDescription?)` | Create a value-change watch for component `TComponent`; returns `ChangeWatch<TComponent, THandler>` |
-| `Watch<TComponent,TValue,THandler>(QueryDescription?)` | Create a projected value-change watch; returns `ChangeWatch<TComponent, TValue, THandler>` |
+| `Watch<TComponent,TValue,THandler>(QueryDescription?)` | Create a value-change watch over the `TValue` that `THandler` projects from `TComponent` (use `TValue = TComponent` with an identity `Project` to watch the whole component); returns `ChangeWatch<TComponent, TValue, THandler>` |
 | `Watch<THandler>(QueryDescription)` | Create a structural-transition watch; returns `TransitionWatch<THandler>` |
 | `CaptureState()` | Save mutable state into an opaque handle for in-place rollback |
 | `RestoreState(WorldStateSnapshot)` | Revert world to a previously captured state |
@@ -108,34 +107,9 @@ unchecked. Prefer `GetSpan<T>` unless profiling proves the cached-index path mat
 
 ---
 
-## ChangeWatch\<TComponent, THandler\>
+## ChangeWatch\<TComponent, TValue, THandler\>
 
-[`MiniArch`] A pull-based watch that tracks value changes for component type `TComponent` by comparing the current world state against the last `Snapshot`. Obtained via `World.Watch<TComponent, THandler>()`.
-
-```csharp
-public sealed class ChangeWatch<TComponent, THandler>
-    where TComponent : unmanaged, IEquatable<TComponent>
-    where THandler : struct, IChangeHandler<TComponent>
-{
-    public ref THandler Handler { get; }
-    public void Snapshot(World world);
-    public void Diff(World world);
-}
-```
-
-| Member | Description |
-|---|---|
-| `Handler` | Gets/sets the handler struct. Mutations affect subsequent `Diff` calls. |
-| `Snapshot(World)` | Records a baseline of all matching entities' component values. Must be called before `Diff`. |
-| `Diff(World)` | Scans the world; for each entity whose value differs from baseline, collects the diff into an internal buffer, then dispatches `IChangeHandler.OnChange` callbacks (two-phase safety). |
-
-A baseline belongs to the full `(Entity.Id, Entity.Version)` identity. A replacement entity that reuses an id receives `default` as its old value.
-
----
-
-## ChangeWatch\<TComponent, TValue, THandler\> (Projected)
-
-[`MiniArch`] A pull-based watch that tracks *projected* value changes — the handler both projects component data into a tracked value and receives change callbacks. Obtained via `World.Watch<TComponent, TValue, THandler>()`.
+[`MiniArch`] A pull-based watch that tracks value changes — the handler both projects component data into a tracked value and receives change callbacks. To watch the whole component, use `TValue = TComponent` and return the component from `Project`. Obtained via `World.Watch<TComponent, TValue, THandler>()`.
 
 ```csharp
 public sealed class ChangeWatch<TComponent, TValue, THandler>
@@ -149,7 +123,13 @@ public sealed class ChangeWatch<TComponent, TValue, THandler>
 }
 ```
 
-Same Snapshot/Diff lifecycle as the non-projected variant, but comparison is done on the projected `TValue` rather than the raw `TComponent`.
+| Member | Description |
+|---|---|
+| `Handler` | Gets/sets the handler struct. Mutations affect subsequent `Diff` calls. |
+| `Snapshot(World)` | Records a baseline of all matching entities' projected values. Must be called before `Diff`. |
+| `Diff(World)` | Scans the world; for each entity whose projected value differs from baseline, collects the diff into an internal buffer, then dispatches `IChangeHandler.OnChange` callbacks (two-phase safety). |
+
+A baseline belongs to the full `(Entity.Id, Entity.Version)` identity. An entity without one (new, or a replacement that reuses an id) is compared against `default` and reported only when its projected value differs from `default`.
 
 ---
 
@@ -177,23 +157,9 @@ Membership uses the full `(Entity.Id, Entity.Version)` identity. Reusing an id r
 
 ---
 
-## IChangeHandler\<TComponent\>
-
-[`MiniArch`] Handler interface for `ChangeWatch<TComponent, THandler>`.
-
-```csharp
-public interface IChangeHandler<TComponent>
-    where TComponent : unmanaged, IEquatable<TComponent>
-{
-    void OnChange(World world, Entity entity, in TComponent oldValue, in TComponent newValue);
-}
-```
-
----
-
 ## IChangeHandler\<TComponent, TValue\>
 
-[`MiniArch`] Handler interface for projected `ChangeWatch<TComponent, TValue, THandler>`.
+[`MiniArch`] Handler interface for `ChangeWatch<TComponent, TValue, THandler>`.
 
 ```csharp
 public interface IChangeHandler<TComponent, TValue>
@@ -201,11 +167,11 @@ public interface IChangeHandler<TComponent, TValue>
     where TValue : unmanaged, IEquatable<TValue>
 {
     TValue Project(in TComponent component);
-    void OnChange(World world, Entity entity, TValue oldValue, TValue newValue);
+    void OnChange(World world, Entity entity, in TValue oldValue, in TValue newValue);
 }
 ```
 
-- `Project` — transforms a component into the tracked value (e.g. extract a single field)
+- `Project` — transforms a component into the tracked value (e.g. extract a single field, or return the component itself)
 - `OnChange` — called during `Diff` for each entity whose projected value changed
 
 ---
@@ -242,11 +208,12 @@ Key properties:
 |---|---|
 | **No per-write cost** | Watch types do not intercept `Set`/`Add`/`Remove`. Zero cost when not used. |
 | **Two-phase callback safety** | `Diff` collects all changes into a buffer before dispatching any callbacks. A handler that mutates the world during `OnChange` (e.g. spawning a health bar entity) does not corrupt the diff iteration. |
-| **Stale slot semantics** | An entity slot that was never populated at `Snapshot` time reports `default` as the old value. Entities removed/destroyed after `Snapshot` are not reported (the current scan cannot find them). |
+| **Stale slot semantics** | An entity without a `Snapshot` baseline is compared against `default`: it is reported (old value `default`) only when its current value differs from `default`. Entities removed/destroyed after `Snapshot` are not reported (the current scan cannot find them). |
 | **No automatic baseline advance** | Multiple `Diff` calls against the same `Snapshot` repeat the same callbacks. Call `Snapshot` again to advance the baseline. |
 | **Handler mutation via `ref`** | Access `ref watch.Handler` to mutate the handler struct between `Snapshot`/`Diff` calls (e.g. toggle an accumulation flag). |
 | **Allocation** | Internal arrays grow as needed; after warm-up, steady-state `Snapshot`+`Diff` cycles allocate zero heap memory (no per-call GC allocations). |
-| **Dense epoch membership** | `TransitionWatch` uses dense epoch marks (`int[]` indexed by entity.Id) for O(1) membership checks, avoiding per-Diff clearing. |
+| **Dense version membership** | Baselines and `TransitionWatch` membership use a dense version array indexed by `Entity.Id` (0 = absent) for O(1) checks; the member list resets it at the next `Snapshot`/`Diff`. |
+| **Not bound to a world** | A watch scans whichever `World` is passed to `Snapshot`/`Diff`; entities are matched by `(Entity.Id, Entity.Version)`. |
 | **Filter flexibility** | `ChangeWatch` accepts an optional `QueryDescription` for multi-component filtering. `TransitionWatch` requires a non-empty `QueryDescription` filter (throws `ArgumentException` for empty). |
 
 ---

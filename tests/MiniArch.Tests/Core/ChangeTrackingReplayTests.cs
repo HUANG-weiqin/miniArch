@@ -29,8 +29,10 @@ public sealed class ChangeTrackingReplayTests
         }
     }
 
-    private struct VelocityHandler : IChangeHandler<Velocity>
+    private struct VelocityHandler : IChangeHandler<Velocity, Velocity>
     {
+        public Velocity Project(in Velocity component) => component;
+
         public System.Collections.Generic.List<(Entity Entity, Velocity Old, Velocity New)> Changes;
 
         public VelocityHandler(int _)
@@ -44,8 +46,10 @@ public sealed class ChangeTrackingReplayTests
         }
     }
 
-    private struct PositionHandler : IChangeHandler<Position>
+    private struct PositionHandler : IChangeHandler<Position, Position>
     {
+        public Position Project(in Position component) => component;
+
         public System.Collections.Generic.List<(Entity Entity, Position Old, Position New)> Changes;
 
         public PositionHandler(int _)
@@ -135,7 +139,7 @@ public sealed class ChangeTrackingReplayTests
 
         var hostB = new World();
         var eB = hostB.Create(new Position(0, 0));
-        var watch = hostB.Watch<Velocity, VelocityHandler>();
+        var watch = hostB.Watch<Velocity, Velocity, VelocityHandler>();
         watch.Handler = new VelocityHandler(0);
         watch.Snapshot(hostB);
 

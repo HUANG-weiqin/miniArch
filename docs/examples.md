@@ -106,9 +106,11 @@ var enemy = world.Create(new Health(50), new EnemyTag());
 
 // ── ChangeWatch: track Health value changes on alive enemies ───────────
 // Handler struct accumulates old/new pairs for later processing.
-struct HealthChangeHandler : IChangeHandler<Health>
+struct HealthChangeHandler : IChangeHandler<Health, Health>
 {
     public int ChangeCount;
+    // Identity projection: compare the whole component.
+    public Health Project(in Health component) => component;
     public void OnChange(World world, Entity entity, in Health oldValue, in Health newValue)
     {
         ChangeCount++;
@@ -116,7 +118,7 @@ struct HealthChangeHandler : IChangeHandler<Health>
     }
 }
 
-var hpWatch = world.Watch<Health, HealthChangeHandler>(
+var hpWatch = world.Watch<Health, Health, HealthChangeHandler>(
     new QueryDescription().With<Health>().With<EnemyTag>().Without<Dead>());
 hpWatch.Snapshot(world);
 
@@ -171,7 +173,7 @@ readonly record struct Dead;
 
 ## 4b. Projected ChangeWatch
 
-When you want to track only a specific field or a computed value from a component, use the projected variant.
+When you want to track only a specific field or a computed value from a component, project it in the handler instead of returning the whole component.
 
 ```csharp
 using MiniArch;
@@ -184,7 +186,7 @@ struct XProjector : IChangeHandler<Position, float>
 {
     public int ChangeCount;
     public float Project(in Position pos) => pos.X;
-    public void OnChange(World world, Entity entity, float oldValue, float newValue)
+    public void OnChange(World world, Entity entity, in float oldValue, in float newValue)
     {
         ChangeCount++;
         Console.WriteLine($"{entity}: X {oldValue} → {newValue}");

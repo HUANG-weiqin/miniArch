@@ -5,15 +5,17 @@ using Xunit;
 namespace MiniArchTests.UserApi;
 
 /// <summary>
-/// Tests for <see cref="ChangeWatch{TComponent, THandler}"/> API.
+/// Tests for <see cref="ChangeWatch{TComponent, TValue, THandler}"/> with an identity projection.
 /// </summary>
 public class ChangeQueryTests
 {
     private readonly record struct Position(int X, int Y) : System.IEquatable<Position>;
     private readonly record struct Velocity(int Dx, int Dy);
 
-    private struct PositionHandler : IChangeHandler<Position>
+    private struct PositionHandler : IChangeHandler<Position, Position>
     {
+        public Position Project(in Position component) => component;
+
         public System.Collections.Generic.List<(Entity Entity, Position Old, Position New)> Changes;
 
         public PositionHandler(int _)
@@ -27,8 +29,10 @@ public class ChangeQueryTests
         }
     }
 
-    private struct VelocityHandler : IChangeHandler<Velocity>
+    private struct VelocityHandler : IChangeHandler<Velocity, Velocity>
     {
+        public Velocity Project(in Velocity component) => component;
+
         public System.Collections.Generic.List<(Entity Entity, Velocity Old, Velocity New)> Changes;
 
         public VelocityHandler(int _)
@@ -48,7 +52,7 @@ public class ChangeQueryTests
     public void Watch_captures_direct_World_Set()
     {
         using var world = new World();
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = new PositionHandler(0);
         var e = world.Create(new Position(0, 0));
         watch.Snapshot(world);
@@ -66,7 +70,7 @@ public class ChangeQueryTests
     public void Watch_captures_CommandStream_Set()
     {
         using var world = new World();
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = new PositionHandler(0);
         var e = world.Create(new Position(0, 0));
         watch.Snapshot(world);
@@ -86,7 +90,7 @@ public class ChangeQueryTests
     public void Watch_captures_GetRef_direct_write()
     {
         using var world = new World();
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = new PositionHandler(0);
         var e = world.Create(new Position(0, 0));
         watch.Snapshot(world);
@@ -105,7 +109,7 @@ public class ChangeQueryTests
     public void Watch_captures_chunk_span_direct_write()
     {
         using var world = new World();
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = new PositionHandler(0);
         var e = world.Create(new Position(0, 0));
         watch.Snapshot(world);
@@ -132,7 +136,7 @@ public class ChangeQueryTests
         var e = world.Create(new Position(0, 0));
         world.Set(e, new Position(10, 20));
 
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = new PositionHandler(0);
         watch.Snapshot(world); // baseline at (10,20)
 
@@ -148,7 +152,7 @@ public class ChangeQueryTests
     public void Watch_same_entity_multiple_sets_keeps_first_old_and_latest_new()
     {
         using var world = new World();
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = new PositionHandler(0);
         var e = world.Create(new Position(0, 0));
         watch.Snapshot(world);
@@ -167,7 +171,7 @@ public class ChangeQueryTests
     public void Multiple_Diffs_same_baseline_repeat()
     {
         using var world = new World();
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = new PositionHandler(0);
         var e = world.Create(new Position(0, 0));
         watch.Snapshot(world);
@@ -184,7 +188,7 @@ public class ChangeQueryTests
     public void Snapshot_and_diff_twice_clears_baseline()
     {
         using var world = new World();
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = new PositionHandler(0);
         var e = world.Create(new Position(0, 0));
         watch.Snapshot(world);
@@ -205,9 +209,9 @@ public class ChangeQueryTests
     public void Different_types_remain_independent()
     {
         using var world = new World();
-        var watchPos = world.Watch<Position, PositionHandler>();
+        var watchPos = world.Watch<Position, Position, PositionHandler>();
         watchPos.Handler = new PositionHandler(0);
-        var watchVel = world.Watch<Velocity, VelocityHandler>();
+        var watchVel = world.Watch<Velocity, Velocity, VelocityHandler>();
         watchVel.Handler = new VelocityHandler(0);
         var e = world.Create(new Position(0, 0), new Velocity(1, 2));
 
@@ -231,7 +235,7 @@ public class ChangeQueryTests
     public void Handle_throws_after_world_dispose()
     {
         var world = new World();
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = new PositionHandler(0);
         watch.Snapshot(world);
         world.Dispose();
@@ -243,7 +247,7 @@ public class ChangeQueryTests
     public void Diff_before_Snapshot_throws()
     {
         using var world = new World();
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         Assert.Throws<InvalidOperationException>(() => watch.Diff(world));
     }
 
@@ -253,7 +257,7 @@ public class ChangeQueryTests
     public void Destroy_with_pending_value_removes_change_entry()
     {
         using var world = new World(entityCapacity: 1);
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = new PositionHandler(0);
         var e = world.Create(new Position(0, 0));
         watch.Snapshot(world);
@@ -274,7 +278,7 @@ public class ChangeQueryTests
     public void Watch_handles_world_growth_after_arming()
     {
         using var world = new World(entityCapacity: 64);
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = new PositionHandler(0);
 
         Entity e1 = default;
@@ -297,7 +301,7 @@ public class ChangeQueryTests
     public void Watch_ignores_noop_set()
     {
         using var world = new World();
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = new PositionHandler(0);
         var e = world.Create(new Position(5, 10));
         watch.Snapshot(world);
@@ -311,7 +315,7 @@ public class ChangeQueryTests
     public void Watch_removes_change_when_value_returns_to_original()
     {
         using var world = new World();
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = new PositionHandler(0);
         var e = world.Create(new Position(0, 0));
         watch.Snapshot(world);
@@ -327,7 +331,7 @@ public class ChangeQueryTests
     public void Watch_partial_revert_keeps_other_entities()
     {
         using var world = new World();
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = new PositionHandler(0);
         var e1 = world.Create(new Position(0, 0));
         var e2 = world.Create(new Position(100, 100));
@@ -346,7 +350,7 @@ public class ChangeQueryTests
     public void BUG_ChangeWatch_recycled_entity_does_not_inherit_previous_generation_baseline()
     {
         using var world = new World(entityCapacity: 1);
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = new PositionHandler(0);
         var e1 = world.Create(new Position(0, 0));
         watch.Snapshot(world);

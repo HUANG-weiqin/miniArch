@@ -15,7 +15,7 @@ public class SetTrackingBenchmark
 
     private World _world = null!;
     private Entity[] _entities = null!;
-    private ChangeWatch<Position, SetTrackingHandler>? _valueWatch;
+    private ChangeWatch<Position, Position, SetTrackingHandler>? _valueWatch;
     private TransitionWatch<SetTrackingTransitionHandler>? _transitionWatch;
 
     [Params(false, true)]
@@ -33,7 +33,7 @@ public class SetTrackingBenchmark
 
         if (Tracked)
         {
-            _valueWatch = _world.Watch<Position, SetTrackingHandler>();
+            _valueWatch = _world.Watch<Position, Position, SetTrackingHandler>();
             _valueWatch.Snapshot(_world);
         }
     }
@@ -58,7 +58,7 @@ public class SetTrackingBenchmark
         _world = new World();
         if (Tracked)
         {
-            _valueWatch = _world.Watch<Position, SetTrackingHandler>();
+            _valueWatch = _world.Watch<Position, Position, SetTrackingHandler>();
             _valueWatch.Snapshot(_world);
             _transitionWatch = _world.Watch<SetTrackingTransitionHandler>(
                 new QueryDescription().With<Position>());
@@ -84,8 +84,10 @@ public class SetTrackingBenchmark
 }
 
 // Local handler structs to prevent JIT dead-code elimination
-struct SetTrackingHandler : IChangeHandler<Position>
+struct SetTrackingHandler : IChangeHandler<Position, Position>
 {
+    public Position Project(in Position component) => component;
+
     public int TotalChanges;
     public int Checksum;
 

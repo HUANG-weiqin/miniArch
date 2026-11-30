@@ -1,22 +1,11 @@
 namespace MiniArch;
 
 /// <summary>
-/// Handles value changes for a component type <typeparamref name="TComponent"/>.
-/// Used by <see cref="ChangeWatch{TComponent, THandler}"/>.
-/// </summary>
-public interface IChangeHandler<TComponent>
-    where TComponent : unmanaged, IEquatable<TComponent>
-{
-    /// <summary>
-    /// Called for each entity whose component value differs from the snapshot baseline.
-    /// </summary>
-    void OnChange(World world, Entity entity, in TComponent oldValue, in TComponent newValue);
-}
-
-/// <summary>
-/// Handles projected value changes for a component type <typeparamref name="TComponent"/>,
+/// Handles value changes for a component type <typeparamref name="TComponent"/>,
 /// projecting to <typeparamref name="TValue"/> for comparison.
 /// Used by <see cref="ChangeWatch{TComponent, TValue, THandler}"/>.
+/// To watch the whole component, use <typeparamref name="TComponent"/> as
+/// <typeparamref name="TValue"/> and return the component from <see cref="Project"/>.
 /// </summary>
 public interface IChangeHandler<TComponent, TValue>
     where TComponent : unmanaged
@@ -30,5 +19,5 @@ public interface IChangeHandler<TComponent, TValue>
     /// <summary>
     /// Called for each entity whose projected value differs from the snapshot baseline.
     /// </summary>
-    void OnChange(World world, Entity entity, TValue oldValue, TValue newValue);
+    void OnChange(World world, Entity entity, in TValue oldValue, in TValue newValue);
 }
