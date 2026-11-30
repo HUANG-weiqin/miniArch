@@ -451,8 +451,6 @@ public sealed class FrameDelta
         internal int ByteCount => (int)_byteCount;
         internal int OpCount => _opCount;
 
-        internal void AddReserve(Entity entity) => AddOperation(GetEntityOperationWireSize(entity));
-
         internal void AddReserve(Entity entity, bool useMaxEntityWireSize) =>
             AddOperation(1 + GetBudgetEntityWireSize(entity, useMaxEntityWireSize));
 
@@ -463,9 +461,6 @@ public sealed class FrameDelta
 
         internal void AddComponentData(Entity entity, ComponentType componentType, int dataSize) =>
             AddOperation(GetComponentDataOperationWireSize(entity, componentType, dataSize));
-
-        internal void AddCreate(Entity entity, ReadOnlySpan<RawComponentValue> components) =>
-            AddOperation(GetCreateOperationWireSize(entity, components));
 
         internal void AddCreate(
             Entity entity, ReadOnlySpan<RawComponentValue> components, bool useMaxEntityWireSize)
@@ -680,7 +675,7 @@ public sealed class FrameDelta
 
     // ── Decoder API ────────────────────────────────────────────────────
 
-    internal OpDecoder GetDecoder() => new(_buffer, _length, 0);
+    internal OpDecoder GetDecoder() => new(_buffer, _length);
 
     /// <summary>
     /// Cursor-based decoder that reads operations from the packed buffer.
@@ -699,11 +694,11 @@ public sealed class FrameDelta
         public DeltaOpKind Kind { get; private set; }
         public Entity Entity { get; private set; }
 
-        internal OpDecoder(byte[] buffer, int length, int startPos = 0)
+        internal OpDecoder(byte[] buffer, int length)
         {
             _buffer = buffer;
             _end = length;
-            _pos = startPos;
+            _pos = 0;
             _opCount = 0;
             Kind = default;
             Entity = default;

@@ -603,9 +603,9 @@ public sealed class FrameDeltaDeterminismTests
         };
 
         var budget = new FrameDelta.Budget();
-        budget.AddReserve(first);
+        budget.AddReserve(first, useMaxEntityWireSize: false);
         budget.AddRelease(first);
-        budget.AddCreate(first, components);
+        budget.AddCreate(first, components, useMaxEntityWireSize: false);
         budget.AddComponentData(first, componentType, componentBytes.Length);
         budget.AddComponentData(second, componentType, componentBytes.Length);
         budget.AddRemove(second, componentType);

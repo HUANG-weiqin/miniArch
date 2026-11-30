@@ -226,69 +226,123 @@ public sealed partial class CommandStream
         return current < 0;
     }
 
+    // ── Pending entities → FrameDelta ops ─────────────────────────────
+
+    /// <summary>
+    /// Receives the pending-entity ops of a frame from
+    /// <see cref="VisitPendingEntities{TSink}"/>. The budget preflight and the
+    /// writer both implement it, so they can never disagree on which ops a
+    /// frame contains. Implementations are structs: each instantiation is
+    /// specialized and the per-op calls inline.
+    /// </summary>
+    private interface IPendingEntitySink
+    {
+        void Reserve(Entity entity, bool useMaxEntityWireSize);
+        void Release(Entity entity);
+        void Create(Entity entity, ReadOnlySpan<RawComponentValue> components, bool useMaxEntityWireSize);
+    }
+
+    private struct BudgetSink : IPendingEntitySink
+    {
+        public FrameDelta.Budget Budget;
+
+        public void Reserve(Entity entity, bool useMaxEntityWireSize) =>
+            Budget.AddReserve(entity, useMaxEntityWireSize);
+
+        public void Release(Entity entity) => Budget.AddRelease(entity);
+
+        public void Create(Entity entity, ReadOnlySpan<RawComponentValue> components, bool useMaxEntityWireSize) =>
+            Budget.AddCreate(entity, components, useMaxEntityWireSize);
+    }
+
+    private readonly struct WriterSink : IPendingEntitySink
+    {
+        private readonly FrameDelta _delta;
+
+        public WriterSink(FrameDelta delta) => _delta = delta;
+
+        // The writer emits after deferred resolution, so every endpoint it
+        // sees has its final width; useMaxEntityWireSize only matters to the budget.
+        public void Reserve(Entity entity, bool useMaxEntityWireSize) => _delta.AddReserve(entity);
+        public void Release(Entity entity) => _delta.AddRelease(entity);
+
+        public void Create(Entity entity, ReadOnlySpan<RawComponentValue> components, bool useMaxEntityWireSize) =>
+            _delta.AddCreate(entity, components);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool ShouldEmitPendingBatch(bool canceled, Entity entity, bool deferredMode)
         => deferredMode ? !canceled : !canceled || !entity.IsPlaceholder;
 
-    private static void AccumulatePendingEntitiesDeltaBudget(
-        ref FrameDelta.Budget budget, in PendingBatchView view, bool deferredMode)
+    /// <summary>
+    /// Feeds the pending-entity ops of a frame (Reserve, then Create or
+    /// Release) to <paramref name="sink"/> in wire order.
+    /// </summary>
+    private static void VisitPendingEntities<TSink>(
+        ref TSink sink, in PendingBatchView view, bool deferredMode)
+        where TSink : struct, IPendingEntitySink
     {
         var batchCanceled = view.Canceled;
         var batchEntities = view.Entities;
         var pendingBatchCount = view.Count;
 
+        // Deferred (placeholder) mode: all Reserves first, then all Creates.
+        // ReplayCore then has every placeholder seq->real mapping before it
+        // reads any Create payload, which may reference other placeholders of
+        // the same frame.
         if (deferredMode)
         {
             for (var i = 0; i < pendingBatchCount; i++)
             {
                 if (ShouldEmitPendingBatch(batchCanceled[i], batchEntities[i], deferredMode))
-                    budget.AddReserve(batchEntities[i]);
+                    sink.Reserve(batchEntities[i], useMaxEntityWireSize: false);
             }
 
             for (var i = 0; i < pendingBatchCount; i++)
             {
                 if (ShouldEmitPendingBatch(batchCanceled[i], batchEntities[i], deferredMode))
-                    AccumulateCreateDeltaBudget(ref budget, view, i);
+                    VisitCreate(ref sink, view, i, useMaxEntityWireSize: false);
             }
             return;
         }
 
+        // Real-id mode: one pass, Reserve + Create/Release per entity, so the
+        // Release of a cancelled entity can recycle its id for a later Create
+        // in the same frame.
         for (var i = 0; i < pendingBatchCount; i++)
         {
             var entity = batchEntities[i];
             var canceled = batchCanceled[i];
 
-            // A cancelled deferred batch never reserved a source-world id. In
-            // real-id output mode it therefore has no allocator event to mirror.
-            // ResolveDeferredCreates intentionally leaves its placeholder intact,
-            // which makes this distinction observable without extra state.
+            // A cancelled deferred batch never reserved a source-world id, so it
+            // has no allocator event to mirror. ResolveDeferredCreates leaves its
+            // placeholder intact, which makes it recognisable here.
             if (!ShouldEmitPendingBatch(canceled, entity, deferredMode))
                 continue;
 
-            // Real-id output is budgeted before deferred resolution so budget
-            // failure cannot consume allocator state. An unresolved placeholder
-            // may resolve to any legal id/version width; charge the 10-byte
-            // maximum for both endpoint occurrences.
+            // The budget runs before deferred resolution so a budget failure
+            // cannot consume allocator state. An unresolved placeholder may
+            // resolve to any legal id/version width, so the budget charges the
+            // maximum width for both of its endpoint occurrences.
             var useMaxEntityWireSize = entity.IsPlaceholder;
-            budget.AddReserve(entity, useMaxEntityWireSize);
+            sink.Reserve(entity, useMaxEntityWireSize);
 
             if (canceled)
-                budget.AddRelease(entity);
+                sink.Release(entity);
             else
-                AccumulateCreateDeltaBudget(ref budget, view, i, useMaxEntityWireSize);
+                VisitCreate(ref sink, view, i, useMaxEntityWireSize);
         }
     }
 
-    private static void AccumulateCreateDeltaBudget(
-        ref FrameDelta.Budget budget, in PendingBatchView view, int index,
-        bool useMaxEntityWireSize = false)
+    private static void VisitCreate<TSink>(
+        ref TSink sink, in PendingBatchView view, int index, bool useMaxEntityWireSize)
+        where TSink : struct, IPendingEntitySink
     {
         var entity = view.Entities[index];
         var rawCount = view.CompCounts[index];
         if (rawCount == 0)
         {
-            budget.AddCreate(
-                entity, ReadOnlySpan<RawComponentValue>.Empty, useMaxEntityWireSize);
+            sink.Create(entity, ReadOnlySpan<RawComponentValue>.Empty, useMaxEntityWireSize);
             return;
         }
 
@@ -297,8 +351,7 @@ public sealed partial class CommandStream
         try
         {
             var componentCount = CollectCreateComponents(view, index, rented, out fillCount);
-            budget.AddCreate(
-                entity, rented.AsSpan(0, componentCount), useMaxEntityWireSize);
+            sink.Create(entity, rented.AsSpan(0, componentCount), useMaxEntityWireSize);
         }
         finally
         {
@@ -307,91 +360,6 @@ public sealed partial class CommandStream
             ArrayPool<RawComponentValue>.Shared.Return(rented);
         }
     }
-
-    private static void EmitPendingEntitiesToDelta(FrameDelta delta, in PendingBatchView view, bool deferredMode = false)
-    {
-        var batchCanceled = view.Canceled;
-        var batchEntities = view.Entities;
-        var pendingBatchCount = view.Count;
-
-        // Deferred (placeholder) mode: emit all Reserves first, then all
-        // Creates.  This guarantees that when ReplayCore processes the delta
-        // sequentially, every placeholder seq->real mapping is established
-        // before any Create payload is read —essential because a Create's
-        // component data may contain Entity refs that reference other
-        // placeholders in the same frame.
-        //
-        // Real-id mode: keep the original single-pass per-entity emission
-        // (Reserve + Create/Release) so that a Release of a cancelled entity
-        // can recycle its id for a later Create in the same frame.
-        if (deferredMode)
-        {
-            // Pass 1: all Reserves for non-cancelled deferred entities.
-            for (var i = 0; i < pendingBatchCount; i++)
-            {
-                if (!ShouldEmitPendingBatch(batchCanceled[i], batchEntities[i], deferredMode)) continue;
-                delta.AddReserve(batchEntities[i]);
-            }
-
-            // Pass 2: all Creates for non-cancelled deferred entities.
-            for (var i = 0; i < pendingBatchCount; i++)
-            {
-                if (!ShouldEmitPendingBatch(batchCanceled[i], batchEntities[i], deferredMode)) continue;
-                EmitCreateFromBatch(delta, view, i);
-            }
-            return;
-        }
-
-        // ── Real-id (single-pass, per-entity) ──────────────────────
-        for (var i = 0; i < pendingBatchCount; i++)
-        {
-            var entity = batchEntities[i];
-            var canceled = batchCanceled[i];
-
-            // Cancelled deferred batches are still placeholders after resolution
-            // because they never touched the source allocator. Emitting a
-            // placeholder Reserve+Release in an otherwise real-id delta would
-            // advance only the replica allocator and break convergence.
-            if (!ShouldEmitPendingBatch(canceled, entity, deferredMode))
-                continue;
-
-            delta.AddReserve(entity);
-
-            if (canceled)
-            {
-                delta.AddRelease(entity);
-                continue;
-            }
-
-            EmitCreateFromBatch(delta, view, i);
-        }
-    }
-
-    private static void EmitCreateFromBatch(FrameDelta delta, in PendingBatchView view, int index)
-    {
-        var entity = view.Entities[index];
-        var rawCount = view.CompCounts[index];
-        if (rawCount == 0)
-        {
-            delta.AddCreate(entity, ReadOnlySpan<RawComponentValue>.Empty);
-            return;
-        }
-
-        var rented = ArrayPool<RawComponentValue>.Shared.Rent(rawCount);
-        var fillCount = 0;
-        try
-        {
-            var componentCount = CollectCreateComponents(view, index, rented, out fillCount);
-            delta.AddCreate(entity, rented.AsSpan(0, componentCount));
-        }
-        finally
-        {
-            if (fillCount > 0)
-                Array.Clear(rented, 0, fillCount);
-            ArrayPool<RawComponentValue>.Shared.Return(rented);
-        }
-    }
-
 
     private static int CollectCreateComponents(
         in PendingBatchView view, int index, RawComponentValue[] destination, out int fillCount)

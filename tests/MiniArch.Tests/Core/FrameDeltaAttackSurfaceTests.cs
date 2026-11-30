@@ -516,7 +516,7 @@ public sealed class FrameDeltaAttackSurfaceTests
     public void Decoder_ReadBytes_negative_length_throws()
     {
         var buf = new byte[64];
-        var decoder = new FrameDelta.OpDecoder(buf, buf.Length, 0);
+        var decoder = new FrameDelta.OpDecoder(buf, buf.Length);
         // A negative length is larger than any remaining span as unsigned.
         var ex = Assert.Throws<InvalidOperationException>(() => decoder.ReadBytes(-1));
         Assert.Contains("insufficient data bytes", ex.Message);
@@ -528,7 +528,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         var buf = new System.Collections.Generic.List<byte>();
         buf.AddRange(V(1234)); // component type id
         buf.AddRange(V(-1));   // size = -1
-        var decoder = new FrameDelta.OpDecoder(buf.ToArray(), buf.Count, 0);
+        var decoder = new FrameDelta.OpDecoder(buf.ToArray(), buf.Count);
         // ReadVarint rejects the unsigned LEB128 encoding of -1.
         var ex = Assert.Throws<InvalidOperationException>(() => decoder.SkipData());
         Assert.Contains("int.MaxValue", ex.Message);
@@ -539,7 +539,7 @@ public sealed class FrameDeltaAttackSurfaceTests
     {
         var buf = new System.Collections.Generic.List<byte>();
         buf.AddRange(V(-1)); // compCount = -1
-        var decoder = new FrameDelta.OpDecoder(buf.ToArray(), buf.Count, 0);
+        var decoder = new FrameDelta.OpDecoder(buf.ToArray(), buf.Count);
         // ReadVarint rejects the unsigned LEB128 encoding of -1.
         var ex = Assert.Throws<InvalidOperationException>(() => decoder.SkipCreatePayload());
         Assert.Contains("int.MaxValue", ex.Message);
@@ -552,7 +552,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         buf.AddRange(V(1));   // compCount = 1
         buf.AddRange(V(42));  // component type
         buf.AddRange(V(-1));  // size = -1 (unsigned LEB128 exceeds int.MaxValue)
-        var decoder = new FrameDelta.OpDecoder(buf.ToArray(), buf.Count, 0);
+        var decoder = new FrameDelta.OpDecoder(buf.ToArray(), buf.Count);
         // ReadVarint rejects the unsigned LEB128 encoding of -1.
         var ex = Assert.Throws<InvalidOperationException>(() => decoder.SkipCreatePayload());
         Assert.Contains("int.MaxValue", ex.Message);
@@ -573,7 +573,8 @@ public sealed class FrameDeltaAttackSurfaceTests
         // _pos = 5, _end = 10 → only 5 bytes remaining
         // length = int.MaxValue → 5 + int.MaxValue overflows in old code
         var buf = new byte[10];
-        var decoder = new FrameDelta.OpDecoder(buf, buf.Length, 5);
+        var decoder = new FrameDelta.OpDecoder(buf, buf.Length);
+        decoder.ReadBytes(5); // advance _pos to 5
         Assert.Throws<InvalidOperationException>(() => decoder.ReadBytes(int.MaxValue));
     }
 
@@ -584,7 +585,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         // After reading type (+1) and size (+5), _pos = 6, _end = 6.
         // _pos + int.MaxValue overflows → old code bypasses bounds.
         var buf = new byte[] { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x07 };
-        var decoder = new FrameDelta.OpDecoder(buf, buf.Length, 0);
+        var decoder = new FrameDelta.OpDecoder(buf, buf.Length);
 
         Assert.Throws<InvalidOperationException>(() =>
         {
@@ -601,7 +602,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         // Wire: compCount=1, type=42, size=int.MaxValue (FF FF FF FF 07)
         // After reading count (+1), type (+1), size (+5): _pos=7, _end=7.
         var buf = new byte[] { 0x01, 0x2A, 0xFF, 0xFF, 0xFF, 0xFF, 0x07 };
-        var decoder = new FrameDelta.OpDecoder(buf, buf.Length, 0);
+        var decoder = new FrameDelta.OpDecoder(buf, buf.Length);
 
         Assert.Throws<InvalidOperationException>(() =>
         {

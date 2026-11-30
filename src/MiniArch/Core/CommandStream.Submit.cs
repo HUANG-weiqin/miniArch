@@ -793,8 +793,9 @@ public sealed partial class CommandStream
 
     private static void EmitPrepared(FrameDelta delta, FrozenState frozen, bool deferredMode)
     {
-        // The wire and typed paths share the phase order, not a byte representation.
-        EmitPendingEntitiesToDelta(delta, frozen.Pending, deferredMode);
+        // Same traversal and phase order as PreflightFrameDeltaBudget.
+        var writer = new WriterSink(delta);
+        VisitPendingEntities(ref writer, frozen.Pending, deferredMode);
 
         foreach (var store in frozen.Stores)
         {
@@ -811,17 +812,18 @@ public sealed partial class CommandStream
         if (IsFrameDeltaWithinUpperBound(deferredMode))
             return;
 
-        var budget = new FrameDelta.Budget();
-        AccumulatePendingEntitiesDeltaBudget(ref budget, _frozen.Pending, deferredMode);
+        // Same traversal and phase order as EmitPrepared.
+        var sink = new BudgetSink();
+        VisitPendingEntities(ref sink, _frozen.Pending, deferredMode);
 
         foreach (var store in _frozen.Stores)
         {
             if (store?.HasCommands == true)
-                store.AccumulateDeltaBudget(ref budget);
+                store.AccumulateDeltaBudget(ref sink.Budget);
         }
 
         for (var i = 0; i < _frozen.DestroyCount; i++)
-            budget.AddDestroy(_frozen.DestroyEntities[i]);
+            sink.Budget.AddDestroy(_frozen.DestroyEntities[i]);
     }
 
     private bool IsFrameDeltaWithinUpperBound(bool deferredMode)
