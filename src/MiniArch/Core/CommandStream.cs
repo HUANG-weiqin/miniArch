@@ -21,9 +21,8 @@ public sealed partial class CommandStream
     // Pooled mutable buffer bundle. _frozen holds the current recording state;
     // _spareFrozen is a recycled standby (when the background worker is done);
     // _pendingFrozen holds state handed off to the background emit worker.
-    // A single reference swap in SwapOutState replaces the old 13-field-by-field
-    // swap, eliminating a class of silent correctness bugs that only surface on
-    // the async path.
+    // SwapOutState hands a whole frame over with one reference swap, so no
+    // field can be left behind on the async path.
     private FrozenState _frozen;
     private FrozenState? _spareFrozen;
     private FrozenState? _pendingFrozen;
@@ -254,7 +253,7 @@ public sealed partial class CommandStream
                 .AsSpan(0, components.Length);
         var count = 0;
 
-        // Step 2: Create ONE ComponentMerger and scan all stores (no per-store OverlayCollector)
+        // Step 2: one ComponentMerger scans all stores
         var merger = new ComponentMerger(this, mergedTypes, mergedOffsets, mergedSizes, ref count);
 
         try
@@ -293,7 +292,7 @@ public sealed partial class CommandStream
             {
                 // Probe the merger's FINAL effective values (archetype raw copy +
                 // store overlay merged) — raw archetype bytes that an overlay
-                // supersedes or removes must not flag the frame (P0 via Clone).
+                // supersedes or removes must not flag the frame.
                 FlagFrameIfMayContainPlaceholder(finalTypes[i],
                     new ReadOnlySpan<byte>(_frozen.BatchBuf, finalOffsets[i], finalSizes[i]));
                 CommitBatchComponent(batchIdx, finalTypes[i], finalOffsets[i], finalSizes[i]);
@@ -509,10 +508,9 @@ public sealed partial class CommandStream
 
     private int _deferredSeq;
     private int[] _pendingBatchDeferredArr = [];
-    // Indexed by placeholder.Version (== seq), value is the resolved real Entity.
-    // Entries outside [0, _deferredSeq) are stale; entries inside default to
-    // InvalidReal and are written with real entities as they get allocated.
-    // Id < 0 means "not yet resolved" (cancelled placeholder); real ids are >= 0.
+    // Pooled seq -> real map for ResolveDeferredCreates, indexed by
+    // placeholder.Version (== seq). Filled with the Entity(-1, -1) sentinel on
+    // each use; Id < 0 means cancelled/unresolved, real ids are >= 0.
     private Entity[]? _resolveMapPool;
 #if DEBUG
     private int[] _pendingBatchDeferredEpoch = [];

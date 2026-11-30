@@ -111,7 +111,7 @@ public sealed partial class CommandStream
             // below corrects this divergence so the source's free-list matches the
             // shadow's after Replay.
             //
-            // Entity-reference / layout rejection (T2.7) is flag-driven: the
+            // Entity-reference / layout rejection is flag-driven: the
             // record path probes component values and explicit endpoints, setting
             // a frame flag only when a reference may need validation (or a component
             // layout is unresolvable). The scan below runs the full last-wins
@@ -285,7 +285,7 @@ public sealed partial class CommandStream
     }
 
     /// <summary>
-    /// T2.7 record-path probe: sets the frame flag when a written component value
+    /// Record-path probe: sets the frame flag when a written component value
     /// may contain a placeholder ref (or its layout cannot be verified), so the
     /// submit/snapshot scan skips its full pass for placeholder-free frames. Never
     /// throws; layout-verification failures surface at the scan's original timing,
@@ -298,7 +298,7 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void FlagFrameIfMayContainPlaceholder<T>(in T data) where T : unmanaged
     {
-        // T2.8: single readonly static field read per written value. Types without
+        // A single readonly static field read per written value. Types without
         // Entity fields (the common case) pay one load + one perfectly predicted
         // branch. Types with Entity fields probe each field for a placeholder and
         // set the frame flag (monotonic, so probing stops after the first hit).
@@ -384,7 +384,7 @@ public sealed partial class CommandStream
         }
     }
 
-    // ── Consume-side entity-reference / layout rejection (T2.5) ──────
+    // ── Consume-side entity-reference / layout rejection ─────────────
     //
     // Runs in the consume path (Submit / Snapshot / SnapshotInto / async handoff)
     // before any id reservation, free-list realignment, materialization, delta
@@ -394,7 +394,7 @@ public sealed partial class CommandStream
     // layout cannot be resolved (for example Entity-bearing LayoutKind.Auto) —
     // the same contract and message text as Validate(). Because it runs before
     // ResolveDeferredCreates, a rejection consumes no allocator id/version
-    // (the pre-T2.5 preflight boundary) and prevents source/replica divergence.
+    // and prevents source/replica divergence.
 
     /// <summary>
     /// True when <paramref name="embedded"/> is a placeholder created by this
@@ -731,12 +731,11 @@ public sealed partial class CommandStream
     {
         try
         {
-            // validation is opt-in (Validate()) — the default async path runs zero
-            // preflight contract checks. What must still happen on the calling
-            // thread before the worker owns the state: the slot-reservation
-            // invariant check (defense-in-depth), the flag-driven embedded-
-            // placeholder / layout scan (T2.7, only for flagged frames — before
-            // any id reservation), the FrameDelta budget check (so an oversized
+            // Component-presence validation is opt-in (Validate()). What must
+            // still happen on the calling thread before the worker owns the
+            // state: the slot-reservation invariant check (defense-in-depth), the
+            // flag-driven embedded-placeholder / layout scan (only for flagged
+            // frames, before any id reservation), the FrameDelta budget check (so an oversized
             // frame fails before free-list realignment, real-id reservation, state
             // swap and worker start), free-list alignment, and deferred resolution.
             PreValidatePendingSlots();

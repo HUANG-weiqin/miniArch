@@ -92,8 +92,8 @@ public sealed partial class World : IDisposable
     // mapLen resets to 0 at the start of each ReplayCore call to prevent stale
     // mappings from previous frames leaking into the current replay.
     private Entity[] _replayPlaceholderMap = [];
-    // Number of valid entries in _replayPlaceholderMap (power-of-two array length).
-    // Snapshot by Replay() to populate the internal mapping for TryResolvePlaceholder.
+    // Valid length of _replayPlaceholderMap: set by ReplayCore, read by
+    // TryResolvePlaceholder, reset to 0 by RestoreState.
     private int _replayMapCount;
 
     private EntityRecord[] _records;
@@ -845,9 +845,9 @@ public sealed partial class World : IDisposable
             return;
         }
 
-        // ComponentType is a 4-byte struct, so 32 entries cost 128 bytes of
-        // stack per span (256 bytes total) —well within limits. Entities with
-        // more components spill to ArrayPool, which is amortized zero-allocation.
+        // Three 32-entry spans of 4-byte elements cost 3 x 128 bytes of stack,
+        // well within limits. Entities with more components spill to ArrayPool,
+        // which is amortized zero-allocation.
         const int MaxStackComponents = 32;
 
         if (compCount <= MaxStackComponents)

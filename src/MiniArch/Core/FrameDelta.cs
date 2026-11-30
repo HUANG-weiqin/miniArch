@@ -208,8 +208,10 @@ public sealed class FrameDelta
     /// duplicate component types, unknown type ids, or invalid entity shapes.
     ///
     /// Call before <see cref="CommandStream.Replay(FrameDelta, bool)"/> for deltas
-    /// received over the network. Deltas produced locally by
-    /// <see cref="CommandStream"/> are always valid and can skip this step.
+    /// received from another process. A local snapshot does not run full
+    /// validation, so a delta produced from an illegal command sequence (for
+    /// example one targeting a handle after Destroy) can fail this check; call
+    /// <see cref="CommandStream.Validate"/> before snapshotting to catch that locally.
     /// </summary>
     /// <remarks>
     /// Walks the entire delta once (same cost as deserialization). Uses the
@@ -874,7 +876,7 @@ internal enum DeltaOpKind : byte
     Destroy = 0x09,
 }
 
-// ── Retained record struct (used by CommandStream) ───────────────────
+// ── Raw component value (CommandStream Create payloads) ──────────────
 
 internal readonly record struct RawComponentValue(
     ComponentType ComponentType,

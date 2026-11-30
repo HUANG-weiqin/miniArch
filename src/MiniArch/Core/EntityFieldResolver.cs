@@ -24,9 +24,8 @@ namespace MiniArch.Core;
 internal static class EntityFieldResolver
 {
     // Per-type-id cache: offsets[id] = canonical sorted byte offsets, or an
-    // empty array if the type has no Entity fields (or has been checked).
-    // All access is done under s_gate (reads outside the lock use
-    // Volatile.Read to ensure publication visibility).
+    // empty array if the type has no Entity fields. Writes happen under
+    // s_gate; reads use Volatile.Read without the lock.
     private static int[][]? s_offsetsByTypeId;
 
     private static readonly object s_gate = new();

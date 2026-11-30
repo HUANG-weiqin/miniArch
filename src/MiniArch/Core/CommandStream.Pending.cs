@@ -508,7 +508,7 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void WritePendingComponent<T>(int batchIdx, T component) where T : unmanaged
     {
-        // T2.7 record-path probe: flag the frame if this value may contain a
+        // Record-path probe: flag the frame if this value may contain a
         // placeholder ref (per-type static verdict; probe never throws). The
         // consume-time scan rejects flagged frames before any mutation.
         FlagFrameIfMayContainPlaceholder(component);
