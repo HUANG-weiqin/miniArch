@@ -21,40 +21,55 @@ public readonly struct ValidationResult
     }
 }
 
-/// <summary>Severity of a validation issue.</summary>
-public enum ValidationSeverity { Error, Warning }
-
-/// <summary>Which subsystem the issue belongs to.</summary>
-public enum ValidationCategory { EntitySlot, FreeList, Archetype }
-
-/// <summary>Specific invariant that was violated.</summary>
+/// <summary>The structural invariant a <see cref="ValidationIssue"/> reports as violated.</summary>
 public enum ValidationCode
 {
-    OrphanedSlot,
+    /// <summary>
+    /// An entity slot and an archetype row do not point at each other: the
+    /// slot's row is out of range or stores another entity, or a row stores an
+    /// entity whose slot is missing or points elsewhere.
+    /// </summary>
+    RecordRowMismatch,
+
+    /// <summary>Two occupied entity slots point at the same archetype row.</summary>
     SlotCollision,
+
+    /// <summary>A free-list entry is not an entity slot id.</summary>
+    FreeListOutOfRange,
+
+    /// <summary>A free-list entry names a slot that is still occupied.</summary>
     FreeListOccupied,
+
+    /// <summary>A free-list entry names a slot whose version is not positive.</summary>
+    FreeListInvalidVersion,
+
+    /// <summary>The same slot id appears more than once in the free list.</summary>
     FreeListDuplicate,
-    ArchetypeEntityCount,
+
+    /// <summary>The same entity id is stored in more than one archetype row.</summary>
     DuplicateEntityId,
-    SlotCapacityWarning,
+
+    /// <summary>
+    /// The world's reserved-slot count does not equal the slot count minus
+    /// occupied and free slots.
+    /// </summary>
+    ReservedCountMismatch,
 }
 
-/// <summary>A single validation finding.</summary>
+/// <summary>A single violated invariant.</summary>
 public readonly struct ValidationIssue
 {
-    public ValidationSeverity Severity { get; }
-    public ValidationCategory Category { get; }
+    /// <summary>The violated invariant.</summary>
     public ValidationCode Code { get; }
+
+    /// <summary>Human-readable details naming the slots, rows or entities involved.</summary>
     public string Description { get; }
 
-    internal ValidationIssue(ValidationSeverity severity, ValidationCategory category,
-        ValidationCode code, string description)
+    internal ValidationIssue(ValidationCode code, string description)
     {
-        Severity = severity;
-        Category = category;
         Code = code;
         Description = description;
     }
 
-    public override string ToString() => $"[{Severity}] {Category}.{Code}: {Description}";
+    public override string ToString() => $"{Code}: {Description}";
 }

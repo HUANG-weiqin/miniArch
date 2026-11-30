@@ -152,33 +152,23 @@ enum: MiniArch.Diagnostics.FreeSlotDiffKind
   Field: OrderMismatch -> MiniArch.Diagnostics.FreeSlotDiffKind [static, literal] = OrderMismatch (1)
   Field: VersionMismatch -> MiniArch.Diagnostics.FreeSlotDiffKind [static, literal] = VersionMismatch (0)
   Field: value__ -> System.Int32
-enum: MiniArch.Diagnostics.ValidationCategory
-  Field: Archetype -> MiniArch.Diagnostics.ValidationCategory [static, literal] = Archetype (2)
-  Field: EntitySlot -> MiniArch.Diagnostics.ValidationCategory [static, literal] = EntitySlot (0)
-  Field: FreeList -> MiniArch.Diagnostics.ValidationCategory [static, literal] = FreeList (1)
-  Field: value__ -> System.Int32
 enum: MiniArch.Diagnostics.ValidationCode
-  Field: ArchetypeEntityCount -> MiniArch.Diagnostics.ValidationCode [static, literal] = ArchetypeEntityCount (4)
-  Field: DuplicateEntityId -> MiniArch.Diagnostics.ValidationCode [static, literal] = DuplicateEntityId (5)
-  Field: FreeListDuplicate -> MiniArch.Diagnostics.ValidationCode [static, literal] = FreeListDuplicate (3)
-  Field: FreeListOccupied -> MiniArch.Diagnostics.ValidationCode [static, literal] = FreeListOccupied (2)
-  Field: OrphanedSlot -> MiniArch.Diagnostics.ValidationCode [static, literal] = OrphanedSlot (0)
-  Field: SlotCapacityWarning -> MiniArch.Diagnostics.ValidationCode [static, literal] = SlotCapacityWarning (6)
+  Field: DuplicateEntityId -> MiniArch.Diagnostics.ValidationCode [static, literal] = DuplicateEntityId (6)
+  Field: FreeListDuplicate -> MiniArch.Diagnostics.ValidationCode [static, literal] = FreeListDuplicate (5)
+  Field: FreeListInvalidVersion -> MiniArch.Diagnostics.ValidationCode [static, literal] = FreeListInvalidVersion (4)
+  Field: FreeListOccupied -> MiniArch.Diagnostics.ValidationCode [static, literal] = FreeListOccupied (3)
+  Field: FreeListOutOfRange -> MiniArch.Diagnostics.ValidationCode [static, literal] = FreeListOutOfRange (2)
+  Field: RecordRowMismatch -> MiniArch.Diagnostics.ValidationCode [static, literal] = RecordRowMismatch (0)
+  Field: ReservedCountMismatch -> MiniArch.Diagnostics.ValidationCode [static, literal] = ReservedCountMismatch (7)
   Field: SlotCollision -> MiniArch.Diagnostics.ValidationCode [static, literal] = SlotCollision (1)
   Field: value__ -> System.Int32
 struct: MiniArch.Diagnostics.ValidationIssue
   Method: ToString() -> System.String
-  Property: Category -> MiniArch.Diagnostics.ValidationCategory [get; ]
   Property: Code -> MiniArch.Diagnostics.ValidationCode [get; ]
   Property: Description -> System.String [get; ]
-  Property: Severity -> MiniArch.Diagnostics.ValidationSeverity [get; ]
 struct: MiniArch.Diagnostics.ValidationResult
   Property: IsValid -> System.Boolean [get; ]
   Property: Issues -> System.Collections.ObjectModel.ReadOnlyCollection<MiniArch.Diagnostics.ValidationIssue> [get; ]
-enum: MiniArch.Diagnostics.ValidationSeverity
-  Field: Error -> MiniArch.Diagnostics.ValidationSeverity [static, literal] = Error (0)
-  Field: Warning -> MiniArch.Diagnostics.ValidationSeverity [static, literal] = Warning (1)
-  Field: value__ -> System.Int32
 class: MiniArch.Diagnostics.WorldDiff
   Method: Compare(MiniArch.World worldA, MiniArch.World worldB) -> MiniArch.Diagnostics.WorldDiffResult
 class: MiniArch.Diagnostics.WorldDiffResult
