@@ -1,6 +1,5 @@
 using MiniArchBenchmarks;
 using MiniArch.Core;
-using System.Reflection;
 using MiniQueryCache = MiniArch.Core.QueryCache;
 
 namespace MiniArchTests.Core;
@@ -92,11 +91,10 @@ public sealed class ComplexQueryBenchmarkScenarioTests
     public void Complex_query_benchmark_world_uses_only_final_archetypes()
     {
         var state = BenchmarkWorldFactory.CreateMiniComplexQueryWorld(100);
-        var archetypes = GetArchetypes(state.World);
-        var emptyCount = archetypes.Count(archetype => archetype.EntityCount == 0);
+        var archetypes = state.World.GetArchetypeStats();
 
-        Assert.Equal(5, archetypes.Count);
-        Assert.Equal(0, emptyCount);
+        Assert.Equal(5, archetypes.Length);
+        Assert.All(archetypes, archetype => Assert.True(archetype.EntityCount > 0));
     }
 
     [Fact]
@@ -122,20 +120,5 @@ public sealed class ComplexQueryBenchmarkScenarioTests
         }
 
         return total;
-    }
-
-    private static IReadOnlyList<Archetype> GetArchetypes(World world)
-    {
-        var field = typeof(World).GetField("_archetypes", BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.NotNull(field);
-        var dictionary = Assert.IsAssignableFrom<System.Collections.IDictionary>(field.GetValue(world));
-
-        var archetypes = new List<Archetype>(dictionary.Count);
-        foreach (System.Collections.DictionaryEntry entry in dictionary)
-        {
-            archetypes.Add(Assert.IsType<Archetype>(entry.Value));
-        }
-
-        return archetypes;
     }
 }

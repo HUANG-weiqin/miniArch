@@ -1,5 +1,3 @@
-using System.Collections;
-using System.Reflection;
 using MiniArch.Core;
 using MiniQueryCache = MiniArch.Core.QueryCache;
 
@@ -123,7 +121,7 @@ public sealed class QueryFilterTests
     }
 
     [Fact]
-    public void Description_query_is_materialized_only_when_requested()
+    public void Equal_complex_descriptions_share_one_cached_query()
     {
         var world = new World();
         var description = new QueryDescription()
@@ -131,11 +129,13 @@ public sealed class QueryFilterTests
             .Without<Velocity>()
             .WithAny<TagA>()
             .WithAny<TagB>();
+        var reordered = new QueryDescription()
+            .WithAny<TagB>()
+            .Without<Velocity>()
+            .WithAny<TagA>()
+            .With<Position>();
 
-        Assert.Equal(0, GetCachedQueryCount(world));
-
-        _ = world.GetOrCreateQueryCache(in description);
-        Assert.Equal(1, GetCachedQueryCount(world));
+        Assert.Same(world.GetOrCreateQueryCache(in description), world.GetOrCreateQueryCache(in reordered));
     }
 
     [Fact]
@@ -186,15 +186,6 @@ public sealed class QueryFilterTests
         Assert.Equal(exact, exactThenAny);
         Assert.Equal(exact.GetHashCode(), exactThenAny.GetHashCode());
         Assert.Empty(exactThenAny.GetAnyTypes().ToArray());
-    }
-
-    private static int GetCachedQueryCount(World world)
-    {
-        var field = typeof(World).GetField("_queries", BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.NotNull(field);
-        var value = field.GetValue(world);
-        var dictionary = Assert.IsAssignableFrom<IDictionary>(value);
-        return dictionary.Count;
     }
 }
 

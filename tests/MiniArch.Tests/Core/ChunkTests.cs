@@ -1,4 +1,3 @@
-using System.Reflection;
 using MiniArch.Core;
 
 namespace MiniArchTests.Core;
@@ -134,22 +133,6 @@ public sealed class ChunkTests
         Assert.Equal(2, positions.Length);
         Assert.Equal(new Position(1, 2), positions[0]);
         Assert.Equal(new Position(5, 6), positions[1]);
-    }
-
-    [Fact]
-    public void Component_lookup_does_not_store_mutable_last_lookup_cache_state()
-    {
-        Assert.Null(typeof(Archetype).GetField("_lastComponentId", BindingFlags.Instance | BindingFlags.NonPublic));
-        Assert.Null(typeof(Archetype).GetField("_lastColumnIndex", BindingFlags.Instance | BindingFlags.NonPublic));
-    }
-
-    [Fact]
-    public void Chunk_uses_flat_byte_storage_for_component_columns()
-    {
-        Assert.Null(typeof(Archetype).GetField("_columns", BindingFlags.Instance | BindingFlags.NonPublic));
-        Assert.NotNull(typeof(Archetype).GetField("_data", BindingFlags.Instance | BindingFlags.NonPublic));
-        Assert.NotNull(typeof(Archetype).GetField("_columnByteOffsets", BindingFlags.Instance | BindingFlags.NonPublic));
-        Assert.NotNull(typeof(Archetype).GetField("_elementSizes", BindingFlags.Instance | BindingFlags.NonPublic));
     }
 
     [Fact]

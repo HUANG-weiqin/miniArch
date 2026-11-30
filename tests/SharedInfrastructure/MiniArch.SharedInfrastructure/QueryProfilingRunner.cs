@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Reflection;
 using MiniArch.Core;
 
 namespace MiniArchBenchmarks;
@@ -186,14 +185,6 @@ public readonly record struct QueryProfilingResult(
 
 public static class QueryProfilingRunner
 {
-    private static readonly ConstructorInfo QueryConstructor = typeof(MiniQueryCache)
-        .GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic)
-        .Single(ctor => ctor.GetParameters().Length == 2);
-
-    private static readonly FieldInfo QueryFilterField = typeof(MiniQueryCache)
-        .GetField("_filter", BindingFlags.Instance | BindingFlags.NonPublic)
-        ?? throw new InvalidOperationException("Unable to find Query._filter.");
-
     public static int RunFromCommandLine(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken cancellationToken)
     {
         if (!QueryProfilingOptions.TryParse(args, out var options, out var error))
@@ -273,13 +264,8 @@ public static class QueryProfilingRunner
             : CloneFreshQuery(template, world);
     }
 
-    private static MiniQueryCache CloneFreshQuery(MiniQueryCache template, MiniWorld world)
-    {
-        var filter = QueryFilterField.GetValue(template)
-            ?? throw new InvalidOperationException("Unable to read Query._filter.");
-
-        return (MiniQueryCache)QueryConstructor.Invoke(new object[] { world, filter });
-    }
+    private static MiniQueryCache CloneFreshQuery(MiniQueryCache template, MiniWorld world) =>
+        new(world, template.Filter);
 
     private static MiniQueryCache BuildQuery(MiniWorld world, QueryProfilingScenario scenario)
     {

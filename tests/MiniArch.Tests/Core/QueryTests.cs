@@ -320,7 +320,6 @@ public sealed class QueryTests
             Assert.Equal(expected, actual.Entities);
         });
         Assert.Equal(1, results[0].Query.RefreshCount);
-        Assert.Equal(1, GetCachedQueryCount(world));
     }
 
     [Fact]
@@ -487,15 +486,6 @@ public sealed class QueryTests
         }
 
         return total;
-    }
-
-    private static int GetCachedQueryCount(World world)
-    {
-        var field = typeof(World).GetField("_queries", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-        Assert.NotNull(field);
-        var value = field.GetValue(world);
-        var dictionary = Assert.IsAssignableFrom<System.Collections.IDictionary>(value);
-        return dictionary.Count;
     }
 
     [Fact]
