@@ -120,7 +120,7 @@ foreach (var (mapName, map) in maps)
     // (each map gets its own generation to avoid stale-handle cross-contamination)
     var allEntities = new Entity[entityCount];
     for (int i = 0; i < entityCount; i++)
-        allEntities[i] = world.Create();
+        allEntities[i] = world.CreateEmpty();
 
     // Mapped entities: first mappedCount of allEntities (always alive)
     var mappedEntities = allEntities.AsSpan(0, mappedCount).ToArray();
@@ -175,7 +175,7 @@ foreach (var (mapName, map) in maps)
             // the first destroyCount mapped entities so Align observes zombies.
             var batch = new Entity[mappedCount];
             for (int i = 0; i < batch.Length; i++)
-                batch[i] = world.Create();
+                batch[i] = world.CreateEmpty();
             for (int i = 0; i < mappedCount; i++)
                 map.Set(batch[i], payloads[i]);
             for (int i = 0; i < destroyCount; i++)
@@ -421,7 +421,7 @@ void RunCorrectnessScenarios()
     {
         using var world = new World();
         var map = create(world);
-        var entity = world.Create();
+        var entity = world.CreateEmpty();
         map.Set(entity, new Payload { Value = 1 });
         world.Destroy(entity);
 
@@ -436,10 +436,10 @@ void RunCorrectnessScenarios()
     {
         using var world = new World();
         var map = create(world);
-        var oldEntity = world.Create();
+        var oldEntity = world.CreateEmpty();
         map.Set(oldEntity, new Payload { Value = 1 });
         world.Destroy(oldEntity);
-        var newEntity = world.Create();
+        var newEntity = world.CreateEmpty();
 
         if (newEntity.Id != oldEntity.Id)
             return CorrectnessResult.Fail("world did not reuse slot");
@@ -455,10 +455,10 @@ void RunCorrectnessScenarios()
     {
         using var world = new World();
         var map = create(world);
-        var oldEntity = world.Create();
+        var oldEntity = world.CreateEmpty();
         map.Set(oldEntity, new Payload { Value = 1 });
         world.Destroy(oldEntity);
-        var newEntity = world.Create();
+        var newEntity = world.CreateEmpty();
         var newPayload = new Payload { Value = 2 };
         map.Set(newEntity, newPayload);
 
@@ -473,7 +473,7 @@ void RunCorrectnessScenarios()
     {
         using var world = new World();
         var map = create(world);
-        var entity = world.Create();
+        var entity = world.CreateEmpty();
         map.Set(entity, new Payload { Value = 1 });
         world.Destroy(entity);
         map.Align();
@@ -489,7 +489,7 @@ void RunCorrectnessScenarios()
     {
         using var world = new World();
         var map = create(world);
-        var entity = world.Create();
+        var entity = world.CreateEmpty();
         map.Set(entity, new Payload { Value = 1 });
 
         var removed = map.Remove(entity);
@@ -531,7 +531,7 @@ void RunCorrectnessScenarios()
     {
         using var world = new World();
         var map = create(world);
-        var entity = world.Create();
+        var entity = world.CreateEmpty();
 
         return Throws(() => map.Set(entity, null!))
             ? CorrectnessResult.Ok()
