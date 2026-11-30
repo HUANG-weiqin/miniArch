@@ -27,6 +27,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CommandStream.Profile", "to
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "WatchApi.Perf", "tools\perf\WatchApi.Perf\WatchApi.Perf.csproj", "{53B01B7F-7358-42DE-983C-C72F3A391F59}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "CommandBufferGame.Perf", "tools\perf\CommandBufferGame.Perf\CommandBufferGame.Perf.csproj", "{13A4D6FD-56EE-42AE-A2C8-066954F1CE56}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -69,6 +71,10 @@ Global
 		{53B01B7F-7358-42DE-983C-C72F3A391F59}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{53B01B7F-7358-42DE-983C-C72F3A391F59}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{53B01B7F-7358-42DE-983C-C72F3A391F59}.Release|Any CPU.Build.0 = Release|Any CPU
+		{13A4D6FD-56EE-42AE-A2C8-066954F1CE56}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{13A4D6FD-56EE-42AE-A2C8-066954F1CE56}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{13A4D6FD-56EE-42AE-A2C8-066954F1CE56}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{13A4D6FD-56EE-42AE-A2C8-066954F1CE56}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -79,5 +85,6 @@ Global
 		{6CC231E6-5C62-4676-978B-7D456804158A} = {A989F849-EE38-4F2D-BAF5-DFC5F396D6CD}
 		{C904D913-CB1F-4E4C-9D9B-07CBA420AAB6} = {6CC231E6-5C62-4676-978B-7D456804158A}
 		{53B01B7F-7358-42DE-983C-C72F3A391F59} = {6CC231E6-5C62-4676-978B-7D456804158A}
+		{13A4D6FD-56EE-42AE-A2C8-066954F1CE56} = {6CC231E6-5C62-4676-978B-7D456804158A}
 	EndGlobalSection
 EndGlobal
