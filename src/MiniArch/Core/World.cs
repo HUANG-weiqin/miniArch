@@ -220,26 +220,6 @@ public sealed partial class World : IDisposable
 #endif
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void AssertAlive(Entity entity)
-    {
-        if ((uint)entity.Id >= (uint)_entitySlotCount)
-            throw new InvalidOperationException(
-                $"Entity {entity} is not alive: id {entity.Id} exceeds current slot count ({_entitySlotCount}). " +
-                "This entity was never created or the handle is corrupt. " +
-                "Use World.IsAlive() before accessing an entity if you are unsure.");
-        ref var record = ref _records[entity.Id];
-        if (!record.IsOccupied)
-            throw new InvalidOperationException(
-                $"Entity {entity} is not alive: slot {entity.Id} is not occupied. " +
-                "The entity may have been destroyed. Use World.IsAlive() to check.");
-        if (record.Version != entity.Version)
-            throw new InvalidOperationException(
-                $"Entity {entity} is not alive: version mismatch (current: {record.Version}, expected: {entity.Version}). " +
-                "The entity handle is stale—it was destroyed and the slot has been reused. " +
-                "Use World.IsAlive() to obtain a fresh entity handle.");
-    }
-
     /// <summary>
     /// Gets the entity metadata capacity.
     /// </summary>
@@ -384,14 +364,8 @@ public sealed partial class World : IDisposable
     public bool Has<T>(Entity entity) where T : unmanaged
     {
         AssertNotDisposed();
-        if ((uint)entity.Id >= (uint)_entitySlotCount)
-            return false;
-
-        ref var record = ref _records[entity.Id];
-        if (!record.IsOccupied || record.Version != entity.Version)
-            return false;
-
-        return record.Archetype!.TryGetComponentIndex(Component<T>.ComponentType, out _);
+        return TryGetLocation(entity, out var record)
+            && record.Archetype!.TryGetComponentIndex(Component<T>.ComponentType, out _);
     }
 
     /// <summary>
@@ -403,8 +377,7 @@ public sealed partial class World : IDisposable
     public T Get<T>(Entity entity) where T : unmanaged
     {
         AssertNotDisposed();
-        AssertAlive(entity);
-        ref var record = ref _records[entity.Id];
+        var record = RequireLocation(entity);
         var arch = record.Archetype!;
         if (!arch.TryGetComponentIndex(GetComponentType<T>(), out var componentIndex))
             ThrowComponentNotFound<T>(entity);
@@ -420,8 +393,7 @@ public sealed partial class World : IDisposable
     public ref T GetRef<T>(Entity entity) where T : unmanaged
     {
         AssertNotDisposed();
-        AssertAlive(entity);
-        ref var record = ref _records[entity.Id];
+        var record = RequireLocation(entity);
         var arch = record.Archetype!;
         if (!arch.TryGetComponentIndex(GetComponentType<T>(), out var componentIndex))
             ThrowComponentNotFound<T>(entity);
@@ -443,13 +415,7 @@ public sealed partial class World : IDisposable
     public EntityAccessor Access(Entity entity)
     {
         AssertNotDisposed();
-        if (!TryGetLocation(entity, out var info))
-        {
-            throw new InvalidOperationException(
-                $"Entity '{entity}' is not alive. " +
-                "Use World.IsAlive() to check before calling Access().");
-        }
-
+        var info = RequireLocation(entity);
         return new EntityAccessor(info.Archetype!, info.RowIndex);
     }
 

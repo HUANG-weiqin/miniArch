@@ -205,8 +205,10 @@ public sealed partial class World
     }
 
     /// <summary>
-    /// Copies the record of a live entity. Like <see cref="IsAlive"/>, it does
-    /// not check disposal: a disposed World has no slots, so nothing is found.
+    /// Copies the record of a live entity. The single liveness check: the id
+    /// is a created slot, the slot is occupied and the versions match. Like
+    /// <see cref="IsAlive"/>, it does not check disposal: a disposed World has
+    /// no slots, so nothing is found.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryGetLocation(Entity entity, out EntityRecord record)
@@ -217,24 +219,53 @@ public sealed partial class World
             return false;
         }
 
-        ref var data = ref MemoryMarshal.GetArrayDataReference(_records);
-        record = Unsafe.Add(ref data, entity.Id);
+        // _entitySlotCount <= _records.Length, so the slot is in the array.
+        record = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_records), entity.Id);
         return record.IsOccupied && record.Version == entity.Version;
     }
 
-    private void AssertValidEntityId(int id, Entity entity)
+    /// <summary>
+    /// <see cref="TryGetLocation"/> for callers that require a live entity:
+    /// throws <see cref="InvalidOperationException"/> when it is not.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private EntityRecord RequireLocation(Entity entity)
     {
-        if ((uint)id >= (uint)_entitySlotCount)
-            ThrowInvalidEntity(entity);
+        if (!TryGetLocation(entity, out var record))
+            ThrowNotAlive(entity);
+        return record;
+    }
+
+    // Cold path of RequireLocation: works out which liveness check failed.
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ThrowNotAlive(Entity entity)
+    {
+        if ((uint)entity.Id >= (uint)_entitySlotCount)
+        {
+            throw new InvalidOperationException(
+                $"Entity {entity} does not exist: id {entity.Id} is outside the {_entitySlotCount} created slots. " +
+                "It was never created, or the handle is corrupt.");
+        }
+
+        var current = _records[entity.Id];
+        if (!current.IsOccupied)
+        {
+            throw new InvalidOperationException(
+                $"Entity {entity} is no longer alive: slot {entity.Id} is empty. " +
+                "It was destroyed, or it is a CommandStream reservation that has not been submitted.");
+        }
+
+        throw new InvalidOperationException(
+            $"Entity {entity} is no longer alive: slot {entity.Id} now holds version {current.Version}. " +
+            "The handle is stale: the entity was destroyed and its slot reused.");
     }
 
     /// <summary>
-    /// Unchecked direct record access for hot paths that have already validated
-    /// entity existence. Caller guarantees <c>entity.Id</c> is in range and the
-    /// entity is alive (slot occupied, version matches).
-    /// <para/>
-    /// Used by <c>ComponentStore&lt;T&gt;.ApplyToWorld</c> where the Submit order
-    /// ensures <c>ApplyComponentStores</c> runs before <c>ApplyDestroys</c>.
+    /// Record read without the occupancy/version check; disposal and the id
+    /// range are still checked. Callers are the <c>ComponentStore&lt;T&gt;</c>
+    /// preflight and apply loops, which run after consume-time stale pruning
+    /// and before any destroy of the frame, so every entity read here is alive.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal EntityRecord GetRecordFast(Entity entity)
@@ -247,46 +278,13 @@ public sealed partial class World
         return Unsafe.Add(ref data, entity.Id);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private EntityRecord RequireLocation(Entity entity)
-    {
-        var id = entity.Id;
-        AssertValidEntityId(id, entity);
-
-        ref var record = ref _records[id];
-        if (!record.IsOccupied || record.Version != entity.Version)
-        {
-            ThrowStaleEntity(entity);
-        }
-
-        return record;
-    }
-
-    [DoesNotReturn]
-    private static void ThrowInvalidEntity(Entity entity)
-    {
-        throw new InvalidOperationException($"Entity {entity} does not exist. The entity may have never been created, or its id is invalid.");
-    }
-
-    [DoesNotReturn]
-    private static void ThrowStaleEntity(Entity entity)
-    {
-        throw new InvalidOperationException($"Entity {entity} is no longer alive. It may have been destroyed in a previous frame or the handle is stale.");
-    }
-
     private void DestroySingle(Entity entity, EntityRecord info)
     {
-        var arch = info.Archetype!;
-
-        arch.RemoveAt(info.RowIndex, out var movedEntity);
+        // Reserve the free-list slot before touching storage, like the batch paths.
+        if (_freeIdCount == _freeIds.Length)
+            EnsureFreeIdCapacity(_freeIdCount + 1);
+        info.Archetype!.RemoveAt(info.RowIndex, _records);
         KillEntityRecord(entity);
-
-        if (movedEntity.IsValid)
-        {
-            ref var movedRecord = ref _records[movedEntity.Id];
-            movedRecord.Archetype = info.Archetype;
-            movedRecord.RowIndex = info.RowIndex;
-        }
     }
 
     private void BeginDestroyCollection(int candidateCapacity)
@@ -468,9 +466,9 @@ public sealed partial class World
             var removeCount = groupCounts[groupIndex];
 
             // Sparse: per-entity RemoveAt using current entity record lookups.
-            // O(R) — no archetype scan, no sort. Same algorithm as guarded
-            // for-loop: look up current row from record, RemoveAt, update
-            // moved entity's record. Each RemoveAt is O(1) swap-remove.
+            // O(R) — no archetype scan, no sort. Each RemoveAt is an O(1)
+            // swap-remove that also updates the moved entity's record, so a
+            // later candidate's row is read fresh from its record.
             //
             // Crossover at R ≈ M/5: per-entity costs R×~40 cycles (RemoveAt +
             // record lookup + update), dense scan costs M×~2 cycles + R×~30.
@@ -478,17 +476,7 @@ public sealed partial class World
             if (UseSparseDestroy(removeCount, entityCount))
             {
                 for (var ci = groupFirstCandidateIndices[groupIndex]; ci >= 0; ci = candidateNextIndices[ci])
-                {
-                    ref var record = ref _records[_destroyOrderScratch[ci].Id];
-                    var row = record.RowIndex;
-                    archetype.RemoveAt(row, out var movedEntity);
-                    if (movedEntity.IsValid)
-                    {
-                        ref var movedRecord = ref _records[movedEntity.Id];
-                        movedRecord.Archetype = archetype;
-                        movedRecord.RowIndex = row;
-                    }
-                }
+                    archetype.RemoveAt(_records[_destroyOrderScratch[ci].Id].RowIndex, _records);
                 continue;
             }
 
@@ -676,22 +664,17 @@ public sealed partial class World
 
     internal void ReleaseReservedEntity(Entity entity)
     {
-        if (entity.Id < 0 || entity.Id >= _entitySlotCount)
-        {
-            throw new InvalidOperationException($"Entity {entity} is not a valid deferred entity. The entity handle may be invalid or already materialized.");
-        }
+        if (!TryReleaseReserved(entity))
+            ThrowNotReserved(entity);
+    }
 
-        ref var record = ref _records[entity.Id];
-        if (record.IsOccupied || record.Version != entity.Version)
-        {
-            throw new InvalidOperationException($"Entity {entity} is not a deferred reserved entity. It may have already been materialized or was never reserved via CommandStream.");
-        }
-
-        var nextVersion = NextEntityVersion(entity);
-        record.Version = nextVersion;
-        PushFreeIdUnsafe(entity.Id);
-        _reservedCount--;
-        ReservedReleaseEpoch++;
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowNotReserved(Entity entity)
+    {
+        throw new InvalidOperationException(
+            $"Entity {entity} is not a reserved entity: it was never reserved, " +
+            "or it has already been materialized or released.");
     }
 
     /// <summary>

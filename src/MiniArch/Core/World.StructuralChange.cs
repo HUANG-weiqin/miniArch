@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 
 using MiniArch.Core;
 
@@ -38,28 +37,12 @@ public sealed partial class World
     public void Set<T>(Entity entity, T component) where T : unmanaged
     {
         AssertNotDisposed();
-        ApplyTypedSetFast(entity, GetComponentType<T>(), in component);
-    }
-
-    /// <summary>
-    /// Direct hot path for World.Set&lt;T&gt;. Value tracking is boundary-diff based,
-    /// so this path only validates and writes the component cell.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void ApplyTypedSetFast<T>(Entity entity, ComponentType componentType, in T component) where T : unmanaged
-    {
-        var id = entity.Id;
-        AssertValidEntityId(id, entity);
-        ref var record = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_records), id);
-        if (!record.IsOccupied || record.Version != entity.Version)
-            ThrowStaleEntity(entity);
-
+        var record = RequireLocation(entity);
         var archetype = record.Archetype!;
-        if (!archetype.TryGetComponentIndex(componentType, out var componentIndex))
+        if (!archetype.TryGetComponentIndex(GetComponentType<T>(), out var componentIndex))
             ThrowComponentNotFound<T>(entity);
 
-        ref var cell = ref archetype.GetComponentRefAt<T>(componentIndex, record.RowIndex);
-        cell = component;
+        archetype.GetComponentRefAt<T>(componentIndex, record.RowIndex) = component;
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -111,13 +94,7 @@ public sealed partial class World
         var row = destination.AddEntity(entity);
         destination.CopySharedComponentsFrom(source, sourceInfo.RowIndex, row);
 
-        source.RemoveAt(sourceInfo.RowIndex, out var movedEntity);
-        if (movedEntity.IsValid)
-        {
-            ref var movedRecord = ref _records[movedEntity.Id];
-            movedRecord.Archetype = source;
-            movedRecord.RowIndex = sourceInfo.RowIndex;
-        }
+        source.RemoveAt(sourceInfo.RowIndex, _records);
 
         ref var record = ref _records[entity.Id];
         record.Archetype = destination;

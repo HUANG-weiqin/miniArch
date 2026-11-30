@@ -252,56 +252,46 @@ internal sealed partial class Archetype
     // ──────────────────────────────────────────────
 
     /// <summary>
-    /// Removes the entity at <paramref name="row"/> using swap-remove.
+    /// Swap-removes <paramref name="row"/>: the last row moves into it and the
+    /// moved entity's record in <paramref name="records"/> follows. The moved
+    /// entity stays in this archetype, so only its <c>RowIndex</c> changes.
     /// </summary>
-    /// <param name="row">Row index to remove.</param>
-    /// <param name="movedEntity">The entity that was moved into <paramref name="row"/>
-    /// from the last position, if any; <c>default</c> if the removed entity was already
-    /// the last row.</param>
-    /// <returns><c>true</c> if a different entity was moved into the removed row
-    /// (swap occurred); <c>false</c> if the removed entity was the last row
-    /// (no swap needed).</returns>
-    internal bool RemoveAt(int row, out Entity movedEntity)
+    /// <returns>The entity moved into <paramref name="row"/>, or <c>default</c>
+    /// when <paramref name="row"/> was the last row.</returns>
+    internal Entity RemoveAt(int row, EntityRecord[] records)
     {
         AssertValidRow(row);
+        var last = _count - 1;
+        Entity moved = default;
         if (!IsChunked)
         {
-            var last = _count - 1;
             if (row != last)
             {
-                movedEntity = _entities[last];
-                _entities[row] = movedEntity;
+                moved = _entities[last];
+                _entities[row] = moved;
                 CopyRemovedRow(row, last);
-            }
-            else
-            {
-                movedEntity = default;
+                records[moved.Id].RowIndex = row;
             }
             _entities[last] = default;
             _count--;
-            return row != last;
+            return moved;
         }
 
-        var lastRow = _count - 1;
-        var (lastSegIdx, lastLocalRow) = GetSegmentAndLocal(lastRow);
-        var swapped = row != lastRow;
-        if (swapped)
+        var (lastSegIdx, lastLocalRow) = GetSegmentAndLocal(last);
+        if (row != last)
         {
             var (delSegIdx, delLocalRow) = GetSegmentAndLocal(row);
-            movedEntity = _segments[lastSegIdx].Entities[lastLocalRow];
+            moved = _segments[lastSegIdx].Entities[lastLocalRow];
             CopySegmentColumn(lastSegIdx, lastLocalRow, delSegIdx, delLocalRow);
-            _segments[delSegIdx].Entities[delLocalRow] = movedEntity;
-        }
-        else
-        {
-            movedEntity = default;
+            _segments[delSegIdx].Entities[delLocalRow] = moved;
+            records[moved.Id].RowIndex = row;
         }
 
         _segments[lastSegIdx].Entities[lastLocalRow] = default;
         _count--;
         InvalidateFlatEntityCache();
         AssertSegmentInvariants();
-        return swapped;
+        return moved;
     }
 
     internal void CompactRemoveRows(ReadOnlySpan<int> rowsToRemove, int[] rowMarks, int markGen, EntityRecord[] records)
@@ -355,10 +345,7 @@ internal sealed partial class Archetype
             var entity = _entities[tail];
             _entities[row] = entity;
             CopyRemovedRow(row, tail);
-
-            ref var record = ref records[entity.Id];
-            record.Archetype = this;
-            record.RowIndex = row;
+            records[entity.Id].RowIndex = row; // survivor stays in this archetype
             tail--;
         }
 
@@ -390,10 +377,7 @@ internal sealed partial class Archetype
 
             _segments[dstSegIdx].Entities[dstLocalRow] = entity;
             CopySegmentColumn(srcSegIdx, srcLocalRow, dstSegIdx, dstLocalRow);
-
-            ref var record = ref records[entity.Id];
-            record.Archetype = this;
-            record.RowIndex = row;
+            records[entity.Id].RowIndex = row; // survivor stays in this archetype
             tail--;
         }
 
