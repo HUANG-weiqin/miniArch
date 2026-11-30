@@ -26,7 +26,7 @@ updated: 2026-11-30
 | 已移除的内置层级 / 迁移 | `kb-hierarchy-runtime.md`（扁平实体、旧层级存档和 opcode 的明确拒绝边界） |
 | MiniArch.Diagnostics（诊断工具） | `kb-ecs-diagnostics.md`（WorldDiff、WorldValidator、EntityDump、WorldDigest） |
 | MiniArch（用户 API 分层） | `kb-component-bucket-index-mvp-report.md`（ComponentBucketQuery MVP 最终报告——确定性 per-key scan、调用者提供 span 模式、零 core 入侵、正确性模型与性能矩阵）、`kb-frame-read-models.md`（Frame Read Models ValueLab / **FrameLookup&lt;TKey&gt; 已发布**：compact CSR 最小形态可用；逐 row DirectForEach、chunk-run、LinkedRow、DenseInt、EntityArray 均 No-Go；hot bucket/entity-only 禁用区间）、`kb-managed-entity-sidecar-evaluation.md`（Entity -> managed object sidecar 价值验证 No-Go：打败 dictionary 但未优于 competent dense user，serialization 不进 v1） |
-| MiniArch.Tests（测试组织） | `kb-test-workflow.md`（只引用 `src/MiniArch`；测试地图、sln 成员强制、`deadcode.ps1`、PublicApiSentinel 含构造函数） |
+| MiniArch.Tests（测试组织） | `kb-test-workflow.md`（只引用 `src/MiniArch`；测试地图、sln 成员强制、`deadcode.ps1`、PublicApiSentinel 含构造函数；span 批量删除测试须 > 8 个 handle） |
 | MiniArch.Benchmarks（对比数据 + throughput/profile-query/command-buffer 运行模式） | `kb-ecs-comparison.md`、`kb-perf-harnesses.md`、`kb-throughput-workflow.md` |
 | HeroPipeline.Tests | `kb-hero-pipeline-regression.md`（只剩 HeroComing.Perf 用的 pipeline 代码 + `ActionOwnerTests`；`PipelineBenchmarkTests` 已于 2026-11-30 删除） |
 | HeroComing.Perf（回归门禁） | `kb-hero-pipeline-regression.md` |

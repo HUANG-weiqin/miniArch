@@ -226,7 +226,7 @@ Watch 不向 World 注册、不拦截 `Set`/`Add`/`Remove`、不维护 per-type 
 | real-id delta 不能 Replay 回 producer | producer 仍持有 reservation，原豁免让同一帧在 producer 上应用两次；producer 用 Submit | `kb-command-stream.md` |
 | Replay 在目标 cell 内解析 Entity 字段 | 删除 per-op scratch/`fixed`/`try-finally`；代价是不可解析 placeholder 在写入后才抛（Replay 本非事务，`Validate` 预先拒绝） | `kb-command-stream.md` |
 | 预算 pass 与 writer 共用 `VisitPendingEntities<TSink>` | 只统一会随模式漂移的 pending 遍历；store/Destroy 循环两侧各一份直接循环（每条目一次调用，统一需虚转发，不值得） | `kb-command-stream.md` |
-| flat 存储以一段为上限 | 晋升只看增长目标、晋升只出一段，使非空 chunk 布局只取决于峰值行数（Submit/Replay/Clone/Load 一致） | `kb-chunk-storage.md` |
+| flat 存储以一段为上限 | 晋升只看增长目标、晋升只出一段，flat 因此恒不超过一段，使非空 chunk 行数序列只取决于当前行数与段容量（Submit/Replay/Clone/Load 一致）；只有空尾段个数取决于峰值 | `kb-chunk-storage.md` |
 | 一种 chunk 表示：flat 是 chunk 0，零拷贝晋升（wave 2） | flat 不超过一段后，"flat"只是"只有一个 chunk"；`NonChunkedSegmentIndex(-1)`/`NonChunkedShape` 这类特殊值、晋升时的整块拷贝、flat/chunked 各写一遍的冷路径（扩容、Clone、compact、packed backup）都成了同一事实的第二种写法。热路径 `RemoveAt` 保留两半 | `kb-chunk-storage.md` |
 | 删除 chunked 平坦实体缓存（wave 2） | 拼接数组是存储的派生副本，要 generation、失效点和并行发布锁；读者按 chunk 读即可（§4 有删除前的测量） | `kb-chunk-storage.md` §3.5 |
 | `OrderByComponent` 相等键按 `Entity.Id`（wave 2） | 相等键的顺序原本取决于物理行序与排序算法，同一逻辑状态在源 World 与 Load 后的 World 上顺序不同；Id 是活实体的唯一键，加上它比较就是全序。降序 = 反转 comparison，`IComparer`/`Descending` 重载与 `ComparisonCache` 是同一能力的第二、三种写法 | `kb-core-ecs.md` |

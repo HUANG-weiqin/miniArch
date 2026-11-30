@@ -19,7 +19,7 @@ updated: 2026-11-30
 
 1. flat 存储恒不超过一段（`_capacity <= _segmentCapacity`），所以全局行 `r` 在两种模式下都位于 chunk `r >> shift` 的局部行 `r & mask`；flat 的每一行映射到 `(0, r)`。读路径不需要区分模式，只问 `ChunkCount` / `GetChunk*`。
 2. flat 超过一段时**零拷贝晋升**：flat 先长到恰好一段（一次普通 `GrowFlat`），其布局就是段布局，然后直接成为 segment 0（`PromoteToChunked`），没有一行被拷两次。
-3. **非空 chunk 布局只取决于峰值行数**，与行是逐行创建、Submit、Replay、Clone 还是 Load 分配无关（`ChunkLayoutParityTests` 钉住）。空的尾部段是历史产物（段不回收），不属于这条不变量；并行分区跳过它们。
+3. **非空 chunk 的行数序列只取决于当前行数（`EntityCount`）与段容量**：`GetChunkRowCount(i) = clamp(_count − i·segCap, 0, segCap)`，而 flat 恒不超过一段，所以同一行数在两种存储模式下得到同一序列，与行是逐行创建、Submit、Replay、Clone 还是 Load 分配无关，也与历史峰值无关（`ChunkLayoutParityTests` 钉住）。只有 `ChunkCount`（空的尾部段个数）取决于峰值/历史：段不回收，这些空段不属于这条不变量；并行分区跳过它们。
 4. chunked 平坦实体缓存（`_cachedFlatEntities` + generation + 锁）已删除；所有读者按 chunk 读（§3.5）。
 
 ### 2.1 两种存储形态，一种 chunk 视角
@@ -157,7 +157,7 @@ Entity RemoveAt(int row, EntityRecord[] records):
 
 - `RemoveAt` **刻意不统一**：它是 Destroy/Remove 的结构热路径，热路径规则不许为统一形式加分支或 shift/mask（见 `kb-code-review-findings.md` 非 bug 表）。`CompactRemoveRows`、行拷贝与 cell 引用已统一。
 - `RemoveAt` 拥有被移动 record 的行号修正（与 `CompactRemoveRows` 一致），调用方（Destroy、迁移）不再各自修正。被移动实体仍在同一原型，所以不改写 `record.Archetype`。
-- `CompactRemoveRows`（密集批量删除）是一条循环：每个被填的洞 `GetEntity(tail)` → `WriteEntityAt(row)` → `CopyRow(tail, row)` → 修 `RowIndex`；死实体槽按 chunk 用 `Array.Clear` 清零。
+- `CompactRemoveRows`（密集批量删除）是一条循环：每个被填的洞 `GetEntity(tail)` → `WriteEntityAt(row)` → `CopyRow(tail, row)` → 修 `RowIndex`；死实体槽按 chunk 用 `Array.Clear` 清零。chunked 下"末 chunk 的行填进 chunk 0 的洞"由 `ChunkedRowMoveTests.Dense_multi_segment_batch_destroy_fills_chunk0_holes_from_the_last_chunk` 覆盖；跨 chunk 的 `CopyRow` 在 `World.Clone(Entity)` 触发晋升时由 `Clone_of_a_chunk0_entity_that_promotes_storage_copies_every_column` 覆盖。`World.Destroy(ReadOnlySpan<Entity>)` 对 ≤ 8 个 handle（`SmallDestroyThreshold`）走逐个 `Destroy`，到不了这里（`kb-test-workflow.md` 坑点）。
 
 ### 3.4 查询按 chunk 迭代
 
@@ -201,7 +201,7 @@ Entity RemoveAt(int row, EntityRecord[] records):
 - **不支持托管引用组件**：`flat byte[]` 不含 GC 跟踪，在 Archetype 构造时 fail fast（含任意深度的 `LayoutKind.Auto` 字段）
 - **`AddEntity = AllocateRows(1) + WriteEntityAt`**：分配和写入分离。`AllocateRows` 负责扩容/模式切换后分配行号，`WriteEntityAt` 负责写入实体标识，各自独立读取 `IsChunked`，消除了"EnsureCapacity 可能切换模式→调用方必须重检"的 bug 类
 - **零拷贝晋升**（2026-11-30，推翻"统一拷贝路径"）：见 §3.1
-- **flat 以一段为上限（2026-11-30 wave 1）**：chunk 布局经 `GetChunks`/`ForEachChunk` 可观察，lockstep 副本 Replay 一帧时必须看到 host Submit 时的同样 chunk；让晋升只看增长目标、晋升只出一段，是使"非空布局只取决于峰值行数"成立的最小改动。没有引入惰性分配
+- **flat 以一段为上限（2026-11-30 wave 1）**：chunk 布局经 `GetChunks`/`ForEachChunk` 可观察，lockstep 副本 Replay 一帧时必须看到 host Submit 时的同样 chunk；让晋升只看增长目标、晋升只出一段（flat 因此恒不超过一段），是使"非空 chunk 行数序列只取决于当前行数与段容量"成立的最小改动。没有引入惰性分配
 - **chunk 布局不变量只覆盖非空 chunk**：段从不回收，峰值后缩小的原型会保留空的尾部段（例 `[200, 0]`），而 Clone/Load 按活行数重建只得到 `[200]`。顺序 `ForEachChunk`/`GetChunks` 会看到这些空 view；并行分区跳过它们（`kb-parallel-query.md`）。需要按 chunk 产生副作用的系统不要依赖空 view 的个数
 
 ## 认知模型
@@ -214,7 +214,7 @@ Entity RemoveAt(int row, EntityRecord[] records):
 
 - **核心逻辑**：`Archetype.Storage.cs` 的 `EnsureCapacity()` / `PromoteToChunked()` / `AllocateRows()` / `RemoveAt()` / `CompactRemoveRows()` / `CopyRows()`
 - **查询适配**：`QueryCache.cs` 的 `RebuildCache()` / `RebuildChunkViews()` / `RefreshViewsOnly()` + `ChunkView.cs`
-- **测试**：`ArchetypeTests.cs`（`Chunked_mode_*`、`CopyRowsFrom_*`、并行读者）；容量/晋升回归 `ArchetypeCapacityTests.cs`；跨路径布局一致性 `ChunkLayoutParityTests.cs`；`GetSpan`/列索引 `ChunkColumnIndexTests.cs`
+- **测试**：`ArchetypeTests.cs`（`Chunked_mode_*`、`CopyRowsFrom_*`、并行读者）；容量/晋升回归 `ArchetypeCapacityTests.cs`；跨路径布局一致性 `ChunkLayoutParityTests.cs`；`GetSpan`/列索引 `ChunkColumnIndexTests.cs`；chunked 跨 chunk 行移动（dense 批量删除、晋升中的单实体 Clone）`ChunkedRowMoveTests.cs`
 
 ## Storage Invariants（集中参考）
 
@@ -227,7 +227,7 @@ Entity RemoveAt(int row, EntityRecord[] records):
 | **列偏移公式** | 元素定位 = `_columnByteOffsets[col] + localRow * _elementSizes[col]`；布局由唯一的 `ComputeColumnLayout` 给出 | 本页 §2.5、§3.7 与 `kb-core-ecs.md` 存储段 | 几乎所有读组件的测试（`ChunkTests`, `QueryTests`, `QueryFilterTests`） |
 | **容量增长** | flat 恒 `_capacity <= segCap`（ctor 夹取）；翻倍目标 `max(required, 2·cap)` 超过 segCap 时零拷贝晋升为一段，再 `GrowChunked(required - Capacity)` | 本页 §2.2 + §3.1 | `ArchetypeCapacityTests` / `ArchetypeTests` / `WorldLifecycleTests` |
 | **flat = chunk 0** | flat 行 `r < segCap`，`GetChunkAndLocal(r) = (0, r)`；`GetChunkRowCount(0)` 在 flat 时等于 `_count` | 本页 架构结论 + §2.3 | `ChunkColumnIndexTests` / `ArchetypeTests` |
-| **非空 chunk 布局 = f(峰值行数)** | 逐行 Create、Submit、Replay、Clone、Load 对同一峰值行数得到相同的非空 chunk 行数序列；空尾段不在合同内 | 本页 架构结论 | `ChunkLayoutParityTests` / `ArchetypeCapacityTests.BUG_clone_and_load_keep_the_source_chunk_layout` |
+| **非空 chunk 布局 = f(当前行数, segCap)** | 非空 chunk 行数序列由 `GetChunkRowCount` 从当前 `_count` 现算，与历史峰值无关；逐行 Create、Submit、Replay、Clone、Load 对同一行数得到同一序列。`ChunkCount`（空尾段个数）取决于峰值/历史，不在合同内 | 本页 架构结论 | `ChunkLayoutParityTests`（含缩小后的 `Shrunk_source_and_its_clone_load_and_rollback_share_one_non_empty_layout`：峰值 600、现 300 行，源/Clone/Load 都是 `[256, 44]`，源仍有 3 个 view） / `ArchetypeCapacityTests.BUG_clone_and_load_keep_the_source_chunk_layout` |
 | **晋升单向** | chunked 模式不回退为单块 | `kb-architecture-review.md` §2 | `ArchetypeTests.Chunked_mode_*` |
 | **Padding 不参与 checksum** | 存储用 `GC.AllocateArray` 零初始化；checksum 由字段级 codec 计算，显式忽略 padding/offset/pack | `kb-determinism-proof.md` §v5 字段 codec + `kb-snapshot-persistence.md` | `WorldSnapshotTests` (padding poison / checksum) / `FrameDeltaDeterminismTests` |
 | **段容量等长 + 行号连续** | 所有段 `Entities.Length == SegmentEntityCapacity`（容量等长，2 的幂），`GetChunkAndLocal` 用 shift/mask 定位。chunk 行数不存储，恒为 `clamp(_count − i·segCap, 0, segCap)` | 本页 §2.3 + §3.6 | `ArchetypeTests.Chunked_mode_*` / `AllocateRows_skips_empty_tail_segments_and_fills_first_available` |

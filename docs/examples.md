@@ -105,6 +105,41 @@ var player = world.Create(new Health(100), new Position(0, 0));
 var enemy = world.Create(new Health(50), new EnemyTag());
 
 // ── ChangeWatch: track Health value changes on alive enemies ───────────
+// HealthChangeHandler (declared at the end) counts and prints old/new pairs.
+var hpWatch = world.Watch<Health, Health, HealthChangeHandler>(
+    new QueryDescription().With<Health>().With<EnemyTag>().Without<Dead>());
+hpWatch.Snapshot(world);
+
+world.Set(player, new Health(80));   // excluded — no EnemyTag
+world.Set(enemy, new Health(30));    // tracked — value changed
+
+hpWatch.Diff(world);
+// Output: Entity(1, v1): 50 → 30
+Console.WriteLine($"Changes: {hpWatch.Handler.ChangeCount}"); // 1
+
+// ── TransitionWatch: detect entities entering/exiting a filter ────────
+// UIRemovalHandler (declared at the end) counts exits.
+var tWatch = world.Watch<UIRemovalHandler>(
+    new QueryDescription().With<Health>().With<EnemyTag>());
+tWatch.Snapshot(world);
+
+world.Destroy(enemy);    // enemy exits the tracked set
+world.Set(player, new Health(70)); // value-only; no transition
+
+tWatch.Diff(world);
+// Output: Entity(1, v1) Exited
+
+// ── Handler mutation via ref ──────────────────────────────────────────
+ref var handler = ref hpWatch.Handler;
+Console.WriteLine($"Before reset: {handler.ChangeCount}"); // 1
+handler.ChangeCount = 0;
+
+// ── Snapshot again to advance baseline ────────────────────────────────
+hpWatch.Snapshot(world);  // re-baseline at current values
+world.Set(player, new Health(60));
+hpWatch.Diff(world);
+Console.WriteLine($"After re-baseline: {hpWatch.Handler.ChangeCount}"); // 0 (player excluded by filter)
+
 // Handler struct accumulates old/new pairs for later processing.
 struct HealthChangeHandler : IChangeHandler<Health, Health>
 {
@@ -118,18 +153,6 @@ struct HealthChangeHandler : IChangeHandler<Health, Health>
     }
 }
 
-var hpWatch = world.Watch<Health, Health, HealthChangeHandler>(
-    new QueryDescription().With<Health>().With<EnemyTag>().Without<Dead>());
-hpWatch.Snapshot(world);
-
-world.Set(player, new Health(80));   // excluded — no EnemyTag
-world.Set(enemy, new Health(30));    // tracked — value changed
-
-hpWatch.Diff(world);
-// Output: Entity(1, 1): 50 → 30
-Console.WriteLine($"Changes: {hpWatch.Handler.ChangeCount}"); // 1
-
-// ── TransitionWatch: detect entities entering/exiting a filter ────────
 struct UIRemovalHandler : ITransitionHandler
 {
     public int ExitedCount;
@@ -139,27 +162,6 @@ struct UIRemovalHandler : ITransitionHandler
         Console.WriteLine($"{entity} {kind}");
     }
 }
-
-var tWatch = world.Watch<UIRemovalHandler>(
-    new QueryDescription().With<Health>().With<EnemyTag>());
-tWatch.Snapshot(world);
-
-world.Destroy(enemy);    // enemy exits the tracked set
-world.Set(player, new Health(70)); // value-only; no transition
-
-tWatch.Diff(world);
-// Output: Entity(1, 1) Exited
-
-// ── Handler mutation via ref ──────────────────────────────────────────
-ref var handler = ref hpWatch.Handler;
-Console.WriteLine($"Before reset: {handler.ChangeCount}"); // 1
-handler.ChangeCount = 0;
-
-// ── Snapshot again to advance baseline ────────────────────────────────
-hpWatch.Snapshot(world);  // re-baseline at current values
-world.Set(player, new Health(60));
-hpWatch.Diff(world);
-Console.WriteLine($"After re-baseline: {hpWatch.Handler.ChangeCount}"); // 0 (player excluded by filter)
 
 readonly record struct Health(int Value);
 readonly record struct Position(float X, float Y);
@@ -181,7 +183,17 @@ using MiniArch;
 var world = new World();
 var entity = world.Create(new Position(10, 20));
 
-// Project only the X coordinate from Position
+// XProjector (declared at the end) projects only the X coordinate from Position
+var watch = world.Watch<Position, float, XProjector>();
+watch.Snapshot(world);
+
+world.Set(entity, new Position(15, 20)); // X changed: 10 → 15
+world.Set(entity, new Position(15, 30)); // only Y changed; no callback
+
+watch.Diff(world);
+// Output: Entity(0, v1): X 10 → 15
+Console.WriteLine($"Changes: {watch.Handler.ChangeCount}"); // 1
+
 struct XProjector : IChangeHandler<Position, float>
 {
     public int ChangeCount;
@@ -192,16 +204,6 @@ struct XProjector : IChangeHandler<Position, float>
         Console.WriteLine($"{entity}: X {oldValue} → {newValue}");
     }
 }
-
-var watch = world.Watch<Position, float, XProjector>();
-watch.Snapshot(world);
-
-world.Set(entity, new Position(15, 20)); // X changed: 10 → 15
-world.Set(entity, new Position(15, 30)); // only Y changed; no callback
-
-watch.Diff(world);
-// Output: Entity(0, 1): X 10 → 15
-Console.WriteLine($"Changes: {watch.Handler.ChangeCount}"); // 1
 
 readonly record struct Position(float X, float Y);
 ```
@@ -225,7 +227,7 @@ stream.Set(entity, new Position(10, 20));
 stream.Add(entity, new Velocity(5, 6));
 stream.Submit();
 
-Console.WriteLine(world.Get<Position>(entity)); // Position(10, 20)
+Console.WriteLine(world.Get<Position>(entity)); // Position { X = 10, Y = 20 }
 
 // Extract delta without applying, then discard
 stream.Set(entity, new Position(99, 99));
@@ -276,8 +278,8 @@ stream.Clear();
 stream.Replay(delta, resolveSlots: true);
 
 // slot.Value is now the real entity ID assigned during replay
-Console.WriteLine(world.Get<Health>(slot.Value)); // Health(50)
-Console.WriteLine(world.Get<Position>(new Entity(0, 1))); // Position(10, 20)
+Console.WriteLine(world.Get<Health>(slot.Value)); // Health { Value = 50 }
+Console.WriteLine(world.Get<Position>(new Entity(0, 1))); // Position { X = 10, Y = 20 }
 
 readonly record struct Position(float X, float Y);
 readonly record struct Health(int Value);
@@ -304,8 +306,8 @@ Console.WriteLine($"Before Submit: {slot.Value}");  // placeholder Entity(-1, ..
 stream.Add(slot.Value, new Health(100));
 stream.Submit();
 
-Console.WriteLine($"After Submit: {slot.Value}");   // real Entity(0, 1)
-Console.WriteLine(world.Get<Health>(slot.Value));   // Health(100)
+Console.WriteLine($"After Submit: {slot.Value}");   // real Entity(0, v1)
+Console.WriteLine(world.Get<Health>(slot.Value));   // Health { Value = 100 }
 
 readonly record struct Health(int Value);
 ```
@@ -328,19 +330,19 @@ var slot = stream.Track(stream.Create());
 stream.Add(slot.Value, new Health(100));
 stream.Submit();
 
-Console.WriteLine($"Frame 1: {slot.Value}"); // Entity(0, 1) — resolved
-Console.WriteLine(world.Get<Health>(slot.Value)); // Health(100)
+Console.WriteLine($"Frame 1: {slot.Value}"); // Entity(0, v1) — resolved
+Console.WriteLine(world.Get<Health>(slot.Value)); // Health { Value = 100 }
 
 // Frame 2: use the same slot.Value directly — no re-Track needed
 var stream2 = new CommandStream(world);
 stream2.Set(slot.Value, new Health(50));
 stream2.Submit();
 
-Console.WriteLine($"Frame 2: {world.Get<Health>(slot.Value)}"); // Health(50)
+Console.WriteLine($"Frame 2: {world.Get<Health>(slot.Value)}"); // Health { Value = 50 }
 
 // Track on an already-real entity: zero heap alloc (inline Entity mode)
 var alias = stream2.Track(slot.Value);
-Console.WriteLine(alias.Value); // Entity(0, 1) — same entity, zero alloc
+Console.WriteLine(alias.Value); // Entity(0, v1) — same entity, zero alloc
 
 readonly record struct Health(int Value);
 ```
@@ -385,12 +387,12 @@ stream2.Clear();
 stream2.Replay(delta2, resolveSlots: true);
 
 Console.WriteLine(slot2.Value.IsPlaceholder);    // False — resolved!
-Console.WriteLine(world2.Get<Health>(slot2.Value)); // Health(100)
+Console.WriteLine(world2.Get<Health>(slot2.Value)); // Health { Value = 100 }
 
 readonly record struct Health(int Value);
 ```
 
-> **Rule of thumb:** Pass `resolveSlots: true` only when replaying **your own delta** (the one whose placeholders you tracked). Peer deltas don't contain your placeholders, so `resolveSlots` has no effect on them — leaving the default `false` is correct and slightly faster.
+> **Rule of thumb:** Pass `resolveSlots: true` only when replaying **this stream's own delta**, the one its last `Snapshot()` + `Clear()` produced. Replay every peer delta with the default `false`. Every placeholder stream numbers its placeholders from seq 0, so a peer's delta uses the same placeholder numbers as yours: `Replay(peerDelta, resolveSlots: true)` binds your tracked slots to the **peer's** new entities and consumes the registrations, and the later replay of your own delta can no longer resolve them.
 
 ---
 
@@ -407,10 +409,10 @@ var entity = world.Create(new Position(0, 0));
 var handle = world.CaptureState();  // save
 
 world.Set(entity, new Position(10, 10));
-Console.WriteLine(world.Get<Position>(entity)); // Position(10, 10)
+Console.WriteLine(world.Get<Position>(entity)); // Position { X = 10, Y = 10 }
 
 world.RestoreState(handle);         // revert, handle recycled
-Console.WriteLine(world.Get<Position>(entity)); // Position(0, 0)
+Console.WriteLine(world.Get<Position>(entity)); // Position { X = 0, Y = 0 }
 
 // handle.IsRecycled is now true; calling RestoreState again throws
 
@@ -459,7 +461,7 @@ WorldSnapshot.Save(stream, world);
 
 stream.Position = 0;
 var loaded = WorldSnapshot.Load(stream);
-Console.WriteLine(loaded.Get<Position>(new Entity(0, 1))); // Position(1, 2)
+Console.WriteLine(loaded.Get<Position>(new Entity(0, 1))); // Position { X = 1, Y = 2 }
 
 readonly record struct Position(float X, float Y);
 readonly record struct Health(int Value);
@@ -600,7 +602,7 @@ var mirror = new World();
 new CommandStream(mirror).Replay(delta);
 
 // All mirrors converge to identical logical state
-Console.WriteLine(mirror.Get<Position>(new Entity(0, 1))); // Position(100, 200)
+Console.WriteLine(mirror.Get<Position>(new Entity(0, 1))); // Position { X = 100, Y = 200 }
 
 // Both worlds followed the same allocator/schema transitions, so their exact
 // v5 persistence state must match as well as their live entity state.
@@ -667,8 +669,8 @@ Console.WriteLine(slot.Value.IsPlaceholder); // False
 Console.WriteLine(slot.Value.Id);            // 0
 
 // All peers agree on state
-Console.WriteLine(peers[0].World.Get<Position>(new Entity(0, 1))); // Position(0, 0)
-Console.WriteLine(peers[1].World.Get<Position>(new Entity(0, 1))); // Position(0, 0)
+Console.WriteLine(peers[0].World.Get<Position>(new Entity(0, 1))); // Position { X = 0, Y = 0 }
+Console.WriteLine(peers[1].World.Get<Position>(new Entity(0, 1))); // Position { X = 0, Y = 0 }
 
 // ── Checksums match across all hosts ─────────────────────────────────
 var refHash = peers[0].World.CanonicalChecksum();
@@ -724,11 +726,11 @@ Console.WriteLine(sourceWorld.EntityCount); // 0
 // ── Distribution: peer replays the delta ──────────────────────────────
 var peer = new World();
 new CommandStream(peer).Replay(sourceDelta);
-Console.WriteLine(peer.Get<Position>(new Entity(0, 1))); // Position(100, 200)
+Console.WriteLine(peer.Get<Position>(new Entity(0, 1))); // Position { X = 100, Y = 200 }
 
 // ── Source replays its own delta (same path as peers) ─────────────────
 new CommandStream(sourceWorld).Replay(sourceDelta);
-Console.WriteLine(sourceWorld.Get<Position>(new Entity(0, 1))); // Position(100, 200)
+Console.WriteLine(sourceWorld.Get<Position>(new Entity(0, 1))); // Position { X = 100, Y = 200 }
 
 // Source and peer are byte-identical
 Console.WriteLine(Convert.ToHexString(sourceWorld.CanonicalChecksum())
@@ -780,7 +782,7 @@ received.Validate();
 // 3. Replay into a fresh world
 var targetWorld = new World();
 new CommandStream(targetWorld).Replay(received);
-Console.WriteLine(targetWorld.Get<Health>(new Entity(0, 1))); // Health(100)
+Console.WriteLine(targetWorld.Get<Health>(new Entity(0, 1))); // Health { Value = 100 }
 
 // ── Registry handshake (do once at connect time) ──────────────────────
 // In real code, exchange fingerprint bytes between peers before exchanging deltas.
@@ -818,7 +820,7 @@ stream.Add(target, new Position(500, 500));
 
 // Create a follower that references the target in its component
 var follower = stream.Create();
-stream.Add(follower, new Follow { Target = target }); // placeholder stored in Entity field
+stream.Add(follower, new Follow(target)); // placeholder stored in Entity field
 stream.Add(follower, new Position(0, 0));
 
 // Submit: Target field is auto-resolved (placeholder → real entity)
@@ -827,7 +829,7 @@ stream.Submit();
 // target (created first → Entity(0,1)), follower (created second → Entity(1,1))
 ref var follow = ref world.GetRef<Follow>(new Entity(1, 1)); // the follower's Follow component
 Console.WriteLine(follow.Target.Id);  // 0 — resolved from placeholder to real target Entity(0,1)
-Console.WriteLine(world.Get<Position>(follow.Target)); // Position(500, 500)
+Console.WriteLine(world.Get<Position>(follow.Target)); // Position { X = 500, Y = 500 }
 
 // ── Same thing with Replay (placeholder delta → resolved on every host) ──
 var peerWorld = new World();
@@ -835,17 +837,16 @@ var peerStream = new CommandStream(peerWorld, deferredEntities: true);
 // ... same recording pattern ...
 // Snapshot → Replay → same auto-resolution ensures deterministic cross-references
 
-[StructLayout(LayoutKind.Sequential)] // Required — EntityFieldResolver scans byte offsets
+// Structs are LayoutKind.Sequential by default; the attribute only makes that explicit.
+// A component with LayoutKind.Auto anywhere in its field graph is rejected.
+[StructLayout(LayoutKind.Sequential)]
 readonly record struct Position(float X, float Y);
 
 [StructLayout(LayoutKind.Sequential)]
-readonly record struct Follow
-{
-    public Entity Target; // <-- auto-resolved by EntityFieldResolver
-}
+readonly record struct Follow(Entity Target); // Target is auto-resolved by EntityFieldResolver
 ```
 
-> **Requirements:** The component type and every Entity-bearing nested value type must use `[StructLayout(LayoutKind.Sequential)]` or `LayoutKind.Explicit`. Entity references are discovered and resolved at arbitrary nesting depth, including record backing fields, generic wrappers, and `InlineArray` elements. `LayoutKind.Auto` is still rejected when its recursive graph contains an `Entity`; Auto layouts without Entity descendants are not rejected by this resolver.
+> **Requirements:** The component type and every nested value type must have sequential layout (the C# default for structs) or `LayoutKind.Explicit`. `LayoutKind.Auto` anywhere in the field graph (a user Auto struct, `DateTime`, `ValueTuple`, …) throws `NotSupportedException` when an archetype containing the component is created, for example at `World.Create`/`Add`, whether or not the type contains an `Entity`. Entity references are discovered and resolved at arbitrary nesting depth, including record backing fields, generic wrappers, and `InlineArray` elements.
 
 ---
 
@@ -868,7 +869,7 @@ var followerSlot = stream.Track(follower);
 stream.Add(follower, new Follow(clone)); // ordinary component reference to a placeholder
 stream.Submit();
 
-Console.WriteLine(world.Get<Position>(cloneSlot.Value)); // Position(500, 500)
+Console.WriteLine(world.Get<Position>(cloneSlot.Value)); // Position { X = 500, Y = 500 }
 Console.WriteLine(world.Get<Follow>(followerSlot.Value).Target == cloneSlot.Value); // True
 
 readonly record struct Position(float X, float Y);
@@ -950,7 +951,7 @@ world.Add(slow, new Velocity(2, 0));             // migrate →  {Health, Positi
 
 // ── GetSingleton convenience ──────────────────────────────────────────
 // When exactly one entity has a component, GetSingleton returns its Entity
-world.Create(new GameConfig { TickRate = 60 });
+world.Create(new GameConfig(60));
 Entity configEntity = world.GetSingleton<GameConfig>();
 var config = world.Get<GameConfig>(configEntity);
 Console.WriteLine(config.TickRate); // 60
@@ -959,7 +960,7 @@ Console.WriteLine(config.TickRate); // 60
 readonly record struct Health(int Value);
 readonly record struct Position(float X, float Y);
 readonly record struct Velocity(float X, float Y);
-readonly record struct GameConfig { public int TickRate; }
+readonly record struct GameConfig(int TickRate);
 ```
 
 > **Tip:** The `_lastCreated` fast path avoids scanning the pending-batch ID array — `Add`/`Set` on the entity returned by the most recent `Create()` is direct (no dictionary lookup). This is the common case ("create and populate") and is optimized accordingly.
@@ -1039,18 +1040,18 @@ for (var frame = 0; frame < WindowDepth; frame++)
 }
 
 // Before rollback: world is at final state (frame 3 applied)
-Console.WriteLine(world.Get<Position>(new Entity(0, 1))); // Position(30, 0)
+Console.WriteLine(world.Get<Position>(new Entity(0, 1))); // Position { X = 30, Y = 0 }
 
 // Restore ring[1] → revert to state BEFORE frame 1 mutation (Position(0,0))
 world.RestoreState(ring[1]); // payload returned to pool
-Console.WriteLine(world.Get<Position>(new Entity(0, 1))); // Position(0, 0)
+Console.WriteLine(world.Get<Position>(new Entity(0, 1))); // Position { X = 0, Y = 0 }
 
 // Consumed lease: IsRecycled is true; calling RestoreState again throws
 Console.WriteLine(ring[1].IsRecycled); // True
 
 // ring[2] is still valid (captured at Position(10,0) before frame 2's Set)
 world.RestoreState(ring[2]);
-Console.WriteLine(world.Get<Position>(new Entity(0, 1))); // Position(10, 0)
+Console.WriteLine(world.Get<Position>(new Entity(0, 1))); // Position { X = 10, Y = 0 }
 
 // Release checkpoints that were never restored.
 ring[0].Dispose();
@@ -1084,14 +1085,14 @@ for (var frame = 1; frame <= 5; frame++)
     if (branch.Get<Health>(new Entity(0, 1)).Value <= 0)
         break;
 }
-Console.WriteLine(branch.Get<Position>(new Entity(0, 1))); // Position(50, 0)
+Console.WriteLine(branch.Get<Position>(new Entity(0, 1))); // Position { X = 50, Y = 0 }
 
 // Original world is untouched
-Console.WriteLine(world.Get<Position>(new Entity(0, 1))); // Position(0, 0)
+Console.WriteLine(world.Get<Position>(new Entity(0, 1))); // Position { X = 0, Y = 0 }
 
 // ── Copy one entity's components, not other entities ──────────────────
 var standalonePet = world.Clone(pet);
-Console.WriteLine(world.Get<Position>(standalonePet)); // Position(5, 5)
+Console.WriteLine(world.Get<Position>(standalonePet)); // Position { X = 5, Y = 5 }
 Console.WriteLine(world.IsAlive(player));               // True
 
 readonly record struct Position(float X, float Y);

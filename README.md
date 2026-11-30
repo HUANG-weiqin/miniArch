@@ -34,7 +34,7 @@ var stream = new CommandStream(world);
 stream.Set(entity, new Position(10, 20));
 stream.Submit();
 
-Console.WriteLine(world.Get<Position>(entity)); // Position(10, 20)
+Console.WriteLine(world.Get<Position>(entity)); // Position { X = 10, Y = 20 }
 
 // Type declarations (must appear after top-level statements)
 readonly record struct Position(float X, float Y);
@@ -46,7 +46,7 @@ readonly record struct Velocity(float X, float Y);
 ## Features
 
 - **Archetype ECS** — `World` / `Entity` / `QueryDescription` with chunk-level iteration
-- **Change Tracking** — `World.Watch<T>()` Snapshot/Diff observers for value changes and membership transitions
+- **Change Tracking** — Snapshot/Diff pull-event watches: `World.Watch<TComponent, TValue, THandler>(QueryDescription? query = null)` reports value changes (the handler projects `TValue` from `TComponent`; use `TValue = TComponent` to watch the whole component), and `World.Watch<THandler>(QueryDescription filter)` reports entities entering or exiting a filter → [examples §4/§4b](docs/examples.md#4-change-tracking-watch-pull-event-api)
 - **CommandStream** — deferred mutation recording, applied with `Submit()` and captured as a `FrameDelta` for replay
 - **FrameDelta + Replay** — record self-contained deltas, replay on any world with deterministic ID validation
 - **CaptureState/RestoreState** — zero-alloc in-place rollback (GGPO-style at 60 fps); after warm-up a capture → simulate → restore → re-create cycle still allocates nothing, and the restored world's canonical content matches a never-rolled-back world. Capture rejects outstanding real-id reservations; after restore, `Clear()` discards an old recorded `CommandStream` frame before that stream is reused → [contract](docs/api.md#contract-commandstream-frames-across-capturestate-and-restorestate)

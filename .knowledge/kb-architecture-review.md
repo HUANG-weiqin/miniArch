@@ -53,7 +53,7 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 - 读取/写入：`Unsafe.As<byte, T>(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_data), columnOffset + row * elementSize))`
 - `_componentIdToColumnIndex: int[]`：component id → 列索引 direct map
 - **双存储模式**（详见 `kb-chunk-storage.md`）：
-  - 非 chunked：单 `_data: byte[]` + `_entities: Entity[]`，容量恒 ≤ 一段（ctor 夹取）；翻倍目标 `max(required, 2·cap)` 超过一段即晋升（2026-11-30），因此非空 chunk 布局只取决于峰值行数
+  - 非 chunked：单 `_data: byte[]` + `_entities: Entity[]`，容量恒 ≤ 一段（ctor 夹取）；翻倍目标 `max(required, 2·cap)` 超过一段即晋升（2026-11-30），因此非空 chunk 行数序列只取决于当前行数（`EntityCount`）与段容量（`GetChunkRowCount = clamp(_count − i·segCap, 0, segCap)`）；只有 `ChunkCount`（空尾段个数）取决于峰值/历史
   - chunked：`Segment[] _segments`，每 segment 固定容量（目标 ~2 MB/segment），单向晋升不回退
   - `IsChunked` 是派生属性：`=> _segments is not null`（不再存 `_isChunked` 字段）
   - `AddEntity = AllocateRows(1) + WriteEntityAt`：分配/写入分离，消除 `EnsureCapacity` 切换模式导致的二次检测 bug 类

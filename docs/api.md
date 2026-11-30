@@ -8,6 +8,7 @@
 
 | Method | Description |
 |---|---|
+| `new World(int initialArchetypeCapacity = 128, int entityCapacity = 64)` | Create a world. `initialArchetypeCapacity` (1 to 2^20) is the rows each new archetype allocates up front, capped at one segment; segment (chunk) size comes from component sizes. It is stored in the v5 snapshot header and covered by `CanonicalChecksum()`. `entityCapacity` is the number of entity slots allocated up front |
 | `CreateEmpty()` | Create entity with no components |
 | `Create<T1..T16>(...)` | Create entity with 1–16 components |
 | `Destroy(Entity)` | Remove only the specified entity |
@@ -225,7 +226,7 @@ appended to typed stores and consumed as one deterministic batch.
 | Member | Description |
 |---|---|
 | `Create()` | Record entity creation |
-| `Track(Entity)` | Returns `EntitySlot` that auto-resolves placeholder→real on Submit/Replay |
+| `Track(Entity)` | Returns `EntitySlot` that resolves placeholder→real on Submit, or on `Replay(ownDelta, resolveSlots: true)` after `Snapshot()` + `Clear()` |
 | `Add<T>(Entity, T)` | Record component addition; existing-entity liveness is decided when the stream is consumed |
 | `Set<T>(Entity, T)` | Record component value change; existing-entity liveness is decided when the stream is consumed |
 | `Remove<T>(Entity)` | Record component removal; existing-entity liveness is decided when the stream is consumed |
@@ -235,7 +236,7 @@ appended to typed stores and consumed as one deterministic batch.
 | `Submit()` | Apply recorded changes synchronously; apply-time contract failures may leave earlier commands applied |
 | `Snapshot()` | Produce a budget-valid `FrameDelta` without applying; semantic validation is opt-in |
 | `SnapshotInto(FrameDelta)` | Produce into a reusable target; mandatory guard/budget failure leaves the target unchanged |
-| `Replay(FrameDelta, Boolean)` | Apply a delta to produce identical state; `true` resolves tracked `EntitySlot`s |
+| `Replay(FrameDelta, Boolean)` | Apply a delta to produce identical state; `true` resolves the `EntitySlot`s this stream tracked in the frame its last `Snapshot()` + `Clear()` produced. Pass `true` only for that own delta: placeholder numbers restart at 0 on every stream, so on a peer's delta it binds your slots to the peer's entities |
 | `SubmitAndSnapshotAsync()` | Submit synchronously and build a real-id delta in a worker; mandatory guards/budget run before handoff |
 | `SubmitAndSnapshotIntoAsync(FrameDelta)` | Reusable-target variant; after worker handoff, target content is undefined on failure |
 | `Clear()` | Discard recorded commands without applying |
@@ -278,8 +279,12 @@ public readonly struct EntitySlot
 }
 ```
 
-Obtained via `CommandStream.Track(Entity)`. Before Submit, `Value` returns the placeholder;
-after Submit or Replay, `Value` returns the resolved real entity.
+Obtained via `CommandStream.Track(Entity)`. Before resolution, `Value` returns the placeholder.
+`Submit` resolves it to the real entity. `Replay` resolves it only when called as
+`Replay(delta, resolveSlots: true)` on the same stream with that stream's own delta (the one
+its last `Snapshot()` + `Clear()` produced); `Replay` with the default `resolveSlots: false`
+leaves it a placeholder. Never pass `true` for a peer's delta: every stream numbers its
+placeholders from 0, so the slots would bind to the peer's entities and lose their registration.
 
 Each tracked placeholder owns a slot registration. `EntitySlot` is an external handle;
 it cannot be stored as an ECS component.

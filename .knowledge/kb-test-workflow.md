@@ -33,7 +33,9 @@ updated: 2026-11-30
 | `WorldStructuralChangeTests` | Add/Set/Remove/Destroy 的 structural semantics；`EntityRecord.RowIndex` 全局性的主守卫 |
 | `ArchetypeStatsTests` | `GetArchetypeStats()` 诊断快照 |
 | `ArchetypeCapacityTests` | flat 容量夹到一段、晋升只分配需要的段、Clone/Load 保持 chunk 布局 |
-| `ChunkLayoutParityTests` | 逐行 Create / Submit / Replay / Clone / Load 的非空 chunk 布局一致（空尾段不比较） |
+| `ChunkLayoutParityTests` | 逐行 Create / Submit / Replay / Clone / Load / RestoreState 的非空 chunk 布局一致，是当前行数的函数（缩小后也成立；空尾段不比较） |
+| `ChunkedRowMoveTests` | chunked 存储的跨 chunk 行移动：dense span 批量删除用末 chunk 的行填 chunk 0 的洞（> 8 个 handle）、`World.Clone(Entity)` 触发晋升时拷全部列 |
+| `PlaceholderMapReuseTests` | 池化的 Submit resolve map / Replay placeholder map 在刷怪波之后只重置、只读本帧前缀（`BUG_*_after_a_spawn_wave_*`，反射读 `_resolveMapPool` / `_replayMapCount`） |
 | `ArchetypeTests` | chunk 复用、chunked 模式、`RemoveAt(row, records)` 修正被移动 record、`CacheEdge` 双向、`CopyRowsFrom_*`、并行读者按 chunk 读（`Parallel_readers_see_complete_chunked_entity_storage`） |
 | `ArrayGrowthTests` | 追加缓冲唯一增长策略：最小长度、翻倍、`Array.MaxLength` 上限、保留内容 |
 | `EntityLivenessTests` | `TryGetLocation`/`RequireLocation` 三分诊断消息（从未创建 / slot 空 / 版本已更新） |
@@ -74,7 +76,7 @@ updated: 2026-11-30
 | `ReplayConvergencePropertyTests` | FsCheck：随机操作序列 replay 收敛 |
 | `KnownLimitationTests` | FsCheck：已知限制的文档化行为 |
 | **UserApi/** | |
-| `UserQueryTests` | 普通 API 契约、OrderByEntityId/OrderByComponent（相等键按 `Entity.Id`：`BUG_OrderByComponent_ties_*`；重复枚举零分配） |
+| `UserQueryTests` | 普通 API 契约、OrderByEntityId/OrderByComponent（相等键按 `Entity.Id`：`BUG_OrderByComponent_ties_*`；空原型缺排序键不抛：`BUG_OrderByComponent_ignores_empty_archetypes_without_the_key`；重复枚举零分配） |
 | `ChangeWatchTests` | 唯一的值 watch `ChangeWatch<TComponent, TValue, THandler>`：恒等与投影 handler、显式 filter、recycled entity、replay baseline（如 `BUG_Replay_existing_entity_add_then_set_tracks_value_from_add_baseline`） |
 | `TransitionWatchTests` | `TransitionWatch` 进出成员、filter、recycled entity、重入 |
 | **Diagnostics/** | |
@@ -184,3 +186,4 @@ cp tests/MiniArch.Tests/bin/Release/net8.0/PublicApiBaseline.txt tests/MiniArch.
 - 2026-11-30 删除的 API 的测试已删除或改写：`CreateMany*`、混用 entity-id 模式的三个 BUG 测试、`FromWire_*`（改名 `Deserialize_*`，测试侧用 `TestDelta.FromWire` / `FrameDeltaTestExtensions`）、`TrySetBit_*`（改名 `MaskBuilder_TrySet_*`）、`Destroy_with_huge_entity_id_does_not_oom_in_prescan`（改名 `Replay_destroy_with_huge_entity_id_is_a_noop`）、`BUG_Replay_existing_reservation_does_not_double_count_reserved_entity`（反转为 `Contract_real_id_self_replay_is_rejected_before_any_mutation`）、`QueryDescription_RequiredTypes_is_defensive_snapshot`、`Query_can_order_entities_with_component_comparer`、`UnsafeGetComponentSpanAt_*`（改为 `TryGetSpan_*`）、`CopyColumnsFrom_*`（改为 `CopyRowsFrom_*`）、平坦实体缓存的 generation/一致性测试。新测试不要再写 producer 自我 Replay real-id delta 的流程，用 `Submit` 或 Replay 进 `WorldClone`
 - 构造 CommandStream 用 `new CommandStream(world, deferredEntities: true)`；对象初始化器 `{ DeferredEntities = ... }` 已不能编译。构造 World 的命名参数是 `initialArchetypeCapacity`（`chunkCapacity:` 已不能编译）
 - 只有 Debug 编译的测试（`#if DEBUG` 断言类）会让 Debug 的测试总数多于 Release；反过来 `#if !DEBUG` 的测试（如 `GetSpan` 的 Release 失败方式）只在 Release 跑
+- **span 批量删除测试必须传 > 8 个 handle**：`World.Destroy(ReadOnlySpan<Entity>)` 对长度 ≤ `World.SmallDestroyThreshold`（8）的输入走逐个 `Destroy`，collect/group/`CompactRemoveRows` 一行都不执行。想测 batch 路径就断言 `handles.Length > World.SmallDestroyThreshold`；想测 dense（hole-fill）而非 sparse，还要让删除数 × 5 ≥ 原型行数（参照 `ChunkedRowMoveTests.Dense_multi_segment_batch_destroy_fills_chunk0_holes_from_the_last_chunk`）。2026-11-30 最终审阅发现 `WorldLifecycleTests.DestroyMany_multi_segment_partial_archetype_matches_loop_checksum` 只传 5 个 handle，曾被知识库当作 chunked batch 路径的证据，实际从未进入该路径

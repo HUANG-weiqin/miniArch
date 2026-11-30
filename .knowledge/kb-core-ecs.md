@@ -58,11 +58,11 @@ updated: 2026-11-30
 - `Clone(Entity)` 只复制指定实体的组件；`World.Clone()` 仍复制整个 World
 - Query 读路径使用 world 发布（volatile write）的 archetype 数组快照和 query 自身发布的 matched-archetype/chunk 数组快照（`World.QueryCache.cs`）
 - **Archetype 支持单块和分段两种存储模式**（详见 `kb-chunk-storage.md`）：存储为 Archetype 直持的 `_data: byte[]`（单块）或 `_segments: Segment[]`（分段），通过 `_columnByteOffsets[column] + row * _elementSizes[column]` 定位元素
-- Archetype 按需增长：flat 模式翻倍直到一段（`GrowFlat` 每列 `CopyBlockUnaligned` 整列搬移），超过一段即晋升为分段：flat 先长到恰好一段，再直接成为 segment 0，晋升本身不拷行（`EnsureCapacity` → `PromoteToChunked`，`Archetype.Storage.cs`）；flat 存储就是 chunk 0，细节与"非空 chunk 布局只取决于峰值行数"见 `kb-chunk-storage.md`
+- Archetype 按需增长：flat 模式翻倍直到一段（`GrowFlat` 每列 `CopyBlockUnaligned` 整列搬移），超过一段即晋升为分段：flat 先长到恰好一段，再直接成为 segment 0，晋升本身不拷行（`EnsureCapacity` → `PromoteToChunked`，`Archetype.Storage.cs`）；flat 存储就是 chunk 0，细节与"非空 chunk 行数序列只取决于当前行数与段容量（只有空尾段个数取决于峰值）"见 `kb-chunk-storage.md`
 - **World 没有任何内部同步**：`Create/Destroy`、CommandStream 的 reserve 都在单一写线程上运行。entity 分配器的操作只有一个 owner（`World.EntityLifecycle.cs`）：`ReserveEntity`（原 `ReserveDeferredEntityUnsafe`；带锁的 `ReserveDeferredEntity` 与 `_entityIdLock` 已于 2026-11-30 删除）、`AcquireEntityId`、`KillEntityRecord(s)`、`TryReleaseReserved`、`RepushFreeEntry`、`TryRemoveFromFreeList`；这些分配器操作只经 `EnsureFreeIdCapacity` 增长 free-list，Load/Clone 的 snapshot bridge（`InitializeSnapshotSlots`、`SetSnapshotFreeList`）在新建 World 上自行 `Array.Resize` `_freeIds`
 - **liveness 只有一个谓词**：`TryGetLocation(entity, out record)`（uint 范围检查 + unchecked `Unsafe.Add` 读 `_records`）。`IsAlive`、`Has<T>` 直接用它；`Get`/`GetRef`/`Set`/`Access`/`Destroy`/`Clone`/`Add`/`Remove` 经 `RequireLocation`，失败时走冷路径 `[DoesNotReturn] ThrowNotAlive`，三分诊断：id 从未创建 / slot 为空（已销毁或未提交的 CommandStream reservation）/ slot 已是更新的 version。`AssertAlive`、`AssertValidEntityId`、`ApplyTypedSetFast` 已删除
 - `World.Destroy(ReadOnlySpan<Entity>)` 先收集与 guarded `for Destroy` 等价的显式目标（dead/stale handle skip、重复输入去重），再按 archetype 批量移除 storage。存储策略按密度 R/M 分三路：
-  - R ≤ 8（SmallDestroyThreshold）：直接走逐个 `Destroy`（batch 机制固定开销 ~0.4μs 不值得）
+  - R ≤ 8（SmallDestroyThreshold）：直接走逐个 `Destroy`（batch 机制固定开销 ~0.4μs 不值得）。测试要打到下面的 batch 路径必须传 > 8 个 handle（`kb-test-workflow.md` 坑点）
   - R == M：`ResetCount()` O(1)
   - R×5 < M（稀疏 <20%）：per-entity `RemoveAt`（从 entity record 查当前 row，swap-remove，更新 moved record）——与 for-loop 同算法但用 batch 收集的实体
   - R×5 ≥ M（密集 ≥20%）：单遍 hole-fill compact（尾部 survivor 填前部 dead row）
@@ -221,6 +221,6 @@ world.Destroy(e);
   - **历史 Clear(query)（M=40000）**：1 archetype **4.0× vs for**、**2.0× vs 当时的 Destroy(query)**；16 archetypes **3.8× vs for**、**2.0×**。之后两者合并为同一实现，2026-11-30 删除 `Clear(query)`，DestroyMany.Perf 不再单独测它
   - **Threshold sweep**：R≤8 fast path；R<M/5 per-entity RemoveAt（sparse）；R≥M/5 hole-fill compact（dense）。Batch crossover ≈30% 密度，≥50% 稳定领先
   - **Steady-state alloc（World 复用）**：batch Destroy(query) 0.0 B/op；for-loop ~1 MB/op
-  - 多 segment/chunk 正确性由 `WorldLifecycleTests.DestroyMany_multi_segment_partial_archetype_matches_loop_checksum` 与 `Destroy_query_multi_segment_archetype_matches_materialized_loop` 覆盖
+  - 多 segment/chunk 正确性：span batch 的 dense 路径（`CompactRemoveRows` 用末 chunk 的行填 chunk 0 的洞）由 `ChunkedRowMoveTests.Dense_multi_segment_batch_destroy_fills_chunk0_holes_from_the_last_chunk` 覆盖（> 8 个 handle）；query 路径由 `WorldLifecycleTests.Destroy_query_multi_segment_archetype_matches_materialized_loop` 覆盖。`WorldLifecycleTests.DestroyMany_multi_segment_partial_archetype_matches_loop_checksum` 只传 5 个 handle，≤ `SmallDestroyThreshold`，实际走逐个 `Destroy`，**不**覆盖 batch 路径（2026-11-30 最终审阅更正）
 - **ArrayPool 稳态陷阱（历史测量）**：早期版本用 `ArrayPool.Rent/Return` ×7 做 scratch。冷启动测试（8 次迭代）因 JIT 编译成本掩盖了 ArrayPool 开销，显示 2-3× 加速。稳态测试（热机后跑 3 秒）揭示 7×Rent/Return + `clearArray(Archetype[])` 全量清零 + Dictionary 首次分配使 batch 比 for-loop 还慢（0.88×）。当时改用 World 构造函数预分配 scratch + 线性扫描 archetype，测得稳态 1.4-1.9×；当前改为按首次实际批次惰性扩容，不再在构造函数预建 scratch，不能把旧吞吐数字当本轮结果。教训：**不要用冷启动迭代数太少的方式测 batch API，ArrayPool 开销在 JIT 热了之后才显现。**
 
