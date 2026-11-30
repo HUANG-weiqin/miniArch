@@ -417,11 +417,8 @@ public sealed partial class World
 
         KillEntityRecords(CollectionsMarshal.AsSpan(_destroyOrderScratch));
 
-        // Clear archetype references so they can be GC'd if the archetype is
-        // later removed from the world. Value-type arrays (int/bool) are
-        // overwritten on next use and don't need clearing.
-        Array.Clear(groupArchetypes, 0, groupCount);
-
+        // Group slots are rewritten before they are read, and archetypes live as
+        // long as the World, so the scratch keeps its references.
         _destroyOrderScratch.Clear();
     }
 

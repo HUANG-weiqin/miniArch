@@ -111,7 +111,6 @@ public sealed partial class World : IDisposable
     private int[] _freeIds;
     private int _freeIdCount;
 
-    private volatile int _createArchetypeCacheGeneration;
     private readonly List<Entity> _destroyOrderScratch;
     private int[] _destroyVisitedGen = [];
     private int _destroyCurrentGen;
@@ -183,7 +182,6 @@ public sealed partial class World : IDisposable
         _replayMapCount = 0;
         _stateSnapshotPool.Clear();
         ClearCreateArchetypeCache();
-        _createArchetypeCacheGeneration = int.MaxValue;
     }
 
     internal bool IsDisposed => _disposed;
@@ -280,8 +278,6 @@ public sealed partial class World : IDisposable
     internal Archetype[] Archetypes => Volatile.Read(ref _archetypeSnapshot);
 
     internal int ArchetypeCount => Volatile.Read(ref _archetypeSnapshot).Length;
-
-    internal int ArchetypeCacheGeneration => _createArchetypeCacheGeneration;
 
     /// <summary>
     /// Creates a <see cref="ChangeWatch{TComponent, THandler}"/> that tracks value changes

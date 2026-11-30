@@ -2712,7 +2712,6 @@ public sealed class CommandStreamTests
             "_submitEpoch",
             "_maskCache",
             "_maskCacheCount",
-            "_maskCacheGeneration",
             "_lastMask",
             "_lastMaskArchetype",
             "_lastStoreId0",

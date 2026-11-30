@@ -64,7 +64,6 @@ public sealed partial class CommandStream
     private const int MaskCacheSize = 8;
     private MaskCacheSlot[] _maskCache = [];
     private int _maskCacheCount;
-    private int _maskCacheGeneration = -1;
     private ComponentMask _lastMask;
     private Archetype? _lastMaskArchetype;
 
