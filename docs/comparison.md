@@ -28,13 +28,13 @@
 
 ## 基准测试（公平对比）
 
-以下数据来自仓库 `tools/perf/` 下的同场景 benchmark，所有引擎执行相同的工作量，使用 Release 编译。
+每节注明产生数据的 harness（均在 `tools/perf/` 下），所有引擎执行相同的工作量，使用 Release 编译。15 场景跨库对比的版本化记录（日期、库版本、环境、原始结果）只保存在 [`.knowledge/kb-ecs-comparison.md`](../.knowledge/kb-ecs-comparison.md)，这里不复制其数字。
 
 > **测试环境：** 11th Gen Intel Core i5-1135G7 @ 2.40GHz, 4 cores / 8 threads, Windows 11, .NET 8.0
 
 ### 1. CommandStream 游戏稳态场景（MiniArch vs Friflo）
 
-三种拟真游戏负载：
+三种拟真游戏负载（`tools/perf/CommandBufferGame.Perf`）：
 
 | 场景 | **MiniArch CommandStream** | Friflo | Stream vs Friflo |
 |---|---|---|---|
@@ -42,70 +42,17 @@
 | ParticleStorm（4K/帧 粒子创建销毁） | **1,502** t/s | 1,517 | -1%（持平） |
 | HeroLight（1K 角色，轻量请求） | **343,918** t/s | 342,476 | **+0.4%** |
 
-MiniArch CommandStream 在所有场景中持平或超过 Friflo。
+MiniArch CommandStream 在这三个场景中与 Friflo 持平或略快。
 
-> 历史数据：早期并存 per-entity 去重的 `CommandBuffer` 实现，Stream 相比它提升 12%~38%。2026-06-26 按 YAGNI 移除 CommandBuffer，CommandStream 成为唯一录制器。
+### 2. 15 游戏场景全面对比（MiniArch vs Friflo vs Arch）
 
-### 2. CommandStream 延迟路径分段对比（PhaseProfile）
+即时 API 调用（非延迟路径）的 15 个场景由 `tools/perf/FrifloGameScenarios.Perf` 测量，最新完整一轮（含库版本、硬件与读数边界）见 [`kb-ecs-comparison.md`](../.knowledge/kb-ecs-comparison.md)。各库各有强项，MiniArch 不是全面领先；最明显的弱项是 S12（跨实体跟随）与 S8（Archetype 切换）。
 
-10K 实体 DenseExisting 场景，每 tick 40K 操作。分段计时：
+### 3. 内存稳定性（Hero 管道回归门禁）
 
-| 引擎 | Record (μs) | Submit (μs) | Total (μs) |
-|---|---|---|---|
-| **MiniArch CS** | **229** | 520 | **750** |
-| Friflo | 163 | 428 | 591 |
+`tools/perf/HeroComing.Perf` 是单库架构回归门禁，不是跨库对比；当前 baseline、吞吐阈值与内存/GC 判据见 [`kb-hero-pipeline-regression.md`](../.knowledge/kb-hero-pipeline-regression.md)。
 
-- **Friflo Record 最快**（163 μs）—— 纯 typed `T[]` 追加，无分支判断
-- **CS Submit 比 Friflo 慢**（520 vs 428 μs）—— 三趟扫描（BuildMasks + Migrate + WriteValues）比 Friflo 的 ApplyToWorld 一趟多付了扫描税
-
-### 3. 关键场景：SetHeavy — MiniArch 的架构优势
-
-**核心洞察：** Friflo 的 `Compile()` 对**所有操作**（包括纯值修改 Set）都执行两趟扫描（`PrepareComponentCommands` → `ExecuteComponentCommands`），而 MiniArch CommandStream 对现有实体只有一趟扫描（`ApplyToWorld`）。
-
-我们构造了一个以 Set 为主的真实游戏场景来验证：
-
-| 场景规模 | 条件 | MiniArch CS | Friflo | 优势 |
-|---|---|---|---|---|
-| 500 实体 | 94% Set，15 spawn/destroy | **87,540 t/s** | 53,194 | **+65%** |
-| 10K 实体 | 94% Set，300 spawn/destroy | **3,489 t/s** | 2,738 | **+27%** |
-
-**为什么差距在小规模更大？** Friflo 的 Compile 有固定开销（字典分配、EntityChange 数组管理），小规模下这部分占比更高。MiniArch 的轻量路径（batch buffer + 单趟 ApplyToWorld）不付这个固定税。
-
-**为什么大场景也赢？** Friflo 的两趟扫描成本随操作数线性增长。2 次 × 20K Set = 40K 数组访问 vs MiniArch 的 1 次 × 20K = 20K。差一个常数因子 2x，乘以操作数量。
-
-### 4. 12 游戏场景全面对比（MiniArch vs Friflo vs Arch）
-
-即时 API 调用（非延迟路径），12 个高压力游戏场景：
-
-| 场景 | 类型 | MiniArch | Friflo | Arch |
-|---|---|---|---|---|
-| S1-BulletHell | 纯迭代吞吐 | **14,793** | 13,899 | 14,134 |
-| S2-MMOZone | 多 Archetype 混合 | **53,273** | 50,310 | 49,016 |
-| S3-WaveSpawner | 创建/销毁压力 | **10,077** | 8,650 | — |
-| S4-BuffSystem | 组件增删 | **7,594** | 6,425 | 4,771 |
-| S5-FullGameLoop | 多系统 pipeline | **21,470** | 19,885 | 17,244 |
-| S6-RPGStats | 5 组件宽查询 | 20,817 | 18,283 | **24,554** |
-| S7-ConditionalEffects | 带 Without 过滤 | **60,236** | 55,369 | 54,410 |
-| S8-AIStateMachine | Archetype 切换 | 1,327 | **1,395** | 896 |
-| S9-TeamAlternation | 交替查询 | **52,814** | 45,357 | 48,040 |
-| S10-MixedLoad | 创建+查询+销毁 | **29,309** | 24,253 | 23,896 |
-| S11-RandomEntityAccess | 随机实体 Get/Set | **14,825** | 10,043 | 11,936 |
-| S12-FollowTheLeader | 跨实体查找 | 12,700 | **12,854** | 8,392 |
-
-**MiniArch 赢得 9/12 场景**（裸引擎即时 API）。
-
-### 5. 内存稳定性（Hero 管道回归测试）
-
-| 场景 | 吞吐量 | 内存变化 | GC |
-|---|---|---|---|
-| Movement-Buffer | 805 rounds/s | -502 KB（稳定） | 0/0/0 |
-| Movement-Stream | **1,019 rounds/s** | -152 KB（稳定） | 0/0/0 |
-| Attack-Buffer | 554 rounds/s | -411 KB（稳定） | 0/0/0 |
-| Attack-Stream | **803 rounds/s** | -60 KB（稳定） | 0/0/0 |
-
-长时间运行 **GC 完全静默**，无内存泄漏。
-
-### 6. BDN 统计基准：MixedLoad Archetype Scaling 矩阵
+### 4. BDN 统计基准：MixedLoad Archetype Scaling 矩阵
 
 使用 BenchmarkDotNet `[Params]` 机制，单次运行覆盖 1/4/8/16 archetype × 5 引擎变体（20 个 benchmark），自动输出 Mean / Error (99.9% CI) / StdDev / Allocated。
 
@@ -177,27 +124,7 @@ replica.Replay(delta);              // 自动校验 ID 一致性
 | **`CaptureState/RestoreState`（原地回滚，多帧窗口）** | ✅ | ❌ |
 | **`World.Clone()`（独立副本/分支）** | ✅ | ❌ |
 
-### 2. CommandStream — Set 密集型场景比 Friflo 快 27%~65%
-
-**根本原因：** Friflo 的 `Compile()` 对所有操作（包括纯 Set）都执行两趟扫描。MiniArch CommandStream 对现有实体的 Set 只一趟扫描。
-
-数量级对比：
-
-| 差距 | Friflo | MiniArch | 影响 |
-|---|---|---|---|
-| Set 扫描次数 | **2 趟**（PrepareComponentCommands + ExecuteComponentCommands） | **1 趟**（ApplyToWorld） | Set 越密集差距越大 |
-| Pending entity 提交 | CreateEntity + MoveEntityTo（两步骤） | batch buffer 一次 MaterializeReservedEntityRaw | 创建密集型 CS 更优 |
-| Record 开销 | typed `T[]` 追加 | 纯 append store | Friflo Record 略快（163 vs 229 μs per 40K ops） |
-
-**适用场景规律：**
-
-| 你的游戏特征 | CS vs Friflo |
-|---|---|
-| **Set 为主**（每帧大量位置/血量更新） | **CS 大优**（+65% at 500 实体） |
-| 频繁结构变更（Add/Remove 组件） | 持平或近 |
-| 纯创建/销毁 | CS 优（batch buffer 一次到位） |
-
-### 3. SubmitAndSnapshotAsync — 流水线并行
+### 2. SubmitAndSnapshotAsync — 流水线并行
 
 录制 + 提交 + 快照构建**流水线并行**，主线程不阻塞：
 
@@ -207,7 +134,7 @@ Task<FrameDelta> deltaTask = stream.SubmitAndSnapshotAsync();
 // 主线程可以立即开始下一帧的查询或录制
 ```
 
-### 4. 简洁、完整的 API
+### 3. 简洁、完整的 API
 
 两层 API：
 
@@ -229,7 +156,7 @@ foreach (var chunk in query.GetChunks())
 }
 ```
 
-### 5. 确定性与可验证
+### 4. 确定性与可验证
 
 - **确定性 Entity ID** — 顺序分配 + LIFO 回收 + Replay 时 ID 分配器一致性校验
 - **1000 帧模糊测试** — 已验证跨 World 回放一致性
@@ -243,13 +170,11 @@ foreach (var chunk in query.GetChunks())
 
 | Friflo 优势 | 原因 |
 |---|---|
-| **裸 Record 最快**（163 μs vs CS 229 μs） | typed `T[]` 组件数组直追加，无分支判断 |
-| **Submit 单操作 Scan 更快**（10.7 ns/op vs CS 13.0） | BitSet SIMD 比较、heapMap[structIndex] 零边界检查 |
-| **Archetype 切换**（S8）略快 | BitSet 单条 SIMD 相等判断 |
+| **Archetype 切换**（S8）、**跨实体跟随**（S12）更快 | 见 `kb-ecs-comparison.md` 同场景记录 |
 | **不需要 World 引用即可访问组件** | Entity 携带 Store 引用（16 bytes vs MiniArch 8 bytes） |
 | **更成熟的生态** | NuGet 包、文档、社区 |
 
-这些优势来自 **引擎底层常数**（typed `T[]` vs 统一 `byte[]`、BitSet SIMD vs ComponentMask 标量），不是架构差异。MiniArch 的架构优势（帧同步原生支持 + Set 密集型单趟扫描）在对应场景中可以获得更大的整体性能优势。
+MiniArch 的差异化在帧同步原生支持（FrameDelta、Replay、原地回滚、二进制快照），不是全面的吞吐领先。
 
 ---
 
@@ -259,8 +184,7 @@ foreach (var chunk in query.GetChunks())
 |---|---|
 | **帧同步联机游戏** | **MiniArch（唯一内置支持）** |
 | **状态同步 + 回滚** | **MiniArch（Clone + Replay）** |
-| **Set 密集型游戏**（大量位置/血量更新） | **MiniArch CS（+27~65% vs Friflo）** |
-| 纯 command buffer 吞吐 | MiniArch（CS 比 Friflo 快 7% in Game） |
+| 纯 command buffer 吞吐 | MiniArch / Friflo（游戏稳态场景持平或 MiniArch 略快，见基准 §1） |
 | 纯创建/销毁密集型 | MiniArch / Friflo |
-| Archetype 切换密集型 | Friflo（略优 on S8） |
+| Archetype 切换 / 跨实体查找密集型 | Friflo（S8 / S12） |
 | 简单 ECS 项目 | DefaultEcs（最轻量） |
