@@ -486,16 +486,12 @@ public sealed class FrameDeltaAttackSurfaceTests
     }
 
     // ══════════════════════════════════════════════════════════
-    //  9. PreScan no longer pre-grows for non-alloc ops
+    //  9. Replay never pre-grows storage from wire entity ids
     // ══════════════════════════════════════════════════════════
 
     [Fact]
-    public void Destroy_with_huge_entity_id_does_not_oom_in_prescan()
+    public void Replay_destroy_with_huge_entity_id_is_a_noop()
     {
-        // Previously, PreScanForCapacity would track ANY entity id and
-        // pre-grow _records —so Destroy(Entity(100_000_000, 1)) would
-        // allocate a 100M-slot array before the main pass.
-        // Now only Reserve and Create ops trigger pre-growth.
         // Wire: Destroy(100_000_000, 1) — id = 100M, version = 1.
         var id = 100_000_000;
         var buf = new System.Collections.Generic.List<byte>();
@@ -504,7 +500,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         buf.AddRange(V(1));
         var delta = FrameDelta.FromWire(buf.ToArray());
 
-        // Should not OOM —pre-scan skips non-alloc entity ids.
+        // Must not allocate storage for the wire id.
         var world = new World();
         new CommandStream(world).Replay(delta);
 

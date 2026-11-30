@@ -639,6 +639,38 @@ public sealed class CommandStreamTests
     // ══════════════════════════════════════════════════════════—
 
     [Fact]
+    public void BUG_real_id_replay_grows_entity_records_geometrically()
+    {
+        using var source = new World();
+        using var mirror = new World();
+        var producer = new CommandStream(source);
+        var replayer = new CommandStream(mirror);
+        var capacityChanges = 0;
+        var lastCapacity = mirror.EntityCapacity;
+
+        for (var frame = 0; frame < 200; frame++)
+        {
+            for (var i = 0; i < 10; i++)
+                producer.Add(producer.Create(), new Health(frame));
+            var delta = producer.Snapshot();
+            Assert.True(producer.Submit());
+
+            replayer.Replay(delta);
+            if (mirror.EntityCapacity != lastCapacity)
+            {
+                capacityChanges++;
+                lastCapacity = mirror.EntityCapacity;
+            }
+        }
+
+        // The mirror must follow the source's doubling growth (64 -> 2048 is
+        // five resizes), not reallocate the record table on every new id peak.
+        Assert.Equal(2000, mirror.EntityCount);
+        Assert.True(capacityChanges <= 5, $"EntityCapacity changed {capacityChanges} times.");
+        Assert.Equal(source.EntityCapacity, mirror.EntityCapacity);
+    }
+
+    [Fact]
     public void CrossWorld_replay_created_entity_with_multiple_components()
     {
         var source = new World();

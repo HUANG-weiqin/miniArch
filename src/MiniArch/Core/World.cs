@@ -56,12 +56,6 @@ public sealed partial class World : IDisposable
     // collisions are rare but handled via full SequenceEqual.
     private readonly Dictionary<int, List<Archetype>> _archetypeByHash = new();
 
-    // Reused scratch for the Replay pre-scan pass (counts Creates per archetype
-    // so we can pre-size archetype storage and avoid per-Create doubling
-    // allocations). Cleared at the start of every Replay call; never allocated
-    // per-call in steady state.
-    private readonly Dictionary<Archetype, int> _replayCreateCounts = new();
-
     // Reused scratch for batched destroy grouping. Structural mutation is single-threaded,
     // so the World can own this scratch just like _destroyOrderScratch.
     private int[] _destroyRowMarks = [];
@@ -160,7 +154,6 @@ public sealed partial class World : IDisposable
         _archetypes.Clear();
         _archetypeByMask.Clear();
         _archetypeByHash.Clear();
-        _replayCreateCounts.Clear();
         _destroyRowMarks = [];
         _destroyRowMarkGen = 0;
         _destroyGroupArchetypes = [];
@@ -704,10 +697,6 @@ public sealed partial class World : IDisposable
     {
         AssertNotDisposed();
 
-        // Pre-scan: size archetype storage and the entity record array up-front
-        // so the main pass never hits a doubling resize on the hot Create path.
-        PreScanForCapacity(delta);
-
         var map = _replayPlaceholderMap;
         var mapLen = 0;
 
@@ -804,9 +793,7 @@ public sealed partial class World : IDisposable
 
                     case DeltaOpKind.Destroy:
                     {
-                        var entity = ResolveReplayEntity(decoder.Entity, map, mapLen);
-                        if (IsAlive(entity))
-                            Destroy(entity);
+                        DestroyIfAlive(ResolveReplayEntity(decoder.Entity, map, mapLen));
                         break;
                     }
 
@@ -844,97 +831,6 @@ public sealed partial class World : IDisposable
                 $"Unresolved placeholder entity seq={wireEntity.Version} in FrameDelta replay. " +
                 "The delta is malformed: a placeholder appears without a preceding Reserve op.");
         return map[wireEntity.Version];
-    }
-
-    /// <summary>
-    /// Walks the delta once (read-only) to count Creates per existing archetype
-    /// and find the max entity id, then pre-sizes archetype storage and the
-    /// entity record array. This eliminates the cascade of doubling allocations
-    /// that would otherwise happen inside <see cref="Archetype.AddEntity"/> and
-    /// <see cref="EnsureCapacity"/> on the hot Create path.
-    /// </summary>
-    /// <remarks>
-    /// The pre-scan computes a ComponentMask per Create payload to identify the
-    /// target archetype without allocating a Signature. Creates with non-canonical
-    /// masks (any component id &gt;= 512) are skipped here and rely on the
-    /// main pass's natural growth —they are rare and preserve the library's
-    /// support for arbitrary component id ranges.
-    /// </remarks>
-    private void PreScanForCapacity(FrameDelta delta)
-    {
-        _replayCreateCounts.Clear();
-        var maxEntityId = -1;
-
-        var scanner = delta.GetDecoder();
-        while (scanner.MoveNext())
-        {
-            switch (scanner.Kind)
-            {
-                case DeltaOpKind.Reserve:
-                {
-                    // Reserve allocates new entity slots. Track the id so the
-                    // _records array is pre-grown for the coming Create.
-                    // Cap per-PreScan growth to prevent OOM from malicious
-                    // Reserve(Entity(2B, 1)) pre-growing _records to 2B entries.
-                    var id = scanner.Entity.Id;
-                    if (id >= 0 && id > maxEntityId)
-                        maxEntityId = Math.Min(id, Math.Max(_records.Length * 2, 65536));
-                    break;
-                }
-
-                case DeltaOpKind.Create:
-                {
-                    var id = scanner.Entity.Id;
-                    if (id >= 0 && id > maxEntityId)
-                        maxEntityId = Math.Min(id, Math.Max(_records.Length * 2, 65536));
-
-                    var compCount = scanner.ReadVarint();
-                    if (compCount <= 0) break;
-
-                    var builder = new MaskBuilder();
-                    for (var i = 0; i < compCount; i++)
-                    {
-                        builder.SetBit(scanner.ReadComponentType().Value);
-                        var size = scanner.ReadVarint();
-                        scanner.ReadBytes(size);
-                    }
-
-                    if (builder.BitsSet == compCount)
-                    {
-                        var mask = builder.ToMask();
-                        if (_archetypeByMask.TryGetValue(mask, out var arch))
-                        {
-                            _replayCreateCounts[arch] =
-                                _replayCreateCounts.GetValueOrDefault(arch, 0) + 1;
-                        }
-                    }
-                    break;
-                }
-
-                case DeltaOpKind.Add:
-                case DeltaOpKind.Set:
-                    scanner.SkipData();
-                    break;
-
-                case DeltaOpKind.Remove:
-                    scanner.ReadComponentType();
-                    break;
-
-                // Release / Destroy: entity must already exist.
-                // Do NOT track maxEntityId — prevents OOM from malicious
-                // Destroy(Entity(100M,1)) pre-growing _records.
-            }
-        }
-
-        if (maxEntityId >= _records.Length)
-        {
-            EnsureCapacity(maxEntityId + 1);
-        }
-
-        foreach (var (arch, count) in _replayCreateCounts)
-        {
-            arch.EnsureCapacity(arch.EntityCount + count);
-        }
     }
 
     /// <summary>

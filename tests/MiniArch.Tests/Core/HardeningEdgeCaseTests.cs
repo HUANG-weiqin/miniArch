@@ -143,18 +143,15 @@ public sealed class HardeningEdgeCaseTests
     }
 
     // ══════════════════════════════════════════════════════════════════════
-    // M8.3 — PreScan entity-id clamp prevents OOM from Reserve with huge ID
+    // M8.3 — Replay never pre-grows storage from wire entity ids
     // ══════════════════════════════════════════════════════════════════════
 
     /// <summary>
-    /// Before the fix, Reserve(Entity(100M, 1)) in a delta would cause
-    /// PreScanForCapacity to set maxEntityId = 100M, pre-growing _records
-    /// to 100M entries (~800 MB). The fix caps PreScan growth to
-    /// Math.Max(_records.Length * 2, 65536), avoiding this OOM.
-    ///
-    /// The replay still fails with "out of sync" because a fresh world
-    /// has no free slot at id=100M — but the failure is clean (no crash,
-    /// no OOM, world is still usable).
+    /// Reserve(Entity(100M, 1)) in a delta must not allocate a 100M-slot
+    /// record table. Replay grows the table only for the next fresh slot (by
+    /// doubling), so the reservation fails with "out of sync" because a fresh
+    /// world has no slot at id=100M; the failure is clean (no crash, no OOM,
+    /// world is still usable).
     /// </summary>
     [Fact]
     public void Replay_reserve_with_huge_entity_id_does_not_oom()
@@ -168,8 +165,7 @@ public sealed class HardeningEdgeCaseTests
         var delta = FrameDelta.FromWire(buf.ToArray());
 
         var world = new World();
-        // PreScan caps pre-growth to Max(128*2, 65536)=65536 instead of 100M.
-        // The actual Reserve op then fails because no slot at id=100M exists.
+        // The Reserve op fails because no slot at id=100M exists.
         var ex = Assert.Throws<InvalidOperationException>(() => new CommandStream(world).Replay(delta));
         Assert.Contains("out of sync", ex.Message);
 
@@ -181,16 +177,13 @@ public sealed class HardeningEdgeCaseTests
     }
 
     // ══════════════════════════════════════════════════════════════════════
-    // M8.3 (Create path) — PreScan entity-id clamp; Validate catches miss
+    // M8.3 (Create path) — Validate rejects Create without Reserve
     // ══════════════════════════════════════════════════════════════════════
 
     /// <summary>
     /// Create(Entity(huge, 1)) without a preceding Reserve is rejected by
     /// Validate with "without preceding Reserve" — same clean rejection as
     /// for small entity IDs.
-    ///
-    /// The PreScan also clamps Create entity IDs to prevent pre-allocation
-    /// OOM (line 1034-1036 of World.cs), but Validate fires first.
     /// </summary>
     [Fact]
     public void Validate_rejects_create_with_huge_entity_id_without_reserve()
@@ -210,11 +203,10 @@ public sealed class HardeningEdgeCaseTests
     /// <summary>
     /// Create(Entity(huge, 1)) without Reserve, replayed WITHOUT Validate.
     ///
-    /// PreScan clamps maxEntityId to Max(128*2, 65536)=65536, so _records
-    /// grows from 128 to 65537 — NOT to 100M (no OOM). But the main pass
-    /// then tries _records[100M] which is out of bounds → IndexOutOfRangeException.
+    /// Replay does not grow _records from wire ids (no OOM), so the Create
+    /// reads _records[100M], which is out of bounds → IndexOutOfRangeException.
     ///
-    /// This documents a gap: for small entity IDs (within the pre-grown
+    /// This documents a gap: for small entity IDs (within the current
     /// _records), Replay without Validate creates a ghost entity; for huge
     /// entity IDs it crashes with IndexOutOfRangeException. Always use
     /// Validate() before Replay() for untrusted deltas.
@@ -231,8 +223,7 @@ public sealed class HardeningEdgeCaseTests
         var delta = FrameDelta.FromWire(buf.ToArray());
 
         var world = new World();
-        // PreScan clamped, no OOM. But main pass crashes because _records
-        // was only pre-grown to 65537, not to 100M.
+        // No OOM, but the Create crashes because _records was never grown to 100M.
         Assert.Throws<IndexOutOfRangeException>(() => new CommandStream(world).Replay(delta));
 
         // World is in an inconsistent state after the crash (documented gap).
@@ -262,21 +253,17 @@ public sealed class HardeningEdgeCaseTests
     /// Replay Reserve + Create of a huge entity that IS consistent:
     /// Reserve(Entity(65536, 1)) followed by Create(Entity(65536, 1)).
     ///
-    /// PreScan clamps maxEntityId = Min(65536, Max(128*2, 65536)) = 65536.
-    /// _records grows from 128 to 65537 entries. Then Reserve sees
-    /// entity.Id == _entitySlotCount (0) but Version != 1 — it goes to
-    /// ReserveDeferredEntity which finds slot 0, version 1, but returns
-    /// Entity(0, 1) which doesn't match Entity(65536, 1) → "out of sync".
-    ///
-    /// This shows that even with consistent Reserve+Create, a huge entity
-    /// ID fails cleanly because the world's allocator doesn't match.
+    /// The id is neither a matching free slot nor the next fresh slot (0), so
+    /// the Reserve fails with "out of sync" before any allocator mutation.
+    /// Even a well-formed Reserve+Create fails cleanly when the world's
+    /// allocator doesn't match.
     /// </summary>
     [Fact]
-    public void Replay_reserve_and_create_with_huge_id_at_cap_boundary_fails_clean()
+    public void Replay_reserve_and_create_with_non_adjacent_fresh_id_fails_clean()
     {
         var cap = 65536;
         var buf = new List<byte>();
-        // Reserve(65536, 1) — the PreScan clamp cap for a fresh world
+        // Reserve(65536, 1) — not the next fresh slot of an empty world
         buf.Add((byte)DeltaOpKind.Reserve);
         buf.AddRange(V(cap));
         buf.AddRange(V(1));
