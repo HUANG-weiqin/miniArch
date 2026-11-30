@@ -403,7 +403,7 @@ public sealed class FrameDeltaDeterminismTests
     }
 
     [Fact]
-    public void Serialize_deserialize_preserves_DeltaCount()
+    public void Serialize_deserialize_preserves_OperationCount()
     {
         var source = new World();
         var buffer = new CommandStream(source);
@@ -412,11 +412,11 @@ public sealed class FrameDeltaDeterminismTests
         buffer.Add(a, new Velocity(5, 6));
         var delta = buffer.Snapshot(); buffer.Submit();
 
-        var count = delta.DeltaCount;
+        var count = delta.OperationCount;
         var wire = delta.AsSpan();
         var restored = TestDelta.FromWire(wire);
 
-        Assert.Equal(count, restored.DeltaCount);
+        Assert.Equal(count, restored.OperationCount);
     }
 
     [Fact]
@@ -623,7 +623,7 @@ public sealed class FrameDeltaDeterminismTests
         delta.AddRemove(second, componentType);
         delta.AddDestroy(second);
 
-        Assert.Equal(budget.OpCount, delta.DeltaCount);
+        Assert.Equal(budget.OpCount, delta.OperationCount);
         Assert.Equal(budget.ByteCount, delta.AsSpan().Length);
     }
 

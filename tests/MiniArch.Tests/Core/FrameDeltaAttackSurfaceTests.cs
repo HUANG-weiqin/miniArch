@@ -374,7 +374,7 @@ public sealed class FrameDeltaAttackSurfaceTests
         stream.Destroy(entity);
         stream.Destroy(entity);
         var local = stream.Snapshot();
-        Assert.Equal(2, local.DeltaCount);
+        Assert.Equal(2, local.OperationCount);
         local.Validate();
         var imported = TestDelta.FromWire(local.AsSpan());
         imported.Validate();

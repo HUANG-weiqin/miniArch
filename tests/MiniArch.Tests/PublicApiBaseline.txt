@@ -56,8 +56,8 @@ class: MiniArch.Core.FrameDelta
   Method: AsSpan() -> System.ReadOnlySpan<System.Byte>
   Method: Deserialize(System.ReadOnlySpan<System.Byte> wire) -> System.Void
   Method: Validate() -> System.Void
-  Property: DeltaCount -> System.Int32 [get; ]
   Property: IsEmpty -> System.Boolean [get; ]
+  Property: OperationCount -> System.Int32 [get; ]
   Field: MaxFrameBytes -> System.Int32 [static] = 16777216
   Field: MaxOpsPerFrame -> System.Int32 [static] = 1000000
 class: MiniArch.Core.WorldSnapshot

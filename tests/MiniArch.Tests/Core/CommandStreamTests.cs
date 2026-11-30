@@ -431,7 +431,7 @@ public sealed class CommandStreamTests
     // ══════════════════════════════════════════════════════════—
 
     [Fact]
-    public void Snapshot_DeltaCount_reflects_all_recorded_commands()
+    public void Snapshot_OperationCount_reflects_all_recorded_commands()
     {
         var world = new World();
         var existing = world.Create(new Position(0, 0));
@@ -447,7 +447,7 @@ public sealed class CommandStreamTests
         // Created entity -- Reserved + Created with 2 components
         // Existing entity -- 1 Set + 1 Remove
         // Total: 1 Reserved + 1 Created + 1 Set + 1 Remove = 4
-        Assert.Equal(4, delta.DeltaCount);
+        Assert.Equal(4, delta.OperationCount);
     }
 
     [Fact]
@@ -530,7 +530,7 @@ public sealed class CommandStreamTests
         // Nothing recorded -- delta should be empty
         var delta = stream.Snapshot();
         Assert.True(delta.IsEmpty);
-        Assert.Equal(0, delta.DeltaCount);
+        Assert.Equal(0, delta.OperationCount);
     }
 
     [Fact]
@@ -1298,7 +1298,7 @@ public sealed class CommandStreamTests
 
         Assert.False(world.IsAlive(entities[0])); // i=0 destroyed
         Assert.Equal(new Position(12, 22), world.TryGet(entities[2], out Position p2) ? p2 : default);
-        Assert.True(delta.DeltaCount > 0);
+        Assert.True(delta.OperationCount > 0);
     }
 
     [Fact]
@@ -1383,7 +1383,7 @@ public sealed class CommandStreamTests
         Assert.Equal(new Position(3, 4), p2);
 
         // Target contains the delta
-        Assert.True(target.DeltaCount > 0);
+        Assert.True(target.OperationCount > 0);
         Assert.True(target.HasEntity(created));
 
         // Target is replayable
@@ -1406,7 +1406,7 @@ public sealed class CommandStreamTests
         var dummy = stream.Create();
         stream.Add(dummy, new Position(1, 2));
         await stream.SubmitAndSnapshotIntoAsync(target);
-        Assert.True(target.DeltaCount > 0);
+        Assert.True(target.OperationCount > 0);
         Assert.True(target.HasEntity(dummy));
 
         // Clear stream and call again — target should be cleared
@@ -1528,7 +1528,7 @@ public sealed class CommandStreamTests
         await stream.SubmitAndSnapshotIntoAsync(target);
         Assert.False(world.IsAlive(entities[0])); // i=0 destroyed
         Assert.Equal(new Position(12, 22), world.TryGet(entities[2], out Position p2) ? p2 : default);
-        Assert.True(target.DeltaCount > 0);
+        Assert.True(target.OperationCount > 0);
     }
 
     [Fact]
@@ -1636,7 +1636,7 @@ public sealed class CommandStreamTests
         for (var i = 0; i < tasks.Count; i++)
         {
             await tasks[i];
-            Assert.True(targets[i].DeltaCount > 0);
+            Assert.True(targets[i].OperationCount > 0);
         }
     }
 
@@ -2457,7 +2457,7 @@ public sealed class CommandStreamTests
         foreach (var t in tasks)
         {
             var delta = await t;
-            Assert.True(delta.DeltaCount > 0);
+            Assert.True(delta.OperationCount > 0);
         }
     }
 
@@ -3747,7 +3747,7 @@ public sealed class DeferredCreateTests
         delta.Validate();
 
         // Ensure all ops are present.
-        Assert.True(delta.DeltaCount >= 4); // Reserve(a) + Reserve(b) + Create(a) + Create(b)
+        Assert.True(delta.OperationCount >= 4); // Reserve(a) + Reserve(b) + Create(a) + Create(b)
     }
 
     // ══════════════════════════════════════════════════════—
@@ -3995,7 +3995,7 @@ public sealed class DeferredCreateTests
             }
         }
         Assert.True(verified);
-        Assert.True(delta.DeltaCount >= 2); // Reserve(a) + Reserve(b) + ...
+        Assert.True(delta.OperationCount >= 2); // Reserve(a) + Reserve(b) + ...
     }
 
     // ── P0: Clone raw archetype import bypasses the embedded-placeholder/layout guard ──

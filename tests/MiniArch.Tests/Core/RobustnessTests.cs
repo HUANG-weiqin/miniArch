@@ -98,7 +98,7 @@ public sealed class RobustnessTests
                 Assert.IsType<InvalidOperationException>(ex);
                 // Verify catch block reset the state.
                 Assert.True(delta.IsEmpty, $"Truncation length {len}: expected empty after failed Deserialize");
-                Assert.Equal(0, delta.DeltaCount);
+                Assert.Equal(0, delta.OperationCount);
                 Assert.Equal(0, delta.AsSpan().Length);
             }
         }
@@ -106,7 +106,7 @@ public sealed class RobustnessTests
         // Verify the instance is still reusable with valid data.
         delta.Deserialize(validWire);
         Assert.False(delta.IsEmpty);
-        Assert.True(delta.DeltaCount > 0);
+        Assert.True(delta.OperationCount > 0);
     }
 
     // ── A2: Random garbage ──────────────────────────────────────
@@ -319,7 +319,7 @@ public sealed class RobustnessTests
         delta.Deserialize(ReadOnlySpan<byte>.Empty);
 
         Assert.True(delta.IsEmpty);
-        Assert.Equal(0, delta.DeltaCount);
+        Assert.Equal(0, delta.OperationCount);
         Assert.Equal(0, delta.AsSpan().Length);
     }
 
@@ -344,21 +344,21 @@ public sealed class RobustnessTests
             // Should succeed.
             delta.Deserialize(validWire);
             Assert.False(delta.IsEmpty);
-            var countBefore = delta.DeltaCount;
+            var countBefore = delta.OperationCount;
 
             // Should fail cleanly and reset state.
             foreach (var malformed in malformedInputs)
             {
                 Assert.Throws<InvalidOperationException>(() => delta.Deserialize(malformed));
                 Assert.True(delta.IsEmpty);
-                Assert.Equal(0, delta.DeltaCount);
+                Assert.Equal(0, delta.OperationCount);
             }
 
             // Verify that the delta after all malformed attempts still has
             // correct valid data.
             delta.Deserialize(validWire);
             Assert.False(delta.IsEmpty);
-            Assert.Equal(countBefore, delta.DeltaCount);
+            Assert.Equal(countBefore, delta.OperationCount);
         }
     }
 

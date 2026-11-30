@@ -590,7 +590,7 @@ authStream.Add(player, new Position(100, 200));
 var deltaTask = authStream.SubmitAndSnapshotAsync();
 var delta = deltaTask.GetAwaiter().GetResult();
 
-Console.WriteLine(delta.DeltaCount); // ≥3 (Reserve + Create + components in payload)
+Console.WriteLine(delta.OperationCount); // 2 (Reserve + Create; components ride in the Create payload)
 Console.WriteLine(delta.IsEmpty);    // False
 
 // ── Mirror clients start from empty and replay ────────────────────────

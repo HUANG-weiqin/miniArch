@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -53,6 +54,24 @@ public sealed class FrameDelta
     /// </summary>
     public static readonly int MaxOpsPerFrame = 1_000_000;
 
+    // Limit violations. Both limits are fixed, so a receiver only states the
+    // violation; a producer also says how to bring its frame back under budget.
+    private static string FrameBytesViolation(long bytes) =>
+        $"FrameDelta exceeds MaxFrameBytes budget ({bytes} > {MaxFrameBytes}).";
+
+    private static string OpsViolation() =>
+        $"FrameDelta exceeds MaxOpsPerFrame budget ({MaxOpsPerFrame} ops).";
+
+    [DoesNotReturn]
+    private static void ThrowProducerFrameBytesExceeded(long bytes) =>
+        throw new InvalidOperationException(
+            FrameBytesViolation(bytes) + " Split commands across frames or reduce component payload.");
+
+    [DoesNotReturn]
+    private static void ThrowProducerOpsExceeded() =>
+        throw new InvalidOperationException(
+            OpsViolation() + " Split commands across frames.");
+
     internal byte[] _buffer = Array.Empty<byte>();
     internal int _length;
     internal int _opCount;
@@ -77,9 +96,10 @@ public sealed class FrameDelta
     }
 
     /// <summary>
-    /// Gets the total number of operations in this delta.
+    /// Gets the total number of operations in this delta; bounded by
+    /// <see cref="MaxOpsPerFrame"/>.
     /// </summary>
-    public int DeltaCount => _opCount;
+    public int OperationCount => _opCount;
 
     /// <summary>
     /// Gets whether this delta has no operations.
@@ -127,9 +147,7 @@ public sealed class FrameDelta
     public void Deserialize(ReadOnlySpan<byte> wire)
     {
         if (wire.Length > MaxFrameBytes)
-            throw new ArgumentException(
-                $"FrameDelta exceeds MaxFrameBytes budget ({wire.Length} > {MaxFrameBytes}). " +
-                "Increase MaxFrameBytes or reduce frame payload.");
+            throw new ArgumentException(FrameBytesViolation(wire.Length), nameof(wire));
 
         // Ensure buffer capacity without shrinking.
         if (_buffer.Length < wire.Length)
@@ -214,11 +232,7 @@ public sealed class FrameDelta
     public void Validate()
     {
         if (_length < 0 || _length > MaxFrameBytes)
-        {
-            throw new InvalidOperationException(
-                $"FrameDelta exceeds MaxFrameBytes budget ({_length} > {MaxFrameBytes}). " +
-                "Increase MaxFrameBytes or reduce frame payload.");
-        }
+            throw new InvalidOperationException(FrameBytesViolation(_length));
 
         var decoder = GetDecoder();
         // Per-entity state machine: state is implied by which set the entity
@@ -476,18 +490,10 @@ public sealed class FrameDelta
         private void AddOperation(long operationBytes)
         {
             if (_opCount >= MaxOpsPerFrame)
-            {
-                throw new InvalidOperationException(
-                    $"FrameDelta exceeds MaxOpsPerFrame budget ({MaxOpsPerFrame} ops). " +
-                    "Increase MaxOpsPerFrame or reduce frame complexity.");
-            }
+                ThrowProducerOpsExceeded();
 
             if (operationBytes < 0 || operationBytes > MaxFrameBytes - _byteCount)
-            {
-                throw new InvalidOperationException(
-                    $"FrameDelta exceeds MaxFrameBytes budget ({_byteCount + operationBytes} > {MaxFrameBytes}). " +
-                    "Increase MaxFrameBytes or reduce frame payload.");
-            }
+                ThrowProducerFrameBytesExceeded(_byteCount + operationBytes);
 
             _byteCount += operationBytes;
             _opCount++;
@@ -497,19 +503,11 @@ public sealed class FrameDelta
     private void EnsureOperationCapacity(long operationBytes)
     {
         if (_opCount >= MaxOpsPerFrame)
-        {
-            throw new InvalidOperationException(
-                $"FrameDelta exceeds MaxOpsPerFrame budget ({MaxOpsPerFrame} ops). " +
-                "Increase MaxOpsPerFrame or reduce frame complexity.");
-        }
+            ThrowProducerOpsExceeded();
 
         if (operationBytes < 0 || _length < 0 || _length > MaxFrameBytes ||
             operationBytes > MaxFrameBytes - _length)
-        {
-            throw new InvalidOperationException(
-                $"FrameDelta exceeds MaxFrameBytes budget ({_length + operationBytes} > {MaxFrameBytes}). " +
-                "Increase MaxFrameBytes or reduce frame payload.");
-        }
+            ThrowProducerFrameBytesExceeded(_length + operationBytes);
 
         Grow((int)operationBytes);
     }
@@ -517,11 +515,7 @@ public sealed class FrameDelta
     private void Grow(int additionalBytes)
     {
         if (additionalBytes < 0 || _length < 0 || _length > MaxFrameBytes - additionalBytes)
-        {
-            throw new InvalidOperationException(
-                $"FrameDelta exceeds MaxFrameBytes budget ({(long)_length + additionalBytes} > {MaxFrameBytes}). " +
-                "Increase MaxFrameBytes or reduce frame payload.");
-        }
+            ThrowProducerFrameBytesExceeded((long)_length + additionalBytes);
 
         var needed = _length + additionalBytes;
         if (needed <= _buffer.Length) return;
@@ -726,9 +720,7 @@ public sealed class FrameDelta
         {
             if (_pos >= _end) return false;
             if (++_opCount > MaxOpsPerFrame)
-                throw new InvalidOperationException(
-                    $"FrameDelta exceeds MaxOpsPerFrame budget ({MaxOpsPerFrame} ops). " +
-                    "Increase MaxOpsPerFrame or reduce frame complexity.");
+                throw new InvalidOperationException(OpsViolation());
             var opByte = _buffer[_pos++];
             // Reject unknown op kinds loudly. For lockstep/multiplayer, a peer
             // that silently skips an op it does not understand will desync.

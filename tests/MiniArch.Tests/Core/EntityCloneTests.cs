@@ -436,7 +436,7 @@ public sealed class CommandBufferCloneTests
     [InlineData(false, 2)]
     [InlineData(true, 0)]
     public void Clone_throws_after_destroy_pending_source_in_same_buffer(
-        bool deferredEntities, int expectedDeltaCount)
+        bool deferredEntities, int expectedOperationCount)
     {
         using var world = new World();
         var buffer = new CommandStream(world, deferredEntities: deferredEntities);
@@ -447,7 +447,7 @@ public sealed class CommandBufferCloneTests
 
         Assert.Throws<InvalidOperationException>(() => buffer.Clone(source));
         var delta = buffer.Snapshot();
-        Assert.Equal(expectedDeltaCount, delta.DeltaCount);
+        Assert.Equal(expectedOperationCount, delta.OperationCount);
         delta.Validate();
         using var checkpoint = world.CaptureState();
     }

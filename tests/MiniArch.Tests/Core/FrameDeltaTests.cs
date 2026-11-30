@@ -32,7 +32,7 @@ public sealed class FrameDeltaTests
         reusable.Deserialize(wire.AsSpan());
 
         // Verify warm-up worked correctly.
-        Assert.Equal(delta.DeltaCount, reusable.DeltaCount);
+        Assert.Equal(delta.OperationCount, reusable.OperationCount);
 
         // Measure allocation for second Deserialize.
         var before = GC.GetAllocatedBytesForCurrentThread();
@@ -43,7 +43,7 @@ public sealed class FrameDeltaTests
 
         // Verify replay behavior matches a fresh delta.
         var fromWire = TestDelta.FromWire(wire.AsSpan());
-        Assert.Equal(fromWire.DeltaCount, reusable.DeltaCount);
+        Assert.Equal(fromWire.OperationCount, reusable.OperationCount);
 
         // Both should replay identically.
         var targetA = new World();
@@ -177,20 +177,20 @@ public sealed class FrameDeltaTests
             reusable.Deserialize(new byte[] { 0x01, 0x80 }));
 
         Assert.True(reusable.IsEmpty);
-        Assert.Equal(0, reusable.DeltaCount);
+        Assert.Equal(0, reusable.OperationCount);
         Assert.Equal(0, reusable.AsSpan().Length);
 
         // Also verify the instance can be reused after the failure.
         Assert.Throws<InvalidOperationException>(() =>
             reusable.Deserialize(new byte[] { 0xFF, 0x01, 0x01 }));
         Assert.True(reusable.IsEmpty);
-        Assert.Equal(0, reusable.DeltaCount);
+        Assert.Equal(0, reusable.OperationCount);
         Assert.Equal(0, reusable.AsSpan().Length);
 
         // Reuse with valid data should still work.
         reusable.Deserialize(validWire);
         Assert.False(reusable.IsEmpty);
-        Assert.Equal(validDelta.DeltaCount, reusable.DeltaCount);
+        Assert.Equal(validDelta.OperationCount, reusable.OperationCount);
     }
 
     [Fact]

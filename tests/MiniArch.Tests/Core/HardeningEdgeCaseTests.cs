@@ -119,7 +119,7 @@ public sealed class HardeningEdgeCaseTests
         // Should not throw — exact boundary value is valid.
         var delta = TestDelta.FromWire(wire);
         Assert.False(delta.IsEmpty);
-        Assert.True(delta.DeltaCount >= 1);
+        Assert.True(delta.OperationCount >= 1);
     }
 
     /// <summary>

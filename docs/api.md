@@ -328,7 +328,7 @@ it cannot be stored as an ECS component.
 |---|---|
 | `MaxFrameBytes` | Maximum produced or accepted wire size (16 MiB) |
 | `MaxOpsPerFrame` | Maximum produced or accepted operation count (1,000,000) |
-| `DeltaCount` | Total number of delta entries |
+| `OperationCount` | Total number of operations (bounded by `MaxOpsPerFrame`) |
 | `IsEmpty` | Whether the delta has no entries |
 | `AsSpan()` | Expose the packed wire bytes without copying |
 | `Deserialize(ReadOnlySpan<byte>)` | Validate and copy wire bytes into a reusable delta |
