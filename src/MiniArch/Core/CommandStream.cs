@@ -20,10 +20,9 @@ public sealed partial class CommandStream
     private readonly World _world;
     // Pooled mutable buffer bundle. _frozen holds the current recording state;
     // _spareFrozen is a recycled standby (when the background worker is done);
-    // _pendingFrozen holds state handed off to the background BuildFromFrozen worker.
-    // A single reference swap in SwapOutState replaces the old 13-field-by-field
-    // swap, eliminating a class of silent correctness bugs that only surface on
-    // the async path.
+    // _pendingFrozen holds state handed off to the background emit worker.
+    // SwapOutState hands a whole frame over with one reference swap, so no
+    // field can be left behind on the async path.
     private FrozenState _frozen;
     private FrozenState? _spareFrozen;
     private FrozenState? _pendingFrozen;
@@ -60,11 +59,11 @@ public sealed partial class CommandStream
                 "CommandStream contains commands recorded before World.RestoreState. Clear the old frame before recording or consuming commands.");
     }
 
-    // Local archetype cache keyed by ComponentMask.
+    // Local archetype cache keyed by ComponentMask. Archetypes live as long as
+    // the World and _world never changes, so entries never go stale.
     private const int MaskCacheSize = 8;
     private MaskCacheSlot[] _maskCache = [];
     private int _maskCacheCount;
-    private int _maskCacheGeneration = -1;
     private ComponentMask _lastMask;
     private Archetype? _lastMaskArchetype;
 
@@ -91,14 +90,6 @@ public sealed partial class CommandStream
     private byte[] _preflightPresence = [];
     private int _preflightEpoch;
 
-    // Consume-side embedded-placeholder scan cache (T2.5). Per component type id:
-    // 0 = verdict unknown, 1 = no Entity references, 2 = has Entity references.
-    // Monotonic per stream —component layouts are process-stable, so entries are
-    // written once and never cleared. Entity-bearing LayoutKind.Auto (or another
-    // genuinely unresolved layout) throws at verdict time —before any id
-    // reservation or world mutation.
-    private byte[] _scanFieldKind = [];
-
     // ── EntitySlot tracking ──────────────────────────────────────────
     // Registration array indexed by placeholder seq. Each entry is a linked
     // list of Slot objects that want to be notified when this seq is resolved.
@@ -120,51 +111,44 @@ public sealed partial class CommandStream
     /// <summary>
     /// Initializes a new instance bound to the specified world for deferred command recording.
     /// </summary>
-    public CommandStream(World world)
-    {
-        _world = world ?? throw new ArgumentNullException(nameof(world));
-        _frozen = new FrozenState(ComponentRegistry.Shared.ComponentTypeCount);
-    }
-
-    /// <summary>
+    /// <param name="world">The world the stream records against and applies to.</param>
+    /// <param name="deferredEntities">
+    /// The stream's entity-id mode, fixed for its lifetime.
     /// When <c>true</c>, <c>Create</c> and <c>Clone</c> produce
     /// placeholder entities (negative ids) instead of allocating real ids from
-    /// the host <see cref="World"/>. <see cref="Snapshot"/> then emits a
+    /// the host <see cref="World"/>, and <see cref="Snapshot"/> emits a
     /// placeholder-id <see cref="FrameDelta"/> suitable for multi-host lockstep
     /// where each peer owns an independent <see cref="World"/> and id allocator.
-    /// When <c>false</c> (default), <c>Create</c> and <c>Clone</c>
-    /// allocate real ids immediately, and <see cref="Snapshot"/> resolves any
-    /// deferred placeholders before building a real-id delta.
-    ///
-    /// When <see cref="DeferredEntities"/> is <c>true</c>, component fields of type
-    /// <see cref="Entity"/> that reference deferred-created entities are
-    /// automatically resolved by both <see cref="Submit"/> and
+    /// Component fields of type <see cref="Entity"/> that reference these
+    /// placeholders are resolved automatically by <see cref="Submit"/> and
     /// <see cref="Replay(FrameDelta, Boolean)"/>.
-    /// You can freely store a placeholder returned by <c>Create</c>
-    /// in another component's <see cref="Entity"/> field; the system
-    /// replaces it with the real entity ID at apply time.
-    /// </summary>
+    /// When <c>false</c> (default), <c>Create</c> and <c>Clone</c>
+    /// allocate real ids immediately and <see cref="Snapshot"/> emits a real-id delta.
+    /// </param>
     /// <example>
     /// <code>
-    /// var stream = new CommandStream(world) { DeferredEntities = true };
+    /// var stream = new CommandStream(world, deferredEntities: true);
     /// var target = stream.Create();
     /// var follower = stream.Create();
     /// stream.Add(follower, new AIFollow { Target = target });
-    /// // Target is a placeholder —resolved automatically on Submit/Replay.
+    /// // Target is a placeholder, resolved automatically on Submit/Replay.
     /// </code>
     /// </example>
-    public bool DeferredEntities
+    public CommandStream(World world, bool deferredEntities = false)
     {
-        get => _deferredEntities;
-        set => _deferredEntities = value;
+        _world = world ?? throw new ArgumentNullException(nameof(world));
+        _deferredEntities = deferredEntities;
+        _frozen = new FrozenState(ComponentRegistry.Shared.ComponentTypeCount);
     }
 
-    private bool _deferredEntities;
+    // Fixed at construction: a frame is either all placeholder creates or all
+    // real-id creates, so no consumer has to handle a mixed frame.
+    private readonly bool _deferredEntities;
 
     // ── Record API ────────────────────────────────────────────────────
 
     /// <summary>
-    /// Shared create logic used by the public API and CreateMany.
+    /// Shared create logic used by <see cref="Create"/> and <see cref="Clone"/>.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Entity CreateCore() => _deferredEntities ? CreateDeferredImpl() : CreateImpl();
@@ -174,7 +158,7 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void RegisterTrackedSlot(EntitySlot.Slot slot, int seq)
     {
-        EnsureCapacity(ref _trackedBySeq, seq, 16);
+        ArrayGrowth.EnsureLength(ref _trackedBySeq, seq + 1, 16);
         slot.Next = _trackedBySeq[seq];
         _trackedBySeq[seq] = slot;
         if (seq >= _trackedMaxSeq) _trackedMaxSeq = seq + 1;
@@ -184,7 +168,7 @@ public sealed partial class CommandStream
     private Entity CreateImpl()
     {
         ThrowIfStaleFrame();
-        var entity = _world.ReserveDeferredEntityUnsafe();
+        var entity = _world.ReserveEntity();
         GrowPendingBatchFor(entity.Id);
         var batchIdx = AllocBatchSlot(entity);
         _frozen.PendingBatch[entity.Id] = batchIdx;
@@ -203,9 +187,9 @@ public sealed partial class CommandStream
         ThrowIfStaleFrame();
         var seq = _deferredSeq++;
         var placeholder = new Entity(-1, seq);
-        EnsureCapacity(ref _pendingBatchDeferredArr, seq, 64);
+        ArrayGrowth.EnsureLength(ref _pendingBatchDeferredArr, seq + 1, 64);
 #if DEBUG
-        EnsureCapacity(ref _pendingBatchDeferredEpoch, seq, 64);
+        ArrayGrowth.EnsureLength(ref _pendingBatchDeferredEpoch, seq + 1, 64);
         _pendingBatchDeferredEpoch[seq] = _world._deferredEpoch;
 #endif
         var batchIdx = AllocBatchSlot(placeholder);
@@ -219,8 +203,8 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int AllocBatchSlot(Entity entity)
     {
-        EnsureCapacity(ref _frozen.BatchHeads, _frozen.PendingBatchCount, 16);
-        EnsureCapacity(ref _frozen.BatchCompCounts, _frozen.PendingBatchCount, 16);
+        ArrayGrowth.EnsureLength(ref _frozen.BatchHeads, _frozen.PendingBatchCount + 1, 16);
+        ArrayGrowth.EnsureLength(ref _frozen.BatchCompCounts, _frozen.PendingBatchCount + 1, 16);
         if (_frozen.PendingBatchCount >= _frozen.BatchEntities.Length)
             Array.Resize(ref _frozen.BatchEntities, _frozen.BatchHeads.Length);
         if (_frozen.PendingBatchCount >= _frozen.BatchCanceled.Length)
@@ -245,9 +229,9 @@ public sealed partial class CommandStream
     /// batch buffer. Reads archetype storage + pending component store overlays via
     /// <see cref="ComponentMerger"/>.
     /// </summary>
-    private void CloneMaterializedComponents(Entity source, EntityInfo info, int batchIdx)
+    private void CloneMaterializedComponents(Entity source, EntityRecord info, int batchIdx)
     {
-        var archetype = info.Archetype;
+        var archetype = info.Archetype!;
         var sourceRow = info.RowIndex;
         var components = archetype.Signature.AsSpan();
 
@@ -269,7 +253,7 @@ public sealed partial class CommandStream
                 .AsSpan(0, components.Length);
         var count = 0;
 
-        // Step 2: Create ONE ComponentMerger and scan all stores (no per-store OverlayCollector)
+        // Step 2: one ComponentMerger scans all stores
         var merger = new ComponentMerger(this, mergedTypes, mergedOffsets, mergedSizes, ref count);
 
         try
@@ -308,7 +292,7 @@ public sealed partial class CommandStream
             {
                 // Probe the merger's FINAL effective values (archetype raw copy +
                 // store overlay merged) — raw archetype bytes that an overlay
-                // supersedes or removes must not flag the frame (P0 via Clone).
+                // supersedes or removes must not flag the frame.
                 FlagFrameIfMayContainPlaceholder(finalTypes[i],
                     new ReadOnlySpan<byte>(_frozen.BatchBuf, finalOffsets[i], finalSizes[i]));
                 CommitBatchComponent(batchIdx, finalTypes[i], finalOffsets[i], finalSizes[i]);
@@ -374,19 +358,18 @@ public sealed partial class CommandStream
     }
 
     /// <summary>
-    /// Walks a batch linked-list chain with last-wins deduplication.
-    /// Writes indices of non-removed, deduplicated <see cref="BatchedComponent"/> entries
-    /// into <paramref name="indices"/> and returns the count.
-    /// The caller must ensure <paramref name="indices"/> is large enough (upper bound is
-    /// the raw component count for this batch — deduplication can only reduce it).
-    /// Shared by materialization, clone, and placeholder preflight/resolution so those
-    /// pending consumers observe the same effective last-wins values.
+    /// Walks a batch chain head-first (newest write first) and writes the index
+    /// of each component type's effective last-wins value into
+    /// <paramref name="indices"/>, skipping removed entries; returns the count.
+    /// <paramref name="indices"/> must hold at least the batch's raw component
+    /// count. Materialization, clone, the placeholder preflight and placeholder
+    /// resolution all go through it, so they see the same effective values.
     /// </summary>
     private static int DeduplicateBatchChain(
         BatchedComponent[] comps, int headIdx,
         Span<int> indices)
     {
-        ulong b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, b7 = 0;
+        var seen = new MaskBuilder();
         var idx = 0;
         var current = headIdx;
         while (current >= 0)
@@ -397,7 +380,7 @@ public sealed partial class CommandStream
                 var id = comp.Type.Value;
                 if (id < 512)
                 {
-                    if (TrySetBit(ref b0, ref b1, ref b2, ref b3, ref b4, ref b5, ref b6, ref b7, id))
+                    if (seen.TrySet(id))
                     {
                         indices[idx] = current;
                         idx++;
@@ -415,10 +398,10 @@ public sealed partial class CommandStream
     }
 
     /// <summary>
-    /// High component-id fallback shared by every head-first pending-batch
-    /// consumer. Returns true when a newer non-removed value of the same type
-    /// already appeared before <paramref name="currentIdx"/>. IDs below 512 use
-    /// the fixed bitset fast path instead.
+    /// High component-id fallback for <see cref="DeduplicateBatchChain"/>.
+    /// Returns true when a newer non-removed value of the same type already
+    /// appeared before <paramref name="currentIdx"/>. IDs below 512 use the
+    /// <see cref="MaskBuilder"/> bitset instead.
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool HasNewerEffectiveComponentType(
@@ -468,7 +451,7 @@ public sealed partial class CommandStream
     private void AppendDestroy(Entity entity)
     {
         FlagFrameIfEntityEndpointNeedsPreflight(entity);
-        EnsureCapacity(ref _frozen.DestroyEntities, _frozen.DestroyCount, 64);
+        ArrayGrowth.EnsureLength(ref _frozen.DestroyEntities, _frozen.DestroyCount + 1, 64);
         _frozen.DestroyEntities[_frozen.DestroyCount++] = entity;
         StampRecordedFrame();
     }
@@ -496,13 +479,8 @@ public sealed partial class CommandStream
             return Unsafe.As<ComponentStore<T>>(_lastStore0!);
         }
 
+        ArrayGrowth.EnsureLength(ref _frozen.Stores, id + 1, 16);
         var stores = _frozen.Stores;
-        if ((uint)id >= (uint)stores.Length)
-        {
-            var newLen = Math.Max(id + 1, stores.Length == 0 ? 16 : stores.Length * 2);
-            Array.Resize(ref _frozen.Stores, newLen);
-            stores = _frozen.Stores;
-        }
 
         ref var slot = ref MemoryMarshal.GetArrayDataReference(stores);
         slot = ref Unsafe.Add(ref slot, id);
@@ -525,10 +503,9 @@ public sealed partial class CommandStream
 
     private int _deferredSeq;
     private int[] _pendingBatchDeferredArr = [];
-    // Indexed by placeholder.Version (== seq), value is the resolved real Entity.
-    // Entries outside [0, _deferredSeq) are stale; entries inside default to
-    // InvalidReal and are written with real entities as they get allocated.
-    // Id < 0 means "not yet resolved" (cancelled placeholder); real ids are >= 0.
+    // Pooled seq -> real map for ResolveDeferredCreates, indexed by
+    // placeholder.Version (== seq). Filled with the Entity(-1, -1) sentinel on
+    // each use; Id < 0 means cancelled/unresolved, real ids are >= 0.
     private Entity[]? _resolveMapPool;
 #if DEBUG
     private int[] _pendingBatchDeferredEpoch = [];
@@ -538,8 +515,12 @@ public sealed partial class CommandStream
 
     /// <summary>
     /// Resets the stream to its initial state, discarding all recorded commands
-    /// without applying them to the World. Reserved entity ids allocated by
-    /// deferred Create or by Snapshot are released back to the World's free list.
+    /// without applying them to the World. Real entity ids that the frame still
+    /// holds as reservations (from Create/Clone on a stream constructed with
+    /// <c>deferredEntities: false</c>) are released back to the World's free list;
+    /// placeholder creates reserve nothing. A frame recorded before
+    /// <see cref="World.RestoreState"/> is discarded without releasing anything,
+    /// and Clear() is the way to drop such a frame before reusing the stream.
     ///
     /// Use this for relay-only scenarios where recorded commands are forwarded as
     /// a FrameDelta (via <see cref="Snapshot"/>) but should not run locally.
@@ -556,8 +537,6 @@ public sealed partial class CommandStream
         // Restore can give the same (id, version) reservation to another stream;
         // an old frame must drop its batches without releasing that reservation.
         var stale = _frameTimeline != 0 && _frameTimeline != _world.CommandTimeline;
-        foreach (var store in _frozen.Stores)
-            store?.Clear();
 
         // Submit path: every non-cancelled batch entity has been materialized to
         // alive by ApplyPrepared, so TryReleaseReserved returns false and
@@ -571,28 +550,18 @@ public sealed partial class CommandStream
             var entity = _frozen.BatchEntities[i];
             if (entity.Id < 0) continue;
             _frozen.PendingBatch[entity.Id] = -1;
-            if (_frozen.BatchCanceled[i])
-            {
-                // Cancelled batch: release the reserved entity back to the free list.
-                // Non-cancelled entities are already materialized (Submit path) and
-                // TryReleaseReserved returns false; cancelled ones were never
-                // materialized and must be released to keep the free list in sync
-                // with ReplayCore's Release operation.
-                if (!stale)
-                    _world.TryReleaseReserved(entity);
-                continue;
-            }
+            // A cancelled immediate batch was already released by
+            // CancelPendingEntity, which advanced the slot version, so this
+            // handle no longer matches and TryReleaseReserved is a no-op for it.
             if (releaseReserved && !stale)
                 _world.TryReleaseReserved(entity);
         }
-        _deferredSeq = 0;
         if (_pendingReplay && !stale)
         {
             // Snapshot was called before Clear —preserve tracked registrations
             // so Replay() can resolve them after the underlying ReplayCore call.
             _replayTrackedBySeq = _trackedBySeq;
             _replayTrackedMaxSeq = _trackedMaxSeq;
-            _pendingReplay = false;
         }
         else
         {
@@ -602,13 +571,29 @@ public sealed partial class CommandStream
             _replayTrackedBySeq = null;
             _replayTrackedMaxSeq = 0;
         }
-        _pendingReplay = false;
         _trackedBySeq = [];
         _trackedMaxSeq = 0;
+        ResetFrame();
+        _submitEpoch = _world.ReservedReleaseEpoch;
+    }
+
+    /// <summary>
+    /// Empties the active frame: store commands, the pending-batch and destroy
+    /// counters, the record-path caches and the frame stamp. Shared by
+    /// <see cref="Clear(bool)"/> and <see cref="SwapOutState"/>; each caller
+    /// handles the state only it owns (reservations and tracked slots for
+    /// Clear, the store lookup cache for the swap). Underlying arrays keep stale
+    /// data, but every reader indexes by count and every allocator
+    /// re-initialises a slot before exposing it.
+    /// </summary>
+    private void ResetFrame()
+    {
+        foreach (var store in _frozen.Stores)
+            store?.Clear();
+
         _frozen.DestroyCount = 0;
         _frozen.PendingBatchCount = 0;
         _frozen.CancelledBatchCount = 0;
-        _frozen.CreateManyGroupCount = 0;
         _frozen.MayNeedEntityReferencePreflight = false;
         _pendingBatchMin = int.MaxValue;
         _pendingBatchMax = 0;
@@ -618,7 +603,8 @@ public sealed partial class CommandStream
         _lastCreatedBatch = -1;
         _hasStoreCommands = false;
         _frameTimeline = 0;
-        _submitEpoch = _world.ReservedReleaseEpoch;
+        _deferredSeq = 0;
+        _pendingReplay = false;
 #if DEBUG
         _pendingBatchDeferredEpoch = [];
         _world._deferredEpoch++;
@@ -705,10 +691,13 @@ public sealed partial class CommandStream
         if (_deferredSeq == 0)
             return;
 
+        // The pooled map keeps its peak length; only this frame's prefix is
+        // reset and read, so a past spawn wave does not cost every later frame.
+        var mapLength = _deferredSeq;
         var resolveMap = _resolveMapPool ?? [];
         _resolveMapPool = null;
-        EnsureCapacity(ref resolveMap, _deferredSeq - 1, 64);
-        Array.Fill(resolveMap, new Entity(-1, -1)); // IsUnmappedSentinel —fill entire array to wipe stale pool data
+        ArrayGrowth.EnsureLength(ref resolveMap, mapLength, 64);
+        resolveMap.AsSpan(0, mapLength).Fill(new Entity(-1, -1)); // IsUnmappedSentinel
 
         for (var seq = 0; seq < _deferredSeq; seq++)
         {
@@ -719,7 +708,7 @@ public sealed partial class CommandStream
             if ((uint)batchIdx < (uint)_frozen.BatchCanceled.Length && _frozen.BatchCanceled[batchIdx])
                 continue;
 
-            var real = _world.ReserveDeferredEntityUnsafe();
+            var real = _world.ReserveEntity();
             resolveMap[seq] = real;
 
             _frozen.BatchEntities[batchIdx] = real;
@@ -735,19 +724,14 @@ public sealed partial class CommandStream
         _pendingBatchDeferredEpoch = [];
 #endif
 
+        var resolveSpan = new ReadOnlySpan<Entity>(resolveMap, 0, mapLength);
         foreach (var store in _frozen.Stores)
-            store?.ReplacePlaceholders(resolveMap);
+            store?.ReplacePlaceholders(resolveSpan);
 
         // Resolve embedded Entity refs only in each pending entity's effective
         // last-wins component values. Superseded values are dead batch data and
         // must not make an otherwise valid frame fail resolution.
-        var resolveSpan = new ReadOnlySpan<Entity>(resolveMap);
-        var maxRawCount = 0;
-        for (var i = 0; i < _frozen.PendingBatchCount; i++)
-        {
-            if (!_frozen.BatchCanceled[i])
-                maxRawCount = Math.Max(maxRawCount, _frozen.BatchCompCounts[i]);
-        }
+        var maxRawCount = MaxLiveBatchComponentCount();
 
         int[]? pooledIndices = null;
         Span<int> indices = maxRawCount <= 64
@@ -779,20 +763,25 @@ public sealed partial class CommandStream
 
         _resolveMapPool = resolveMap;
 
-        // Resolve tracked EntitySlots using this resolve map.
-        // _deferredSeq was reset to 0 above, so use resolveMap.Length as the bound.
-        ResolveTrackedSlots(resolveMap, resolveMap.Length);
+        // Resolve tracked EntitySlots using this frame's prefix of the map.
+        ResolveTrackedSlots(resolveMap, mapLength);
     }
 
     // ── Helpers ───────────────────────────────────────────────────────
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void EnsureCapacity<T>(ref T[] array, int count, int defaultSize = 16)
+    /// <summary>
+    /// Largest raw component count over the non-cancelled pending batches: the
+    /// index-buffer size a per-batch <see cref="DeduplicateBatchChain"/> loop needs.
+    /// </summary>
+    private int MaxLiveBatchComponentCount()
     {
-        if (count < array.Length) return;
-        var newLen = array.Length == 0 ? defaultSize : array.Length * 2;
-        while (count >= newLen) newLen *= 2;
-        Array.Resize(ref array, newLen);
+        var max = 0;
+        for (var i = 0; i < _frozen.PendingBatchCount; i++)
+        {
+            if (!_frozen.BatchCanceled[i])
+                max = Math.Max(max, _frozen.BatchCompCounts[i]);
+        }
+        return max;
     }
 
     private static RawComponentValue ReadRawFromBuf(byte[] buf, in BatchedComponent bc)
@@ -807,27 +796,6 @@ public sealed partial class CommandStream
         public int Size;
         public bool Removed;
         public int Next;
-    }
-
-    /// <summary>
-    /// Frozen record of one CreateMany call's contiguous batch range. Captured
-    /// after the per-entity pending-batch writes succeed, and consumed only by
-    /// the submit fast path (<see cref="MaterializeCreateManyGroup"/>).
-    /// Holds up to 8 component types inline so no per-group array is allocated.
-    /// </summary>
-    private struct CreateManyGroup
-    {
-        public int StartBatch;
-        public int Count;
-        public int ComponentCount;
-        public ComponentType C1;
-        public ComponentType C2;
-        public ComponentType C3;
-        public ComponentType C4;
-        public ComponentType C5;
-        public ComponentType C6;
-        public ComponentType C7;
-        public ComponentType C8;
     }
 
     private readonly struct PendingBatchView
@@ -877,8 +845,6 @@ public sealed partial class CommandStream
         /// </summary>
         public bool MayNeedEntityReferencePreflight;
         public int CancelledBatchCount;
-        public CreateManyGroup[] CreateManyGroups;
-        public int CreateManyGroupCount;
 
         public FrozenState(int storeCount)
         {
@@ -895,8 +861,6 @@ public sealed partial class CommandStream
             BatchCanceled = [];
             MayNeedEntityReferencePreflight = false;
             CancelledBatchCount = 0;
-            CreateManyGroups = [];
-            CreateManyGroupCount = 0;
         }
 
         public PendingBatchView Pending => new(

@@ -24,9 +24,8 @@ namespace MiniArch.Core;
 internal static class EntityFieldResolver
 {
     // Per-type-id cache: offsets[id] = canonical sorted byte offsets, or an
-    // empty array if the type has no Entity fields (or has been checked).
-    // All access is done under s_gate (reads outside the lock use
-    // Volatile.Read to ensure publication visibility).
+    // empty array if the type has no Entity fields. Writes happen under
+    // s_gate; reads use Volatile.Read without the lock.
     private static int[][]? s_offsetsByTypeId;
 
     private static readonly object s_gate = new();
@@ -57,12 +56,8 @@ internal static class EntityFieldResolver
 
         lock (s_gate)
         {
-            var arr = Volatile.Read(ref s_offsetsByTypeId);
-            if (arr is null || id >= arr.Length)
-            {
-                var newLen = arr is null ? Math.Max(id + 1, 32) : Math.Max(id + 1, arr.Length * 2);
-                Array.Resize(ref arr, newLen);
-            }
+            var arr = Volatile.Read(ref s_offsetsByTypeId) ?? [];
+            ArrayGrowth.EnsureLength(ref arr, id + 1, 32);
             // Populate the slot BEFORE publishing a resized outer array so a fast
             // reader can never observe a non-null slot with unpublished contents.
             var slot = Volatile.Read(ref arr[id]);

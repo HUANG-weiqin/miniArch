@@ -436,10 +436,10 @@ public sealed class CommandBufferCloneTests
     [InlineData(false, 2)]
     [InlineData(true, 0)]
     public void Clone_throws_after_destroy_pending_source_in_same_buffer(
-        bool deferredEntities, int expectedDeltaCount)
+        bool deferredEntities, int expectedOperationCount)
     {
         using var world = new World();
-        var buffer = new CommandStream(world) { DeferredEntities = deferredEntities };
+        var buffer = new CommandStream(world, deferredEntities: deferredEntities);
 
         var source = buffer.Create();
         buffer.Add(source, new Position(1, 2));
@@ -447,7 +447,7 @@ public sealed class CommandBufferCloneTests
 
         Assert.Throws<InvalidOperationException>(() => buffer.Clone(source));
         var delta = buffer.Snapshot();
-        Assert.Equal(expectedDeltaCount, delta.DeltaCount);
+        Assert.Equal(expectedOperationCount, delta.OperationCount);
         delta.Validate();
         using var checkpoint = world.CaptureState();
     }
@@ -505,7 +505,7 @@ public sealed class CommandBufferCloneTests
             addDefault.MakeGenericMethod(type).Invoke(null, [world, source]);
         }
         Assert.True(world.TryGetLocation(source, out var sourceInfo));
-        Assert.Equal(65, sourceInfo.Archetype.Signature.Count);
+        Assert.Equal(65, sourceInfo.Archetype!.Signature.Count);
         var buffer = new CommandStream(world);
 
         var clone = buffer.Clone(source);
@@ -528,7 +528,7 @@ public sealed class CommandBufferCloneTests
 
         // Replay path
         var world2 = new World();
-        var buffer2 = new CommandStream(world2) { DeferredEntities = true };
+        var buffer2 = new CommandStream(world2, deferredEntities: true);
         var src2 = buffer2.Create();
         buffer2.Add(src2, new Position(1, 2));
         buffer2.Clone(src2);
@@ -540,8 +540,8 @@ public sealed class CommandBufferCloneTests
         // Both worlds should have exactly 2 entities with Position
         var q1Desc = new QueryDescription().With<Position>();
         var q2Desc = new QueryDescription().With<Position>();
-        var q1 = CountEntities(MiniQueryCache.Create(world1, in q1Desc));
-        var q2 = CountEntities(MiniQueryCache.Create(world2, in q2Desc));
+        var q1 = CountEntities(world1.GetOrCreateQueryCache(in q1Desc));
+        var q2 = CountEntities(world2.GetOrCreateQueryCache(in q2Desc));
         Assert.Equal(2, q1);
         Assert.Equal(q1, q2);
     }
@@ -558,7 +558,7 @@ public sealed class CommandBufferCloneTests
 
         var world2 = new World();
         var src2 = world2.Create(new Position(1, 2), new Velocity(3, 4));
-        var buffer2 = new CommandStream(world2) { DeferredEntities = true };
+        var buffer2 = new CommandStream(world2, deferredEntities: true);
         buffer2.Remove<Position>(src2);
         buffer2.Clone(src2);
         var delta = buffer2.Snapshot();
@@ -568,15 +568,15 @@ public sealed class CommandBufferCloneTests
         // Both worlds: source with Velocity only, clone with Velocity only
         var q1vDesc = new QueryDescription().With<Velocity>();
         var q2vDesc = new QueryDescription().With<Velocity>();
-        var q1v = CountEntities(MiniQueryCache.Create(world1, in q1vDesc));
-        var q2v = CountEntities(MiniQueryCache.Create(world2, in q2vDesc));
+        var q1v = CountEntities(world1.GetOrCreateQueryCache(in q1vDesc));
+        var q2v = CountEntities(world2.GetOrCreateQueryCache(in q2vDesc));
         Assert.Equal(2, q1v);
         Assert.Equal(q1v, q2v);
 
         var q1pDesc = new QueryDescription().With<Position>();
         var q2pDesc = new QueryDescription().With<Position>();
-        var q1p = CountEntities(MiniQueryCache.Create(world1, in q1pDesc));
-        var q2p = CountEntities(MiniQueryCache.Create(world2, in q2pDesc));
+        var q1p = CountEntities(world1.GetOrCreateQueryCache(in q1pDesc));
+        var q2p = CountEntities(world2.GetOrCreateQueryCache(in q2pDesc));
         Assert.Equal(0, q1p);
         Assert.Equal(q1p, q2p);
     }

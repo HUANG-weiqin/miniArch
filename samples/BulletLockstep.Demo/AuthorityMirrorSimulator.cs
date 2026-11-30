@@ -23,13 +23,10 @@ public sealed class AuthorityMirrorSimulator
 
     public AuthorityMirrorSimulator(int mirrorCount, bool spawnBoss)
     {
-        // Authority uses DeferredEntities=false so Create() reserves real ids
+        // Authority uses a real-id stream so Create() reserves real ids
         // immediately. Snapshot() then emits a real-id delta that mirrors
         // can replay verbatim (their allocators stay synced from frame 0).
-        _authority = new LockstepHost(0)
-        {
-            Stream = { DeferredEntities = false }
-        };
+        _authority = new LockstepHost(0, deferredEntities: false);
         _mirrors = new World[mirrorCount];
         for (var i = 0; i < mirrorCount; i++)
             _mirrors[i] = new World();

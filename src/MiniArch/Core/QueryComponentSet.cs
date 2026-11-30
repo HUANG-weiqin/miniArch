@@ -1,6 +1,6 @@
 namespace MiniArch.Core;
 
-internal readonly struct QueryComponentSet : IEquatable<QueryComponentSet>
+internal readonly struct QueryComponentSet
 {
     private readonly ComponentType[] _components;
 
@@ -33,30 +33,6 @@ internal readonly struct QueryComponentSet : IEquatable<QueryComponentSet>
 
         return new QueryComponentSet(components);
     }
-
-    public bool Equals(QueryComponentSet other)
-    {
-        if (Count != other.Count)
-        {
-            return false;
-        }
-
-        var left = Components;
-        var right = other.Components;
-        for (var i = 0; i < left.Length; i++)
-        {
-            if (left[i] != right[i])
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    public override bool Equals(object? obj) => obj is QueryComponentSet other && Equals(other);
-
-    public override int GetHashCode() => SpanSorting.CombineHashCodes(Components);
 
     private ComponentType[] Components => _components ?? Array.Empty<ComponentType>();
 }

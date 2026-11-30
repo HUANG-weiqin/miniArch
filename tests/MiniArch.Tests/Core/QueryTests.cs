@@ -26,12 +26,12 @@ public sealed class QueryTests
         world.Add(third, new Position(3, 3));
         world.Add(third, new Velocity(4, 4));
 
-        var query = MiniQueryCache.Create(world, in description);
-        var matched = query.MatchedArchetypes;
+        var query = world.GetOrCreateQueryCache(in description);
+        var matched = query.GetArchetypeSpan().ToArray();
 
-        Assert.Equal(2, matched.Count);
+        Assert.Equal(2, matched.Length);
         var positionId = ComponentRegistry.Shared.GetOrCreate<Position>();
-        Assert.All(matched, archetype => Assert.Contains(positionId, archetype.Signature));
+        Assert.All(matched, archetype => Assert.Contains(positionId, archetype.Signature.AsSpan().ToArray()));
     }
 
     [Fact]
@@ -42,14 +42,14 @@ public sealed class QueryTests
         world.Add(entity, new Position(1, 1));
         var description = new QueryDescription().With<Position>();
 
-        var first = MiniQueryCache.Create(world, in description);
-        var second = MiniQueryCache.Create(world, in description);
+        var first = world.GetOrCreateQueryCache(in description);
+        var second = world.GetOrCreateQueryCache(in description);
 
         Assert.Same(first, second);
-        _ = first.MatchedArchetypes;
+        _ = first.GetArchetypeSpan().ToArray();
         Assert.Equal(1, first.RefreshCount);
 
-        _ = second.MatchedArchetypes;
+        _ = second.GetArchetypeSpan().ToArray();
 
         Assert.Equal(1, first.RefreshCount);
     }
@@ -57,7 +57,7 @@ public sealed class QueryTests
     [Fact]
     public void Archetype_iteration_visits_each_matching_archetype_exactly_once()
     {
-        var world = new World(chunkCapacity: 1);
+        var world = new World(initialArchetypeCapacity: 1);
         var description = new QueryDescription().With<Position>();
         var first = world.CreateEmpty();
         var second = world.CreateEmpty();
@@ -67,10 +67,10 @@ public sealed class QueryTests
         world.Add(second, new Position(2, 2));
         world.Add(third, new Position(3, 3));
 
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
         var archetypes = new List<Archetype>();
 
-        foreach (var archetype in query.MatchedArchetypes)
+        foreach (var archetype in query.GetArchetypeSpan().ToArray())
         {
             archetypes.Add(archetype);
         }
@@ -82,7 +82,7 @@ public sealed class QueryTests
     [Fact]
     public void Query_exposes_the_same_matching_archetypes_as_chunk_enumeration()
     {
-        var world = new World(chunkCapacity: 1);
+        var world = new World(initialArchetypeCapacity: 1);
         var description = new QueryDescription().With<Position>();
         for (var i = 0; i < 3; i++)
         {
@@ -90,15 +90,15 @@ public sealed class QueryTests
             world.Add(entity, new Position(i, i));
         }
 
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
 
         var enumeratedArchetypes = new List<Archetype>();
-        foreach (var archetype in query.MatchedArchetypes)
+        foreach (var archetype in query.GetArchetypeSpan().ToArray())
         {
             enumeratedArchetypes.Add(archetype);
         }
 
-        Assert.Equal(enumeratedArchetypes, query.MatchedArchetypes);
+        Assert.Equal(enumeratedArchetypes, query.GetArchetypeSpan().ToArray());
         Assert.Equal(enumeratedArchetypes, query.GetArchetypeSpan().ToArray());
         Assert.Equal(1, query.RefreshCount);
     }
@@ -106,7 +106,7 @@ public sealed class QueryTests
     [Fact]
     public void Query_exposes_the_same_matching_archetypes_as_span()
     {
-        var world = new World(chunkCapacity: 1);
+        var world = new World(initialArchetypeCapacity: 1);
         var description = new QueryDescription().With<Position>();
 
         var first = world.Create(new Position(1, 1));
@@ -114,8 +114,8 @@ public sealed class QueryTests
         _ = world.Create(new Position(2, 2));
         _ = world.Create(new Velocity(3, 3));
 
-        var query = MiniQueryCache.Create(world, in description);
-        var matched = query.MatchedArchetypes.ToArray();
+        var query = world.GetOrCreateQueryCache(in description);
+        var matched = query.GetArchetypeSpan().ToArray();
 
         Assert.Equal(matched, query.GetArchetypeSpan().ToArray());
         Assert.Equal(1, query.RefreshCount);
@@ -124,12 +124,12 @@ public sealed class QueryTests
     [Fact]
     public void Archetype_is_the_single_storage_block()
     {
-        var world = new World(chunkCapacity: 1);
+        var world = new World(initialArchetypeCapacity: 1);
         _ = world.Create(new Position(1, 1));
         _ = world.Create(new Position(2, 2));
         var description = new QueryDescription().With<Position>();
 
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
         var archetype = Assert.Single(query.GetArchetypeSpan().ToArray());
 
         Assert.Equal(2, archetype.EntityCount);
@@ -142,8 +142,8 @@ public sealed class QueryTests
         var first = world.Create(new Position(2, 0));
         var second = world.Create(new Position(1, 0));
         var description = new QueryDescription().With<Position>();
-        var query = MiniQueryCache.Create(world, in description);
-        var arch = Assert.Single(query.MatchedArchetypes);
+        var query = world.GetOrCreateQueryCache(in description);
+        var arch = Assert.Single(query.GetArchetypeSpan().ToArray());
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
 
@@ -165,12 +165,12 @@ public sealed class QueryTests
         _ = world.Create(new Position(2, 0));
         var description = new QueryDescription().With<Position>();
         var publicQuery = world.Query(in description);
-        var coreQuery = MiniQueryCache.Create(world, in description);
+        var coreQuery = world.GetOrCreateQueryCache(in description);
 
         var initialChunks = publicQuery.GetChunks();
         Assert.Equal(1, initialChunks.Length);
 
-        var arch = Assert.Single(coreQuery.MatchedArchetypes);
+        var arch = Assert.Single(coreQuery.GetArchetypeSpan().ToArray());
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
 
@@ -189,8 +189,8 @@ public sealed class QueryTests
         _ = world.Create(new Position(2, 0));
         var description = new QueryDescription().With<Position>();
         var publicQuery = world.Query(in description);
-        var coreQuery = MiniQueryCache.Create(world, in description);
-        var archetype = Assert.Single(coreQuery.MatchedArchetypes);
+        var coreQuery = world.GetOrCreateQueryCache(in description);
+        var archetype = Assert.Single(coreQuery.GetArchetypeSpan().ToArray());
 
         Assert.Equal(1, publicQuery.GetChunks().Length);
 
@@ -212,8 +212,8 @@ public sealed class QueryTests
         _ = world.Create(new Position(1, 0));
         var description = new QueryDescription().With<Position>();
         var publicQuery = world.Query(in description);
-        var coreQuery = MiniQueryCache.Create(world, in description);
-        var archetype = Assert.Single(coreQuery.MatchedArchetypes);
+        var coreQuery = world.GetOrCreateQueryCache(in description);
+        var archetype = Assert.Single(coreQuery.GetArchetypeSpan().ToArray());
         archetype.ForceChunkedForTesting();
         Assert.True(archetype.IsChunked);
 
@@ -230,19 +230,19 @@ public sealed class QueryTests
     [Fact]
     public void Matching_archetypes_refresh_when_world_changes()
     {
-        var world = new World(chunkCapacity: 1);
+        var world = new World(initialArchetypeCapacity: 1);
         var first = world.CreateEmpty();
         world.Add(first, new Position(1, 1));
         var description = new QueryDescription().With<Position>();
 
-        var query = MiniQueryCache.Create(world, in description);
-        Assert.Single(query.MatchedArchetypes);
+        var query = world.GetOrCreateQueryCache(in description);
+        Assert.Single(query.GetArchetypeSpan().ToArray());
         Assert.Equal(1, query.RefreshCount);
 
         var second = world.CreateEmpty();
         world.Add(second, new Position(2, 2));
 
-        Assert.Single(query.MatchedArchetypes);
+        Assert.Single(query.GetArchetypeSpan().ToArray());
         Assert.Single(query.GetArchetypeSpan().ToArray());
         Assert.True(query.RefreshCount >= 1, "Chunk snapshot should be valid");
     }
@@ -296,7 +296,7 @@ public sealed class QueryTests
     {
         using var referenceWorld = CreateWorldWithMatchingEntities();
         var referenceDescription = new QueryDescription().With<Position>().With<Velocity>();
-        var expected = CaptureEnumeratedEntities(MiniQueryCache.Create(referenceWorld, in referenceDescription));
+        var expected = CaptureEnumeratedEntities(referenceWorld.GetOrCreateQueryCache(in referenceDescription));
         using var world = CreateWorldWithMatchingEntities();
         using var start = new Barrier(9);
         var tasks = Enumerable.Range(0, 8)
@@ -306,7 +306,7 @@ public sealed class QueryTests
                     ? new QueryDescription().With<Position>().With<Velocity>().WithAny<Position>().WithAny<Velocity>()
                     : new QueryDescription().WithAny<Velocity>().WithAny<Position>().With<Velocity>().With<Position>();
                 start.SignalAndWait();
-                var query = MiniQueryCache.Create(world, in description);
+                var query = world.GetOrCreateQueryCache(in description);
                 return (Query: query, Entities: CaptureEnumeratedEntities(query));
             }))
             .ToArray();
@@ -320,7 +320,6 @@ public sealed class QueryTests
             Assert.Equal(expected, actual.Entities);
         });
         Assert.Equal(1, results[0].Query.RefreshCount);
-        Assert.Equal(1, GetCachedQueryCount(world));
     }
 
     [Fact]
@@ -329,7 +328,7 @@ public sealed class QueryTests
         var world = new World();
         var description = new QueryDescription().With<Position>();
 
-        Assert.Same(MiniQueryCache.Create(world, in description), MiniQueryCache.Create(world, in description));
+        Assert.Same(world.GetOrCreateQueryCache(in description), world.GetOrCreateQueryCache(in description));
     }
 
     [Fact]
@@ -347,8 +346,8 @@ public sealed class QueryTests
         var secondMatched = secondWorld.Create(new Position(4, 4));
         _ = secondWorld.Create(new Position(5, 5), new Velocity(6, 6));
 
-        var firstQuery = MiniQueryCache.Create(firstWorld, in description);
-        var secondQuery = MiniQueryCache.Create(secondWorld, in description);
+        var firstQuery = firstWorld.GetOrCreateQueryCache(in description);
+        var secondQuery = secondWorld.GetOrCreateQueryCache(in description);
 
         Assert.NotSame(firstQuery, secondQuery);
         Assert.Equal(new[] { firstMatched }, CaptureEnumeratedEntities(firstQuery));
@@ -360,8 +359,8 @@ public sealed class QueryTests
     {
         using var world = new World(entityCapacity: 0);
         var description = new QueryDescription().With<Position>();
-        var query = MiniQueryCache.Create(world, in description);
-        Assert.Empty(query.MatchedArchetypes);
+        var query = world.GetOrCreateQueryCache(in description);
+        Assert.Empty(query.GetArchetypeSpan().ToArray());
         Assert.Equal(0, world.EntitySlotCount);
         Assert.Equal(0, world.ArchetypeCount);
         var before = world.CanonicalChecksum();
@@ -371,8 +370,8 @@ public sealed class QueryTests
         Assert.Equal(before, world.CanonicalChecksum());
         Assert.Equal(0, world.EntitySlotCount);
         Assert.Equal(0, world.ArchetypeCount);
-        Assert.Same(query, MiniQueryCache.Create(world, in description));
-        Assert.Empty(query.MatchedArchetypes);
+        Assert.Same(query, world.GetOrCreateQueryCache(in description));
+        Assert.Empty(query.GetArchetypeSpan().ToArray());
     }
 
     [Fact]
@@ -386,7 +385,7 @@ public sealed class QueryTests
         var warmTotal = 0;
         for (var w = 0; w < 10; w++)
         {
-            warmTotal += CountEntities(MiniQueryCache.Create(world, in description));
+            warmTotal += CountEntities(world.GetOrCreateQueryCache(in description));
         }
 
         Assert.Equal(60, warmTotal);
@@ -398,7 +397,7 @@ public sealed class QueryTests
         var before = GC.GetAllocatedBytesForCurrentThread();
         for (var i = 0; i < 100; i++)
         {
-            total += CountEntities(MiniQueryCache.Create(world, in description));
+            total += CountEntities(world.GetOrCreateQueryCache(in description));
         }
 
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
@@ -408,7 +407,7 @@ public sealed class QueryTests
 
     private static World CreateWorldWithMatchingEntities()
     {
-        var world = new World(chunkCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4);
 
         for (var i = 0; i < 6; i++)
         {
@@ -429,7 +428,7 @@ public sealed class QueryTests
     private static MiniQueryCache CreatePositionQuery(World world)
     {
         var description = new QueryDescription().With<Position>();
-        return MiniQueryCache.Create(world, in description);
+        return world.GetOrCreateQueryCache(in description);
     }
 
     private static async Task<Entity[][]> RunConcurrentReaders(
@@ -453,7 +452,7 @@ public sealed class QueryTests
     private static Entity[] CaptureEnumeratedEntities(MiniQueryCache query)
     {
         var entities = new List<Entity>();
-        foreach (var archetype in query.MatchedArchetypes)
+        foreach (var archetype in query.GetArchetypeSpan().ToArray())
         {
             for (var row = 0; row < archetype.EntityCount; row++)
             {
@@ -467,7 +466,7 @@ public sealed class QueryTests
     private static Entity[] CaptureMaterializedEntities(MiniQueryCache query)
     {
         var entities = new List<Entity>();
-        foreach (var archetype in query.MatchedArchetypes)
+        foreach (var archetype in query.GetArchetypeSpan().ToArray())
         {
             for (var row = 0; row < archetype.EntityCount; row++)
             {
@@ -483,19 +482,10 @@ public sealed class QueryTests
         var total = 0;
         foreach (ref readonly var archetype in query.GetArchetypeSpan())
         {
-            total += archetype.GetEntities().Length;
+            total += archetype.EntityCount;
         }
 
         return total;
-    }
-
-    private static int GetCachedQueryCount(World world)
-    {
-        var field = typeof(World).GetField("_queries", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-        Assert.NotNull(field);
-        var value = field.GetValue(world);
-        var dictionary = Assert.IsAssignableFrom<System.Collections.IDictionary>(value);
-        return dictionary.Count;
     }
 
     [Fact]
@@ -504,18 +494,18 @@ public sealed class QueryTests
         var world = new World();
 
         var description = new QueryDescription().With<Velocity>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
 
-        Assert.Empty(query.MatchedArchetypes);
+        Assert.Empty(query.GetArchetypeSpan().ToArray());
         Assert.Equal(1, query.RefreshCount);
 
-        _ = query.MatchedArchetypes;
+        _ = query.GetArchetypeSpan().ToArray();
 
         Assert.Equal(1, query.RefreshCount);
 
         _ = world.Create(new Velocity(2, 2));
 
-        var matched = query.MatchedArchetypes;
+        var matched = query.GetArchetypeSpan().ToArray();
 
         Assert.Single(matched);
         Assert.Equal(2, query.RefreshCount);
@@ -524,7 +514,7 @@ public sealed class QueryTests
     [Fact]
     public void Component_row_wise_and_span_checksums_are_equivalent()
     {
-        var world = new World(chunkCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4);
         for (var i = 0; i < 6; i++)
         {
             var entity = world.CreateEmpty();
@@ -533,7 +523,7 @@ public sealed class QueryTests
         }
 
         var description = new QueryDescription().With<Position>().With<Velocity>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
         var positionType = ComponentRegistry.Shared.GetOrCreate<Position>();
         var velocityType = ComponentRegistry.Shared.GetOrCreate<Velocity>();
 
@@ -546,7 +536,7 @@ public sealed class QueryTests
     [Fact]
     public void Component_row_wise_checksum_is_stable_across_iterations()
     {
-        var world = new World(chunkCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4);
         for (var i = 0; i < 6; i++)
         {
             var entity = world.CreateEmpty();
@@ -555,7 +545,7 @@ public sealed class QueryTests
         }
 
         var description = new QueryDescription().With<Position>().With<Velocity>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
         var positionType = ComponentRegistry.Shared.GetOrCreate<Position>();
         var velocityType = ComponentRegistry.Shared.GetOrCreate<Velocity>();
 
@@ -568,7 +558,7 @@ public sealed class QueryTests
     [Fact]
     public void Component_span_checksum_is_stable_across_iterations()
     {
-        var world = new World(chunkCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4);
         for (var i = 0; i < 6; i++)
         {
             var entity = world.CreateEmpty();
@@ -577,7 +567,7 @@ public sealed class QueryTests
         }
 
         var description = new QueryDescription().With<Position>().With<Velocity>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
         var positionType = ComponentRegistry.Shared.GetOrCreate<Position>();
         var velocityType = ComponentRegistry.Shared.GetOrCreate<Velocity>();
 
@@ -619,28 +609,5 @@ public sealed class QueryTests
         }
 
         return checksum;
-    }
-
-    [Fact]
-    public void QueryDescription_RequiredTypes_is_defensive_snapshot()
-    {
-        var desc = new QueryDescription().With<Position>().Without<Velocity>().WithAny<Position>();
-
-        // Required: mutate via cast
-        var required = (Type[])desc.RequiredTypes;
-        required[0] = typeof(string);
-
-        // Excluded: mutate via cast
-        var excluded = (Type[])desc.ExcludedTypes;
-        excluded[0] = typeof(int);
-
-        // Any: mutate via cast
-        var any = (Type[])desc.AnyTypes;
-        any[0] = typeof(double);
-
-        // Re-read: must still contain original types
-        Assert.Equal(typeof(Position), desc.RequiredTypes[0]);
-        Assert.Equal(typeof(Velocity), desc.ExcludedTypes[0]);
-        Assert.Equal(typeof(Position), desc.AnyTypes[0]);
     }
 }

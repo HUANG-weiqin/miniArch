@@ -2,7 +2,7 @@
 title: 设计决策总纲 — 为什么是这样而不是那样
 module: Meta
 description: 集中解释 miniArch 每个子系统的设计选择、被拒绝的替代方案及其原因，以及常见"优化提案"为什么是误判。新人必读，读完这个再碰代码。
-updated: 2026-11-07
+updated: 2026-11-30
 ---
 # 设计决策总纲
 
@@ -15,6 +15,19 @@ updated: 2026-11-07
 - 列出被考虑过的替代方案，以及为什么没选它们。
 - 列出"听起来不错但实际上行不通"的优化提案，并解释为什么行不通。
 - 这个模块不负责：详细实现、API 契约、性能数据——那些在各自的 `kb-*.md` 页里。
+
+## 架构
+
+- 核心组成：
+  - §1 三条基础约束：实体操作 O(1) 直接数组下标、热路径零 GC、多 host 锁步确定性。
+  - §2 子系统决策：每个子系统选了什么、拒绝了什么、追溯到哪条约束；§2.12 是 2026-11-30 概念唯一收敛（wave 1-3）的取舍表。
+  - §3 常见误判优化：评估过并被拒绝的提案。
+  - §4 真正的待办项。
+- 推理流向：§1 约束 → §2 决策 → §3 用约束反驳误判提案；§4 只收仍成立、尚未做的事。
+
+## 决策
+
+- 决策正文就是 §2（子系统决策）与 §3（被拒绝的优化提案）。本页自身的取舍只有一条：只写推理链和被拒方案，实现细节、API 契约与性能数据留在各模块页，避免两处漂移。
 
 ---
 
@@ -42,10 +55,10 @@ lockstep 要求：N 个独立 host 的 World 在 replay 同一个 delta 序列�
 
 这意味着：
 - Entity ID 分配必须是单线程确定的（free-list pop 顺序必须跨 host 一致）
-- 组件数据 padding 必须为零（`GC.AllocateArray` 零初始化保证）
+- 确定性比较不能依赖 padding 或 bool 的原始字节：Checksum/CanonicalChecksum/Save，以及 2026-11-30 起的 `WorldDiff`/`WorldDigest`，都经同一字段 plan 比较值（忽略 padding，任意非零 bool 视为 true）；raw-bytes 路径（FrameDelta、Clone）原样搬运整个 cell，存储由 `GC.AllocateArray` 零初始化
 - 任何依赖 host-local 状态的逻辑都不能进入确定性路径
 
-**第 1.1 条和第 1.3 条的直接冲突**：第 1.1 条要求 ID 密集（作为数组下标），第 1.3 条要求 ID 跨 host 不碰撞。DeferredEntities 机制就是调和这两条的产物——见 §2.3。
+**第 1.1 条和第 1.3 条的直接冲突**：第 1.1 条要求 ID 密集（作为数组下标），第 1.3 条要求 ID 跨 host 不碰撞。deferred entity（placeholder）机制就是调和这两条的产物——见 §2.3。
 
 ---
 
@@ -77,9 +90,9 @@ lockstep 要求：N 个独立 host 的 World 在 replay 同一个 delta 序列�
 
 **结论**：两个 int 是自然形态。打包省的是 0 字节（因为 struct layout 里两个 int 已经紧凑），付出的却是到处提取移位的痛。
 
-### 2.3 DeferredEntities（placeholder → real ID）
+### 2.3 deferred entities（placeholder → real ID）
 
-**选择**：`CommandStream.DeferredEntities = true` 时 `Create()` 返回 `Entity(-1, seq)`，不碰 World ID 分配器。Snapshot 生成 placeholder delta，Replay 时分配 local real ID。
+**选择**：`new CommandStream(world, deferredEntities: true)` 的 stream 上 `Create()` 返回 `Entity(-1, seq)`，不碰 World ID 分配器。Snapshot 生成 placeholder delta，Replay 时分配 local real ID。模式在构造时固定（2026-11-30 起；原为可写属性 `DeferredEntities`），一帧内不可能混用两种 create，见 §2.12。
 
 **为什么需要它**：这是 §1.1（ID 必须密集）和 §1.3（跨 host ID 不能碰撞）的直接冲突的解决方案。
 
@@ -91,7 +104,7 @@ lockstep 要求：N 个独立 host 的 World 在 replay 同一个 delta 序列�
 | 全局哈希查表（Dictionary 替代数组下标） | 放弃 §1.1——每次 entity lookup 变成 ~10-15ns 哈希查找 vs 当前 0.3ns。在 16.7ms 帧预算中占 ~6%，且污染 cache |
 | 虚拟内存预留（VirtualAlloc sparse array） | 跨平台不可行（WASM、console），P/Invoke 复杂度与收益不匹配 |
 
-**结论**：DeferredEntities 是调和两条硬约束的唯一可行解。placeholder/real 两套模式的每一个分支都有来自这三条约束的硬理由。
+**结论**：deferred entities 是调和两条硬约束的唯一可行解。placeholder/real 两套模式的每一个分支都有来自这三条约束的硬理由。
 
 ### 2.4 扁平实体：库不管理父子关系
 
@@ -169,14 +182,15 @@ lockstep 要求：N 个独立 host 的 World 在 replay 同一个 delta 序列�
 
 ### 2.11 Change Tracking（Watch pull-event 模型）
 
-**选择**：纯 pull-event 模型，三个统一入口：
+**选择**：纯 pull-event 模型，两个入口（2026-11-30 前是三个）：
 
-- `world.Watch<TComponent, THandler>(QueryDescription?)` → `ChangeWatch<TComponent, THandler>`：值变更追踪。
-- `world.Watch<TComponent, TValue, THandler>(QueryDescription?)` → `ChangeWatch<TComponent, TValue, THandler>`：投影值变更追踪。
+- `world.Watch<TComponent, TValue, THandler>(QueryDescription?)` → `ChangeWatch<TComponent, TValue, THandler>`：值变更追踪；观察整个组件即 `TValue = TComponent` + 恒等 `Project`。
 - `world.Watch<THandler>(QueryDescription)` → `TransitionWatch<THandler>`：结构变更追踪。
 
+**2026-11-30 合并**：原第三个入口 `Watch<TComponent, THandler>` → `ChangeWatch<TComponent, THandler>`（`IChangeHandler<TComponent>`）只是恒等投影，按"概念唯一"删除；这解除了 2026-10-05 Watch 简化（`08d507a`）时"保留公共 API"的范围限制。代价是调用方多写一次 `T` 与一个恒等 `Project`；不用默认接口方法桥接，因为经受约束 struct 调用的 DIM 可能装箱。两种 watch 的成员表示也统一为 `EntityVersionSet`（版本成员表，0 = 不在集合）。细节见 `kb-change-tracking.md` 决策 #9/#12/#13。
+
 所有 Watch 类型遵循相同的两阶段模式：
-1. `Snapshot(World)`：记录当前 world 状态的 baseline（dense array by entity.Id）。
+1. `Snapshot(World)`：记录当前 world 状态的 baseline（按 entity.Id 的版本成员表 + 值数组）。
 2. `Diff(World)`：重新扫描 world，对比 baseline，先收集所有 diff 到内部 buffer 再逐条回调 `IChangeHandler.OnChange` / `ITransitionHandler.OnChange`。
 
 Watch 不向 World 注册、不拦截 `Set`/`Add`/`Remove`、不维护 per-type registry。每个 Watch 实例独立持有自己的 dense arrays，互不干扰。
@@ -190,6 +204,7 @@ Watch 不向 World 注册、不拦截 `Set`/`Add`/`Remove`、不维护 per-type 
 **考虑过的替代方案**：
 | 替代方案 | 为什么拒绝 |
 |---------|-----------|
+| 把 watch 绑定到创建它的 World，Diff 不同 World 时抛错（2026-11-30 审阅提出） | Clone/Load 出的 World 之间按 `(Id, Version)` 做差分是合法用法；只在 XML 写明"不绑定" |
 | push 式 event 回调（observer 模式，Set 时内联触发 handler） | handler 是任意用户代码，在 mutation 热路径执行→读 host-local 状态即破坏 §1.3 锁步；handler 分配破坏 §1.2 零 GC；且重复 FrameDelta 的 mutation 日志角色违反概念唯一 |
 | GetForWrite\<T> 写变体 API | 新增 API 面，违反 YAGNI；Snapshot/Diff 已能捕获 `GetRef<T>` / chunk span 直接写，无需新写 API |
 | world-shared per-component 注册表（旧 `SharedTrackerRegistry`） | Watch 不注册 World，允许多个 watch 同一组件独立消费、独立 baseline、互不干扰。旧架构的 shared per-type tracker 存在多 handle 共享同一个 `ChangeTracker<T>` 导致意外相互影响的问题（一个 handle 的 ClearAll 影响所有同类型 handle） |
@@ -199,6 +214,32 @@ Watch 不向 World 注册、不拦截 `Set`/`Add`/`Remove`、不维护 per-type 
 | 世界级 transition dispatch（旧 `IChangeQuery.OnTransition` 机制） | World 在 Add/Remove/Destroy 时遍历所有注册的 `IChangeQuery` 并 dispatch transition。Watch 模型完全不做 dispatch——TransitionWatch 通过集合对比（Snapshot vs current）发现变化。这不仅消除了 World 中的 dispatch 遍历，还让 transition 发现与结构操作解除耦合 |
 
 ---
+
+### 2.12 概念唯一收敛（2026-11-30 审阅，wave 1-3）
+
+**结论**：同一事物只留一种表示；删除冗余本身就是收益（推翻 2026-10-15"冷路径重复缺乏收益证据就不改"的清单，见 `kb-changelog.md` 2026-11-30 两条）。每项的细节在模块页，这里只记"为什么是这样"：
+
+| 决定 | 理由 | 详见 |
+|---|---|---|
+| 删除 `CommandStream.CreateMany` / `ICreateManyWriter` | 第二种创建方式 + 第二种 pending 表示（`CreateManyGroup`），还要两条 `Validate()` 覆盖不到的特殊拒绝；bulk `AllocateRows(n)` 让 chunk 布局随创建路径变化。consume 期 homogeneous run 已覆盖批量创建 | `kb-command-stream.md` |
+| entity-id 模式构造时固定 | real-id wire 假设 batch 顺序 = 分配顺序，可变模式能录出副本无法 Replay 的帧；固定后该帧不可表示，混用特例全删 | `kb-deferred-create-design.md` 决策 #2 |
+| real-id delta 不能 Replay 回 producer | producer 仍持有 reservation，原豁免让同一帧在 producer 上应用两次；producer 用 Submit | `kb-command-stream.md` |
+| Replay 在目标 cell 内解析 Entity 字段 | 删除 per-op scratch/`fixed`/`try-finally`；代价是不可解析 placeholder 在写入后才抛（Replay 本非事务，`Validate` 预先拒绝） | `kb-command-stream.md` |
+| 预算 pass 与 writer 共用 `VisitPendingEntities<TSink>` | 只统一会随模式漂移的 pending 遍历；store/Destroy 循环两侧各一份直接循环（每条目一次调用，统一需虚转发，不值得） | `kb-command-stream.md` |
+| flat 存储以一段为上限 | 晋升只看增长目标、晋升只出一段，flat 因此恒不超过一段，使非空 chunk 行数序列只取决于当前行数与段容量（Submit/Replay/Clone/Load 一致）；只有空尾段个数取决于峰值 | `kb-chunk-storage.md` |
+| 一种 chunk 表示：flat 是 chunk 0，零拷贝晋升（wave 2） | flat 不超过一段后，"flat"只是"只有一个 chunk"；`NonChunkedSegmentIndex(-1)`/`NonChunkedShape` 这类特殊值、晋升时的整块拷贝、flat/chunked 各写一遍的冷路径（扩容、Clone、compact、packed backup）都成了同一事实的第二种写法。热路径 `RemoveAt` 保留两半 | `kb-chunk-storage.md` |
+| 删除 chunked 平坦实体缓存（wave 2） | 拼接数组是存储的派生副本，要 generation、失效点和并行发布锁；读者按 chunk 读即可（§4 有删除前的测量） | `kb-chunk-storage.md` §3.5 |
+| `OrderByComponent` 相等键按 `Entity.Id`（wave 2） | 相等键的顺序原本取决于物理行序与排序算法，同一逻辑状态在源 World 与 Load 后的 World 上顺序不同；Id 是活实体的唯一键，加上它比较就是全序。降序 = 反转 comparison，`IComparer`/`Descending` 重载与 `ComparisonCache` 是同一能力的第二、三种写法 | `kb-core-ecs.md` |
+| `ChunkView.TryGetSpan<T>` 取代 `TryGetComponentIndex<T>` + `UnsafeGetComponentSpanAt<T>`（wave 2） | 一个"取可选列"的能力只留一个入口，且列号不再能跨原型误用；`GetSpan` 两种模式都在 Release 不检查 | `kb-chunk-storage.md` §2.5 |
+| 删除 Query 公开内省与 internal 冗余入口（wave 2） | `Query.RefreshCount`、`QueryDescription.RequiredTypes/ExcludedTypes/AnyTypes`（`IsExact` 改 internal）、`Query.Advanced`、`QueryCache.Create`/`MatchedArchetypes`、`QueryComponentSet` 相等成员只服务测试或重复了已有路径 | `kb-query-invalidation.md` |
+| `ArrayGrowth` 是追加型缓冲唯一的增长策略（wave 2） | 十几处手写的"翻倍 + 魔数上限"是同一策略的多份拷贝；精确尺寸缓冲、`FrameDelta`、`FrameLookup` rehash 与 Archetype 存储刻意不用它 | `kb-core-ecs.md` 决策 |
+| `chunkCapacity` → `initialArchetypeCapacity`（wave 2） | 名字诚实：它只是每个新原型预分配的行数，chunk 大小由组件大小决定。v5 字段字节不变 | `kb-chunk-storage.md` §2.2 |
+| 一个 liveness 谓词、一个 `MoveEntity`、一个分配器 owner | 6 份 liveness 拷贝、3 份 moved-record 修正、不可达 try/catch（阻止内联）都是同一事实的多份实现 | `kb-core-ecs.md` |
+| 并行 Query 按行分区 | view 是存储形状不是工作量；异常类型/上下文隔离不再随 CPU 数变化 | `kb-parallel-query.md` |
+| 唯一的 checksum 入口 `World.Checksum()`/`CanonicalChecksum()` | `WorldSnapshot.Compute*` 静态方法是同一能力的第二个公开入口；两种 checksum 本身是两个概念（物理 vs 逻辑），保留 | `kb-snapshot-persistence.md` |
+| 删除 `WorldStats`/`GetStats`、`ArchetypeInfo`、`EntityAccessor.Set`、`ComponentBucketQuery.TryGet/Count`、`FrameDelta.FromWire/HasEntity`、`EntitySlot.HasValue` | 都是已有成员的第二种表示（`EntityCount`、`Components`、可写 `Get` 引用、`Get(key, default)`、`Deserialize`、`Value != default`） | `kb-changelog.md` 2026-11-30 |
+
+**明确未做**：不合并 `Checksum`/`CanonicalChecksum`（两个观察域）；不改名 `Snapshot`（`Compile→Snapshot` 是早先刻意的改名）；不删顺序 `ForEachChunk`（与并行版成对）；保留 `ComponentSchema.Export/Import`（所有者决定）；不动 v5 canonical 字节、FrameDelta wire 格式与 `FrameDelta.WriteDataUnsafe` 的内层 `Grow` 安全网。wave 2 另外刻意保留：`Archetype.RemoveAt` 的 flat/chunked 两半（结构热路径，不加分支）；ComponentStore 的 Set-apply 循环与 `SetComponentAtFlat`/`GetColumnByteOffset`（Hero Movement 走的 Set 热路径，统一要每行多一个 `IsChunked` 分支和偏移读取，未经测量不改）；`GetRecordFast` 不改名（XML 已写明真实合同，改名只换字面量）。
 
 ## 3. 常见误判优化
 
@@ -291,7 +332,7 @@ Watch 不向 World 注册、不拦截 `Set`/`Add`/`Remove`、不维护 per-type 
 
 **为什么看起来对**：单独 microbench 中，内部 typed-ref loop 确实能打赢天真的 `span[row]` 写法；如果用户反复写 `pos[row] = new(... pos[row] ... vel[row] ...)`，去掉重复索引和 bounds check 会有明显收益。
 
-**代表性验证（2026-07-09）**：补了 query-pressure 三方对比，要求 MiniArch 最优 API 必须比 Arch/Friflo 最优 API 高 **≥10%** 才有公共 API 价值。命令：`dotnet run -c Release --project tests/MiniArch.Benchmarks -- query-pressure --entity-count 100000 --duration 5 --warmup 1 --repetitions 3`。
+**代表性验证（2026-07-09）**：补了 query-pressure 三方对比，要求 MiniArch 最优 API 必须比 Arch/Friflo 最优 API 高 **≥10%** 才有公共 API 价值。命令：`dotnet run -c Release --project tests/MiniArch.Benchmarks -- query-pressure --entity-count 100000 --duration 5 --warmup 1 --repetitions 3`（2026-11-30 核对：仓库历史里的 `MiniArch.Benchmarks` 从未有 `query-pressure` 分派，这组数字无法用当前仓库复现，只作历史记录；重新验证时用 `throughput` / `FrifloGameScenarios.Perf` 另写 harness）。
 
 | 场景 | Mini typed-ref | Mini span-opt | 对手最优 | 结论 |
 |---|---:|---:|---:|---|
@@ -316,8 +357,8 @@ HeroComing.Perf 真实场景也验证过：把同一机制试套到 `CollisionSy
 
 | 擦除点 | 位置 | 逆向为什么缺信息 |
 |---|---|---|
-| 值被覆盖或丢弃 | `ApplyRawSet`、`RemoveBoxed`、`KillEntityRecord` | delta 只带新值；旧值、被删组件和被销毁实体的整行数据只存在于 apply 前的 World |
-| 隐式效果 | 层级时代的级联（`CollectDestroySubtree`）与隐式解除旧父已随 2026-10-10 扁平化移除；现存批量路径 `World.Destroy(ReadOnlySpan<Entity>)`／`Clear(in QueryDescription)` 仍一次改 N 行（`Archetype.ResetCount()`/`CompactRemoveRows`），且不经过 wire | 1 条调用产生 N 个效果，逐条 op 的 wire 里没有这些效果 |
+| 值被覆盖或丢弃 | `ApplyRawSet`、`RemoveComponent`（原 `RemoveBoxed`）、`KillEntityRecord` | delta 只带新值；旧值、被删组件和被销毁实体的整行数据只存在于 apply 前的 World |
+| 隐式效果 | 层级时代的级联（`CollectDestroySubtree`）与隐式解除旧父已随 2026-10-10 扁平化移除；现存批量路径 `World.Destroy(ReadOnlySpan<Entity>)`／`Destroy(in QueryDescription)` 仍一次改 N 行（`Archetype.ResetCount()`/`CompactRemoveRows`），且不经过 wire | 1 条调用产生 N 个效果，逐条 op 的 wire 里没有这些效果 |
 | 条件 no-op | Replay 的 Destroy 先判 `IsAlive`；`Remove` 目标无该组件时静默返回（`World.StructuralChange`） | delta 不说明效果是否真的发生 |
 | 物理行序可观察 | `Archetype.RemoveAt` swap-remove、`CompactRemoveRows` hole-fill；Query 顺序契约 = 存储顺序 | 语义级"重建实体"会 append 到末尾，行序不同 → 重模拟分叉；必须记录 row 并做反向 swap |
 | 分配器历史 | LIFO free-list、`RepushFreeEntry`/`TryRemoveFromFreeList` 从中段移动、version++ | 逆向要 version--、按原位置插回；canonical 观察全部 slot version 与 free-list 顺序 |
@@ -334,7 +375,7 @@ HeroComing.Perf 真实场景也验证过：把同一机制试套到 `CollisionSy
 3. 单一写入通道：直写 span 需要写屏障（写意图 API，或 chunk 级 before-image）。
 4. 时间线 epoch：handle 持有方能检测到回退；不再依赖 version 单调性做惰性失效。（2026-10-10 已有帧级实现：`World.CommandTimeline` + `CommandStream.ThrowIfStaleFrame`；非 CommandStream 的持有方仍无守卫。）
 
-**替代方向**：如果目标只是"回滚代价与变更量成正比"，改动更小的做法是把存储改成定长页，按 epoch 写时复制、首次写入时保存页的 before-image（相当于增量版 `CaptureState`）。这一个机制同时覆盖直写、批量优化和物理布局，字节级恢复也满足现有确定性契约。前提是先证明目标 workload 每帧的脏数据远小于 World：移动类系统每帧改写大部分 Position 时，现有 `CaptureState` 的整块 memcpy 已接近最优。
+**替代方向**：如果目标只是"回滚代价与变更量成正比"，改动更小的做法是把存储改成定长页，按 epoch 写时复制、首次写入时保存页的 before-image（相当于增量版 `CaptureState`）。这一个机制同时覆盖直写、批量优化和物理布局，字节级恢复也满足现有确定性契约。前提是先证明目标 workload 每帧的脏数据远小于 World：移动类系统每帧改写大部分 Position 时，现有 `CaptureState` 的整块 memcpy 已接近最优——**前提是拷贝量 ≈ 活数据**。2026-11-30 前这个前提不成立：`CaptureState` 按容量拷贝（flat 整块 `_data`、chunked 每段完整 `Entities/Data` 含尾部空段），而 Restore 只读前 `count` 行，原型容量又从不收缩。同日已改为只拷活行的 packed backup（见 §4 与 `kb-code-review-findings.md` 2026-11-30 条）；剩余成本主要是 O(slot) 的 records 拷贝。
 
 **当前做法**：回滚用 `CaptureState/RestoreState`（见 `kb-snapshot-persistence.md`），并遵守 CommandStream 排空合同。
 
@@ -347,6 +388,16 @@ HeroComing.Perf 真实场景也验证过：把同一机制试套到 `CollisionSy
 - O4（FrozenState 字段对调）→ 已完成。`FrozenState` 是被整体换出/回收的引用对象；`SwapOutState` 做单次对象引用交换，不再逐字段 swap，消除了字段漏交换这类 bug。
 - O1/O3/O5 → 已评估，不值得做（见 §3.1、§3.6、§3.8）
 - O2 → 已有每 World Create archetype 缓存 + edge cache 解决（见 §3.7）
+
+**2026-11-30 审阅：有测量证据的候选**（都动 `src/MiniArch`，实施前须跑 Hero 门禁；Checksum/chunked query 不在 Hero 覆盖内，需另补基准。回滚两行已实施，用 `tools/perf/RollbackState.Perf` 度量）：
+
+| 候选 | 证据（scratch probe，Release，本机噪声约 ±30%） | 约束检查 |
+|---|---|---|
+| ✅ 已实施：`CaptureState` 只拷活行（flat 与 chunked 统一为一种 packed backup） | `RollbackState.Perf` 改前→改后 capture µs：steady 100k 168→88；flat 原型峰值 60k 后 1k 活 86→30；chunked 原型峰值 400k 后 1k 活 1311→191。steady 1k 不变（1.1） | 死行不可观察；与 canonical 字节无关 |
+| ✅ 已实施：`RestoreState` 去掉 `RecalculateReservedCount()`，直接置 0 | 与上行合计 capture+restore：steady 100k 310→176 µs；chunked 峰值场景 1847→418 µs | 见 `kb-code-review-findings.md` 非 bug 表 |
+| ✅ 已实施（wave 2，`3111d75`）：删除 chunked 平坦实体缓存（`_cachedFlatEntities` + generation + 锁），实体枚举改按 chunk | 删除前 probe：1M 实体 chunked 原型每帧 1 次 Create+Destroy 后 `foreach (var e in query)`：1582 µs vs 静态 939 µs；按 chunk 遍历稳定约 430 µs。这组数字来自 scratch probe（不在仓库内）；改后 A/B 见 `kb-changelog.md` wave 2/3 条目：S1 纯迭代持平、S13 +9%、稀疏 Destroy 快约 6 倍且 0 B | 段顺序 = 缓存拼接顺序，Query 顺序契约不变；同时删掉一份派生状态与并行发布锁 |
+| Checksum/CanonicalChecksum/Save 外包缓冲 sink（每 16 KB 调一次 `AppendData`/`Write`） | 10K 实体：CanonicalChecksum 3.8 → 1.35 ms，Checksum 3.3 → 0.95 ms；三种输出 SHA256 逐字节一致 | 不碰 `BuildCanonicalLayout` |
+| `FrameDelta.Validate` 复用集合（现每次 new 4 个 `HashSet<Entity>` + 每 Create 一个 `HashSet<int>`） | 8 op 每次 1.8 KB，512 op 每次约 91 KB；复用后 0 B | 无回调、不重入 |
 
 当前明确残留是 Replay 无通用事务回滚；它是接受的 P2 边界，不应被文档成“已完全修复”。后续优化仍必须按 workload 重新举证，不能把本页历史拒绝当永久真理。
 

@@ -1,3 +1,6 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
 using MiniArch.Core;
 
 namespace MiniArch.Diagnostics;
@@ -5,12 +8,21 @@ namespace MiniArch.Diagnostics;
 /// <summary>
 /// Computes per-domain SHA-256 hashes for a <see cref="World"/>, enabling
 /// rapid narrowing of lockstep divergence before running the heavier
-/// <see cref="WorldDiff.Compare"/>. The total hash includes physical
-/// per-archetype row-order data. Use <see cref="World.CanonicalChecksum"/>
-/// when comparing exact v5 persistence state independently of physical row
-/// order and CLR padding; that hash also observes persistence-only state such
-/// as chunk capacity, all slots, and free-list order, but excludes empty archetypes.
+/// <see cref="WorldDiff.Compare"/>.
 /// </summary>
+/// <remarks>
+/// Component values are hashed in their <c>WorldSnapshot</c> field encoding
+/// (CLR padding ignored, any non-zero bool as 1, little-endian), and component
+/// types are identified and ordered by assembly-qualified name, so no domain
+/// hash depends on component registration order. A component type that
+/// <c>WorldSnapshot</c> cannot encode is hashed by its raw bytes.
+/// <para/>
+/// The per-archetype hashes, and therefore the total, follow physical row
+/// order like <see cref="World.Checksum"/>. Use <see cref="World.CanonicalChecksum"/>
+/// to compare exact v5 persistence state independently of row order; that hash
+/// also observes initial archetype capacity, all slots and free-list order, but excludes
+/// empty archetypes.
+/// </remarks>
 public static class WorldDigest
 {
     /// <summary>
@@ -21,174 +33,191 @@ public static class WorldDigest
         ArgumentNullException.ThrowIfNull(world);
         world.AssertNotDisposed();
 
-        var occupancyHash = ComputeOccupancyHash(world);
-        var freeListHash = ComputeFreeListHash(world);
+        var occupancy = ComputeOccupancyHash(world);
+        var freeList = ComputeFreeListHash(world);
         var perComponent = ComputePerComponentHashes(world);
         var perArchetype = ComputePerArchetypeHashes(world);
 
-        var totalHash = DigestHelper.CombineHashes(
-            occupancyHash, freeListHash,
-            CombineTypeDictHash(perComponent),
-            CombineIntDictHash(perArchetype));
-
-        return new WorldDigestResult(totalHash, occupancyHash, freeListHash,
-            perComponent, perArchetype);
+        using var total = CreateHash();
+        AppendLengthPrefixed(total, occupancy);
+        AppendLengthPrefixed(total, freeList);
+        AppendLengthPrefixed(total, CombineComponentHashes(perComponent));
+        AppendLengthPrefixed(total, CombineArchetypeHashes(perArchetype));
+        return new WorldDigestResult(total.GetHashAndReset(), occupancy, freeList, perComponent, perArchetype);
     }
 
     private static byte[] ComputeOccupancyHash(World world)
     {
-        using var builder = new HashBuilder();
-
-        // Collect alive entities sorted by ID (slot order = ID order).
-        var alive = new List<(int Id, int Version)>();
         var records = world.EntityRecords;
-        for (var i = 0; i < records.Length; i++)
+        var alive = 0;
+        for (var id = 0; id < records.Length; id++)
         {
-            if (records[i].IsOccupied)
-                alive.Add((i, records[i].Version));
+            if (records[id].IsOccupied)
+                alive++;
         }
 
-        builder.Append(alive.Count);
-        foreach (var (id, version) in alive)
+        using var hash = CreateHash();
+        AppendInt32(hash, alive);
+        for (var id = 0; id < records.Length; id++)
         {
-            builder.Append(id);
-            builder.Append(version);
+            if (!records[id].IsOccupied)
+                continue;
+            AppendInt32(hash, id);
+            AppendInt32(hash, records[id].Version);
         }
-
-        return builder.GetHashAndReset();
+        return hash.GetHashAndReset();
     }
 
     private static byte[] ComputeFreeListHash(World world)
     {
-        using var builder = new HashBuilder();
-
         var freeList = world.FreeList;
         var records = world.EntityRecords;
-        builder.Append(freeList.Length);
-        for (var i = 0; i < freeList.Length; i++)
+        using var hash = CreateHash();
+        AppendInt32(hash, freeList.Length);
+        for (var index = 0; index < freeList.Length; index++)
         {
-            var id = freeList[i];
-            builder.Append(id);
-            builder.Append(records[id].Version);
+            var id = freeList[index];
+            AppendInt32(hash, id);
+            AppendInt32(hash, records[id].Version);
         }
-
-        return builder.GetHashAndReset();
+        return hash.GetHashAndReset();
     }
 
+    // One hash per component type: the entity count, then (id, value) in
+    // entity-id order. The result is keyed in identity order.
     private static Dictionary<Type, byte[]> ComputePerComponentHashes(World world)
     {
-        var componentData = new Dictionary<Type, List<(int EntityId, byte[] Bytes)>>();
-
-        foreach (var arch in world.Archetypes)
+        var counts = new Dictionary<Type, int>();
+        foreach (var archetype in world.Archetypes)
         {
-            if (arch is null || arch.EntityCount == 0) continue;
-
-            var entities = arch.GetEntities();
-            var types = arch.ComponentTypes;
-
-            for (var col = 0; col < types.Count; col++)
-            {
-                var type = types[col];
-                if (!componentData.TryGetValue(type, out var list))
-                {
-                    list = new List<(int, byte[])>();
-                    componentData[type] = list;
-                }
-
-                for (var row = 0; row < entities.Length; row++)
-                {
-                    var bytes = arch.GetComponentBytes(col, row).ToArray();
-                    list.Add((entities[row].Id, bytes));
-                }
-            }
+            if (archetype.EntityCount == 0)
+                continue;
+            foreach (var type in archetype.ComponentTypes)
+                counts[type] = counts.GetValueOrDefault(type) + archetype.EntityCount;
         }
 
-        var result = new Dictionary<Type, byte[]>();
-        foreach (var (type, entries) in componentData)
+        var types = counts.Keys.ToArray();
+        Array.Sort(types, CompareIdentity);
+        var hashes = new Dictionary<Type, (IncrementalHash Hash, WorldSnapshot.ValueCodec Codec)>(types.Length);
+        try
         {
-            entries.Sort((a, b) => a.EntityId.CompareTo(b.EntityId));
-
-            using var builder = new HashBuilder();
-            builder.Append(entries.Count);
-            foreach (var (entityId, bytes) in entries)
+            foreach (var type in types)
             {
-                builder.Append(entityId);
-                builder.Append(bytes.AsSpan());
+                var hash = CreateHash();
+                hashes.Add(type, (hash, WorldSnapshot.ValueCodec.For(type)));
+                AppendInt32(hash, counts[type]);
             }
-            result[type] = builder.GetHashAndReset();
-        }
 
-        return result;
+            var records = world.EntityRecords;
+            for (var id = 0; id < records.Length; id++)
+            {
+                var record = records[id];
+                if (!record.IsOccupied)
+                    continue;
+
+                var archetype = record.Archetype!;
+                var componentTypes = archetype.ComponentTypes;
+                for (var column = 0; column < componentTypes.Count; column++)
+                {
+                    var (hash, codec) = hashes[componentTypes[column]];
+                    AppendInt32(hash, id);
+                    codec.Append(hash, archetype.GetComponentBytes(column, record.RowIndex));
+                }
+            }
+
+            var result = new Dictionary<Type, byte[]>(types.Length);
+            foreach (var type in types)
+                result.Add(type, hashes[type].Hash.GetHashAndReset());
+            return result;
+        }
+        finally
+        {
+            foreach (var (hash, _) in hashes.Values)
+                hash.Dispose();
+        }
     }
 
+    // One hash per non-empty archetype, keyed by its dense ordinal in identity
+    // order: column identities, then entity ids and values in physical row order.
     private static Dictionary<int, byte[]> ComputePerArchetypeHashes(World world)
     {
         var result = new Dictionary<int, byte[]>();
-        var idx = 0;
-
-        foreach (var arch in world.Archetypes)
+        using var hash = CreateHash();
+        foreach (var archetype in world.Archetypes)
         {
-            if (arch is null || arch.EntityCount == 0) continue;
+            var rows = archetype.EntityCount;
+            if (rows == 0)
+                continue;
 
-            using var builder = new HashBuilder();
+            var componentTypes = archetype.ComponentTypes;
+            var columns = new int[componentTypes.Count];
+            for (var column = 0; column < columns.Length; column++)
+                columns[column] = column;
+            Array.Sort(columns, (left, right) => CompareIdentity(componentTypes[left], componentTypes[right]));
 
-            // Signature.
-            var sig = arch.Signature.AsSpan();
-            builder.Append(sig.Length);
-            for (var i = 0; i < sig.Length; i++)
-                builder.Append(sig[i].Value);
+            AppendInt32(hash, columns.Length);
+            foreach (var column in columns)
+                AppendIdentity(hash, componentTypes[column]);
 
-            // Entity IDs (sorted).
-            var entities = arch.GetEntities();
-            var ids = new int[entities.Length];
-            for (var i = 0; i < entities.Length; i++)
-                ids[i] = entities[i].Id;
-            Array.Sort(ids);
+            AppendInt32(hash, rows);
+            for (var row = 0; row < rows; row++)
+                AppendInt32(hash, archetype.GetEntity(row).Id);
 
-            builder.Append(ids.Length);
-            foreach (var id in ids)
-                builder.Append(id);
-
-            // Component data (column by column, row by row).
-            for (var col = 0; col < sig.Length; col++)
+            foreach (var column in columns)
             {
-                for (var row = 0; row < entities.Length; row++)
-                {
-                    var bytes = arch.GetComponentBytes(col, row);
-                    builder.Append(bytes);
-                }
+                var codec = WorldSnapshot.ValueCodec.For(componentTypes[column]);
+                for (var row = 0; row < rows; row++)
+                    codec.Append(hash, archetype.GetComponentBytes(column, row));
             }
 
-            result[idx] = builder.GetHashAndReset();
-            idx++;
+            result.Add(result.Count, hash.GetHashAndReset());
         }
-
         return result;
     }
 
-    private static byte[] CombineTypeDictHash(Dictionary<Type, byte[]> dict)
+    private static byte[] CombineComponentHashes(Dictionary<Type, byte[]> hashes)
     {
-        using var builder = new HashBuilder();
-        builder.Append(dict.Count);
-        foreach (var kvp in dict)
+        using var hash = CreateHash();
+        AppendInt32(hash, hashes.Count);
+        foreach (var (type, value) in hashes)
         {
-            var name = kvp.Key.FullName ?? kvp.Key.Name;
-            var nameBytes = System.Text.Encoding.UTF8.GetBytes(name);
-            builder.Append(nameBytes.AsSpan());
-            builder.Append(kvp.Value.AsSpan());
+            AppendIdentity(hash, type);
+            AppendLengthPrefixed(hash, value);
         }
-        return builder.GetHashAndReset();
+        return hash.GetHashAndReset();
     }
 
-    private static byte[] CombineIntDictHash(Dictionary<int, byte[]> dict)
+    private static byte[] CombineArchetypeHashes(Dictionary<int, byte[]> hashes)
     {
-        using var builder = new HashBuilder();
-        builder.Append(dict.Count);
-        foreach (var kvp in dict)
+        using var hash = CreateHash();
+        AppendInt32(hash, hashes.Count);
+        foreach (var (key, value) in hashes)
         {
-            builder.Append(kvp.Key);
-            builder.Append(kvp.Value.AsSpan());
+            AppendInt32(hash, key);
+            AppendLengthPrefixed(hash, value);
         }
-        return builder.GetHashAndReset();
+        return hash.GetHashAndReset();
+    }
+
+    private static int CompareIdentity(Type left, Type right) =>
+        StringComparer.Ordinal.Compare(ComponentSchemaCodec.GetSchemaName(left), ComponentSchemaCodec.GetSchemaName(right));
+
+    private static IncrementalHash CreateHash() => IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+
+    private static void AppendIdentity(IncrementalHash hash, Type type) =>
+        AppendLengthPrefixed(hash, Encoding.UTF8.GetBytes(ComponentSchemaCodec.GetSchemaName(type)));
+
+    // Length-prefixed, so concatenated fields cannot alias.
+    private static void AppendLengthPrefixed(IncrementalHash hash, ReadOnlySpan<byte> bytes)
+    {
+        AppendInt32(hash, bytes.Length);
+        hash.AppendData(bytes);
+    }
+
+    private static void AppendInt32(IncrementalHash hash, int value)
+    {
+        Span<byte> bytes = stackalloc byte[sizeof(int)];
+        BinaryPrimitives.WriteInt32LittleEndian(bytes, value);
+        hash.AppendData(bytes);
     }
 }

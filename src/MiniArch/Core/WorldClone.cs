@@ -5,7 +5,7 @@ internal static class WorldClone
     public static World Clone(World source)
     {
         var entitySlotCount = source.EntitySlotCount;
-        var target = new World(source.ChunkCapacity, entityCapacity: 0);
+        var target = new World(source.InitialArchetypeCapacity, entityCapacity: 0);
         target.InitializeSnapshotSlots(entitySlotCount);
 
         var sourceRecords = source.EntityRecords;
@@ -21,19 +21,17 @@ internal static class WorldClone
             if (srcArch.EntityCount == 0)
                 continue; // created but empty —archetype order preserved
 
-            var entities = srcArch.GetEntities();
-            var startRow = dstArch.AllocateRows(entities.Length);
-            for (var i = 0; i < entities.Length; i++)
-                dstArch.WriteEntityAt(startRow + i, entities[i]);
-            dstArch.CopyColumnsFrom(srcArch, entities.Length);
+            dstArch.CopyRowsFrom(srcArch);
 
-            for (var row = 0; row < entities.Length; row++)
+            var row = 0;
+            for (var chunk = 0; chunk < dstArch.ChunkCount; chunk++)
             {
-                target.SetSnapshotLocation(entities[row], dstArch, startRow + row);
+                foreach (var entity in dstArch.GetChunkEntities(chunk))
+                    target.SetSnapshotLocation(entity, dstArch, row++);
             }
         }
 
-        target.CopyFreeIdsFrom(source);
+        target.SetSnapshotFreeList(source.FreeList);
         target.RecalculateReservedCount();
         return target;
     }

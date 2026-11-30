@@ -22,9 +22,7 @@ public enum ThroughputWorkload
     CreateDestroyPairwise,
     CreateDestroyBatch,
     CreateDestroyPairwiseMulti,
-    QueryWithAllEachSpan,
     QueryWithAllComponentSpanWide,
-    QueryWithAllEachSpanWide,
 }
 
 public enum ThroughputEngine
@@ -135,32 +133,17 @@ public sealed record ThroughputOptions(
 
     private static bool TryParseWorkload(string value, out ThroughputWorkload workload)
     {
-        workload = value.ToLowerInvariant() switch
+        foreach (var candidate in Enum.GetValues<ThroughputWorkload>())
         {
-            "query-with-all-entity" => ThroughputWorkload.QueryWithAllEntity,
-            "query-with-all-component-span" => ThroughputWorkload.QueryWithAllComponentSpan,
-            "set-single-component" => ThroughputWorkload.SetSingleComponent,
-            "set-two-components" => ThroughputWorkload.SetTwoComponents,
-            "create-destroy-pairwise" => ThroughputWorkload.CreateDestroyPairwise,
-            "create-destroy-batch" => ThroughputWorkload.CreateDestroyBatch,
-            "create-destroy-pairwise-multi" => ThroughputWorkload.CreateDestroyPairwiseMulti,
-            "query-with-all-eachspan" => ThroughputWorkload.QueryWithAllEachSpan,
-            "query-with-all-component-span-wide" => ThroughputWorkload.QueryWithAllComponentSpanWide,
-            "query-with-all-eachspan-wide" => ThroughputWorkload.QueryWithAllEachSpanWide,
-            _ => default
-        };
+            if (ThroughputRunner.FormatWorkload(candidate) == value)
+            {
+                workload = candidate;
+                return true;
+            }
+        }
 
-        return value is
-            "query-with-all-entity" or
-            "query-with-all-component-span" or
-            "query-with-all-eachspan" or
-            "query-with-all-component-span-wide" or
-            "query-with-all-eachspan-wide" or
-            "set-single-component" or
-            "set-two-components" or
-            "create-destroy-pairwise" or
-            "create-destroy-pairwise-multi" or
-            "create-destroy-batch";
+        workload = default;
+        return false;
     }
 
     private static bool TryParseEngine(string value, out ThroughputEngine engine)
@@ -263,7 +246,7 @@ public static class ThroughputRunner
         if (!ThroughputOptions.TryParse(args, out var options, out var error))
         {
             stderr.WriteLine(error);
-            stderr.WriteLine("Usage: throughput [--workload query-with-all-entity|query-with-all-component-span|query-with-all-eachspan|query-with-all-component-span-wide|query-with-all-eachspan-wide|set-single-component|set-two-components|create-destroy-pairwise|create-destroy-batch] [--engine miniarch|arch|both] [--entity-count N] [--duration seconds] [--warmup count] [--repeat count]");
+            stderr.WriteLine($"Usage: throughput [--workload {string.Join('|', Enum.GetValues<ThroughputWorkload>().Select(FormatWorkload))}] [--engine miniarch|arch|both] [--entity-count N] [--duration seconds] [--warmup count] [--repeat count]");
             return 1;
         }
 
@@ -362,7 +345,7 @@ public static class ThroughputRunner
             : new[] { engine };
     }
 
-    private static string FormatWorkload(ThroughputWorkload workload)
+    internal static string FormatWorkload(ThroughputWorkload workload)
     {
         return workload switch
         {
@@ -373,9 +356,7 @@ public static class ThroughputRunner
             ThroughputWorkload.CreateDestroyPairwise => "create-destroy-pairwise",
             ThroughputWorkload.CreateDestroyBatch => "create-destroy-batch",
             ThroughputWorkload.CreateDestroyPairwiseMulti => "create-destroy-pairwise-multi",
-            ThroughputWorkload.QueryWithAllEachSpan => "query-with-all-eachspan",
             ThroughputWorkload.QueryWithAllComponentSpanWide => "query-with-all-component-span-wide",
-            ThroughputWorkload.QueryWithAllEachSpanWide => "query-with-all-eachspan-wide",
             _ => throw new ArgumentOutOfRangeException(nameof(workload))
         };
     }
@@ -417,40 +398,11 @@ public static class ThroughputRunner
 
 internal interface IThroughputCase : IDisposable
 {
-    void WarmUp(int count, CancellationToken cancellationToken);
-
     long RunIteration();
 }
 
 internal static class ThroughputCaseFactory
 {
-    public static IThroughputCase Create(ThroughputWorkload workload, ThroughputEngine engine, int entityCount)
-    {
-        return (workload, engine) switch
-        {
-            (ThroughputWorkload.QueryWithAllEntity, ThroughputEngine.MiniArch) => new MiniQueryEntityThroughputCase(entityCount),
-            (ThroughputWorkload.QueryWithAllEntity, ThroughputEngine.Arch) => new ArchQueryEntityThroughputCase(entityCount),
-            (ThroughputWorkload.QueryWithAllComponentSpan, ThroughputEngine.MiniArch) => new MiniQueryComponentRefThroughputCase(entityCount),
-            (ThroughputWorkload.QueryWithAllComponentSpan, ThroughputEngine.Arch) => new ArchQueryComponentSpanThroughputCase(entityCount),
-            (ThroughputWorkload.SetSingleComponent, ThroughputEngine.MiniArch) => new MiniSetSingleComponentThroughputCase(entityCount),
-            (ThroughputWorkload.SetSingleComponent, ThroughputEngine.Arch) => new ArchSetSingleComponentThroughputCase(entityCount),
-            (ThroughputWorkload.SetTwoComponents, ThroughputEngine.MiniArch) => new MiniSetTwoComponentsThroughputCase(entityCount),
-            (ThroughputWorkload.SetTwoComponents, ThroughputEngine.Arch) => new ArchSetTwoComponentsThroughputCase(entityCount),
-            (ThroughputWorkload.CreateDestroyPairwise, ThroughputEngine.MiniArch) => new MiniCreateDestroyPairwiseThroughputCase(entityCount),
-            (ThroughputWorkload.CreateDestroyPairwise, ThroughputEngine.Arch) => new ArchCreateDestroyPairwiseThroughputCase(entityCount),
-            (ThroughputWorkload.CreateDestroyBatch, ThroughputEngine.MiniArch) => new MiniCreateDestroyBatchThroughputCase(entityCount),
-            (ThroughputWorkload.CreateDestroyBatch, ThroughputEngine.Arch) => new ArchCreateDestroyBatchThroughputCase(entityCount),
-            (ThroughputWorkload.CreateDestroyPairwiseMulti, ThroughputEngine.MiniArch) => new MiniCreateDestroyPairwiseMultiThroughputCase(entityCount),
-            (ThroughputWorkload.CreateDestroyPairwiseMulti, ThroughputEngine.Arch) => new ArchCreateDestroyPairwiseMultiThroughputCase(entityCount),
-            (ThroughputWorkload.QueryWithAllEachSpan, ThroughputEngine.Arch) => new ArchQueryEachSpanThroughputCase(entityCount),
-            (ThroughputWorkload.QueryWithAllEachSpanWide, ThroughputEngine.Arch) => new ArchWideQueryEachSpanThroughputCase(entityCount),
-            (ThroughputWorkload.QueryWithAllComponentSpanWide, ThroughputEngine.MiniArch) => new MiniWideQueryComponentSpanThroughputCase(entityCount),
-            (ThroughputWorkload.QueryWithAllComponentSpanWide, ThroughputEngine.Arch) => new ArchWideQueryComponentSpanThroughputCase(entityCount),
-            (_, ThroughputEngine.Both) => throw new InvalidOperationException("Throughput case factory expects a concrete engine."),
-            _ => throw new ArgumentOutOfRangeException(nameof(workload))
-        };
-    }
-
     public static ThroughputRunResult CreateAndRun(
         ThroughputWorkload workload,
         ThroughputEngine engine,
@@ -503,12 +455,6 @@ internal static class ThroughputCaseFactory
             case (ThroughputWorkload.CreateDestroyPairwiseMulti, ThroughputEngine.Arch):
                 using (var c = new ArchCreateDestroyPairwiseMultiThroughputCase(entityCount))
                     return ThroughputRunner.WarmupAndMeasure(engine, c, warmupIterations, duration, cancellationToken);
-            case (ThroughputWorkload.QueryWithAllEachSpan, ThroughputEngine.Arch):
-                using (var c = new ArchQueryEachSpanThroughputCase(entityCount))
-                    return ThroughputRunner.WarmupAndMeasure(engine, c, warmupIterations, duration, cancellationToken);
-            case (ThroughputWorkload.QueryWithAllEachSpanWide, ThroughputEngine.Arch):
-                using (var c = new ArchWideQueryEachSpanThroughputCase(entityCount))
-                    return ThroughputRunner.WarmupAndMeasure(engine, c, warmupIterations, duration, cancellationToken);
             case (ThroughputWorkload.QueryWithAllComponentSpanWide, ThroughputEngine.MiniArch):
                 using (var c = new MiniWideQueryComponentSpanThroughputCase(entityCount))
                     return ThroughputRunner.WarmupAndMeasure(engine, c, warmupIterations, duration, cancellationToken);
@@ -531,15 +477,6 @@ internal static class ThroughputCaseFactory
             _state = BenchmarkWorldFactory.CreateMiniComplexQueryWorld(entityCount);
         }
 
-        public void WarmUp(int count, CancellationToken cancellationToken)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _ = ExecuteMiniEntityQuery(_state.WithAllQuery);
-            }
-        }
-
         public long RunIteration() => ExecuteMiniEntityQuery(_state.WithAllQuery);
 
         public void Dispose()
@@ -554,15 +491,6 @@ internal static class ThroughputCaseFactory
         public ArchQueryEntityThroughputCase(int entityCount)
         {
             _state = BenchmarkWorldFactory.CreateArchComplexQueryWorld(entityCount);
-        }
-
-        public void WarmUp(int count, CancellationToken cancellationToken)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _ = ExecuteArchEntityQuery(_state.World, _state.WithAllDescription);
-            }
         }
 
         public long RunIteration() => ExecuteArchEntityQuery(_state.World, _state.WithAllDescription);
@@ -582,15 +510,6 @@ internal static class ThroughputCaseFactory
             _state = BenchmarkWorldFactory.CreateMiniComplexQueryWorld(entityCount);
         }
 
-        public void WarmUp(int count, CancellationToken cancellationToken)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _ = ExecuteMiniComponentRefQuery(_state.WithAllQuery, _state.PositionType, _state.VelocityType);
-            }
-        }
-
         public long RunIteration() => ExecuteMiniComponentRefQuery(_state.WithAllQuery, _state.PositionType, _state.VelocityType);
 
         public void Dispose()
@@ -607,42 +526,7 @@ internal static class ThroughputCaseFactory
             _state = BenchmarkWorldFactory.CreateArchComplexQueryWorld(entityCount);
         }
 
-        public void WarmUp(int count, CancellationToken cancellationToken)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _ = ExecuteArchComponentSpanQuery(_state.World, _state.WithAllDescription);
-            }
-        }
-
         public long RunIteration() => ExecuteArchComponentSpanQuery(_state.World, _state.WithAllDescription);
-
-        public void Dispose()
-        {
-            _state.Dispose();
-        }
-    }
-
-    private sealed class ArchQueryEachSpanThroughputCase : IThroughputCase
-    {
-        private readonly ArchComplexQueryWorldState _state;
-
-        public ArchQueryEachSpanThroughputCase(int entityCount)
-        {
-            _state = BenchmarkWorldFactory.CreateArchComplexQueryWorld(entityCount);
-        }
-
-        public void WarmUp(int count, CancellationToken cancellationToken)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _ = ExecuteArchEachSpanQuery(_state.World, _state.WithAllDescription);
-            }
-        }
-
-        public long RunIteration() => ExecuteArchEachSpanQuery(_state.World, _state.WithAllDescription);
 
         public void Dispose()
         {
@@ -658,11 +542,13 @@ internal static class ThroughputCaseFactory
         for (var archetypeIndex = 0; archetypeIndex < archetypes.Length; archetypeIndex++)
         {
             var archetype = archetypes[archetypeIndex];
-            var count = archetype.EntityCount;
-            var entities = archetype.GetEntityStorageUnsafe();
-            for (var row = 0; row < count; row++)
+            for (var chunk = 0; chunk < archetype.ChunkCount; chunk++)
             {
-                checksum += entities[row].Id;
+                var entities = archetype.GetChunkEntities(chunk);
+                for (var row = 0; row < entities.Length; row++)
+                {
+                    checksum += entities[row].Id;
+                }
             }
         }
 
@@ -719,48 +605,6 @@ internal static class ThroughputCaseFactory
             for (var row = 0; row < positions.Length; row++)
             {
                 checksum += positions[row].X + velocities[row].Y;
-            }
-        }
-
-        return checksum;
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int ExecuteArchEachSpanQuery(ArchWorld world, ArchQueryDescription description)
-    {
-        var checksum = 0;
-        var query = world.Query(in description);
-        foreach (var chunk in query)
-        {
-            var positions = chunk.GetSpan<Position>();
-            var velocities = chunk.GetSpan<Velocity>();
-            for (var row = 0; row < positions.Length; row++)
-            {
-                checksum += positions[row].X + velocities[row].Y;
-            }
-        }
-
-        return checksum;
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static int ExecuteArchWideEachSpanQuery(ArchWorld world, ArchQueryDescription description)
-    {
-        var checksum = 0;
-        var query = world.Query(in description);
-        foreach (var chunk in query)
-        {
-            chunk.GetSpan<Position, Velocity, Health, Team, Acceleration, Mana>(
-                out var positions, out var velocities, out var healths,
-                out var teams, out var accelerations, out var manas);
-            for (var row = 0; row < chunk.Count; row++)
-            {
-                checksum += positions[row].X
-                          + velocities[row].Y
-                          + healths[row].Value
-                          + teams[row].Value
-                          + accelerations[row].X
-                          + manas[row].Value;
             }
         }
 
@@ -832,15 +676,6 @@ internal static class ThroughputCaseFactory
             _state = BenchmarkWorldFactory.CreateMiniWorldWithPosition(entityCount);
         }
 
-        public void WarmUp(int count, CancellationToken cancellationToken)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _ = ExecuteMiniSetSingle(_state.World, _state.Entities);
-            }
-        }
-
         public long RunIteration()
         {
             ExecuteMiniSetSingle(_state.World, _state.Entities);
@@ -857,15 +692,6 @@ internal static class ThroughputCaseFactory
         public ArchSetSingleComponentThroughputCase(int entityCount)
         {
             _state = BenchmarkWorldFactory.CreateArchWorldWithPosition(entityCount);
-        }
-
-        public void WarmUp(int count, CancellationToken cancellationToken)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _ = ExecuteArchSetSingle(_state.World, _state.Entities);
-            }
         }
 
         public long RunIteration()
@@ -886,15 +712,6 @@ internal static class ThroughputCaseFactory
             _state = BenchmarkWorldFactory.CreateMiniWorldWithPositionAndVelocity(entityCount);
         }
 
-        public void WarmUp(int count, CancellationToken cancellationToken)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _ = ExecuteMiniSetTwo(_state.World, _state.Entities);
-            }
-        }
-
         public long RunIteration()
         {
             ExecuteMiniSetTwo(_state.World, _state.Entities);
@@ -911,15 +728,6 @@ internal static class ThroughputCaseFactory
         public ArchSetTwoComponentsThroughputCase(int entityCount)
         {
             _state = BenchmarkWorldFactory.CreateArchWorldWithPositionAndVelocity(entityCount);
-        }
-
-        public void WarmUp(int count, CancellationToken cancellationToken)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _ = ExecuteArchSetTwo(_state.World, _state.Entities);
-            }
         }
 
         public long RunIteration()
@@ -942,15 +750,6 @@ internal static class ThroughputCaseFactory
             _world = new MiniWorld(entityCapacity: entityCount);
         }
 
-        public void WarmUp(int count, CancellationToken cancellationToken)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _ = ExecuteMiniCreateDestroyPairwise(_world, _entityCount);
-            }
-        }
-
         public long RunIteration() => ExecuteMiniCreateDestroyPairwise(_world, _entityCount);
 
         public void Dispose() { }
@@ -963,16 +762,6 @@ internal static class ThroughputCaseFactory
         public ArchCreateDestroyPairwiseThroughputCase(int entityCount)
         {
             _entityCount = entityCount;
-        }
-
-        public void WarmUp(int count, CancellationToken cancellationToken)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                using var world = ArchWorld.Create();
-                _ = ExecuteArchCreateDestroyPairwise(world, _entityCount);
-            }
         }
 
         public long RunIteration()
@@ -995,15 +784,6 @@ internal static class ThroughputCaseFactory
             _world = new MiniWorld(entityCapacity: entityCount);
         }
 
-        public void WarmUp(int count, CancellationToken cancellationToken)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _ = ExecuteMiniCreateDestroyPairwiseMulti(_world, _entityCount);
-            }
-        }
-
         public long RunIteration() => ExecuteMiniCreateDestroyPairwiseMulti(_world, _entityCount);
 
         public void Dispose() { }
@@ -1016,16 +796,6 @@ internal static class ThroughputCaseFactory
         public ArchCreateDestroyPairwiseMultiThroughputCase(int entityCount)
         {
             _entityCount = entityCount;
-        }
-
-        public void WarmUp(int count, CancellationToken cancellationToken)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                using var world = ArchWorld.Create();
-                _ = ExecuteArchCreateDestroyPairwiseMulti(world, _entityCount);
-            }
         }
 
         public long RunIteration()
@@ -1048,15 +818,6 @@ internal static class ThroughputCaseFactory
             _world = new MiniWorld(entityCapacity: entityCount);
         }
 
-        public void WarmUp(int count, CancellationToken cancellationToken)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _ = ExecuteMiniCreateDestroyBatch(_world, _entityCount);
-            }
-        }
-
         public long RunIteration() => ExecuteMiniCreateDestroyBatch(_world, _entityCount);
 
         public void Dispose() { }
@@ -1071,16 +832,6 @@ internal static class ThroughputCaseFactory
             _entityCount = entityCount;
         }
 
-        public void WarmUp(int count, CancellationToken cancellationToken)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                using var world = ArchWorld.Create();
-                _ = ExecuteArchCreateDestroyBatch(world, _entityCount);
-            }
-        }
-
         public long RunIteration()
         {
             using var world = ArchWorld.Create();
@@ -1090,29 +841,6 @@ internal static class ThroughputCaseFactory
         public void Dispose() { }
     }
 
-    private sealed class ArchWideQueryEachSpanThroughputCase : IThroughputCase
-    {
-        private readonly ArchWideQueryWorldState _state;
-
-        public ArchWideQueryEachSpanThroughputCase(int entityCount)
-        {
-            _state = BenchmarkWorldFactory.CreateArchWideQueryWorld(entityCount);
-        }
-
-        public void WarmUp(int count, CancellationToken cancellationToken)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _ = ExecuteArchWideEachSpanQuery(_state.World, _state.WideDescription);
-            }
-        }
-
-        public long RunIteration() => ExecuteArchWideEachSpanQuery(_state.World, _state.WideDescription);
-
-        public void Dispose() => _state.Dispose();
-    }
-
     private sealed class MiniWideQueryComponentSpanThroughputCase : IThroughputCase
     {
         private readonly MiniWideQueryWorldState _state;
@@ -1120,19 +848,6 @@ internal static class ThroughputCaseFactory
         public MiniWideQueryComponentSpanThroughputCase(int entityCount)
         {
             _state = BenchmarkWorldFactory.CreateMiniWideQueryWorld(entityCount);
-        }
-
-        public void WarmUp(int count, CancellationToken cancellationToken)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _ = ExecuteMiniWideComponentSpanQuery(
-                    _state.WideQuery,
-                    _state.PositionType, _state.VelocityType,
-                    _state.HealthType, _state.TeamType,
-                    _state.AccelerationType, _state.ManaType);
-            }
         }
 
         public long RunIteration() => ExecuteMiniWideComponentSpanQuery(
@@ -1151,15 +866,6 @@ internal static class ThroughputCaseFactory
         public ArchWideQueryComponentSpanThroughputCase(int entityCount)
         {
             _state = BenchmarkWorldFactory.CreateArchWideQueryWorld(entityCount);
-        }
-
-        public void WarmUp(int count, CancellationToken cancellationToken)
-        {
-            for (var i = 0; i < count; i++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                _ = ExecuteArchWideComponentSpanQuery(_state.World, _state.WideDescription);
-            }
         }
 
         public long RunIteration() => ExecuteArchWideComponentSpanQuery(_state.World, _state.WideDescription);

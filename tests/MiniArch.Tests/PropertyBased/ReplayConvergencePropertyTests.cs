@@ -29,7 +29,7 @@ public sealed class ReplayConvergencePropertyTests
 
     /// <summary>
     /// Headline lockstep invariant: two independent empty worlds that replay
-    /// the SAME sequence of placeholder deltas (DeferredEntities=true, the
+    /// the SAME sequence of placeholder deltas (deferredEntities: true, the
     /// P2P lockstep mode) must converge to byte-identical canonical state
     /// after every frame — even when each frame creates entities with varied
     /// component mixes and cancels some pending creates. Each replica assigns
@@ -48,7 +48,7 @@ public sealed class ReplayConvergencePropertyTests
         // stays empty across frames (relay-only recording, exactly the demo's
         // P2P topology).
         using var scratch = new World();
-        var recorder = new CommandStream(scratch) { DeferredEntities = true };
+        var recorder = new CommandStream(scratch, deferredEntities: true);
 
         var replica1 = new World();
         var replica2 = new World();

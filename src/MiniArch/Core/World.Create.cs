@@ -479,8 +479,7 @@ public sealed partial class World
 
     private void CacheCreateArchetype(int id, Archetype archetype)
     {
-        if (id >= _createArchetypeCache.Length)
-            Array.Resize(ref _createArchetypeCache, Math.Max(id + 1, Math.Max(4, _createArchetypeCache.Length * 2)));
+        ArrayGrowth.EnsureLength(ref _createArchetypeCache, id + 1, 4);
 
         _createArchetypeCache[id] = archetype;
     }

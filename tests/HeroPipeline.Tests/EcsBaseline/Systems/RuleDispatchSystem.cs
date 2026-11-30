@@ -35,7 +35,7 @@ public sealed class RuleDispatchSystem : ISystem
             ReadOnlySpan<MiniArch.Entity> entities = chunk.GetEntities();
             ReadOnlySpan<RuleId> ruleIds = chunk.GetSpan<RuleId>();
             ReadOnlySpan<RuleTier> tiers = chunk.GetSpan<RuleTier>();
-            bool hasRequest = chunk.TryGetComponentIndex<Request>(out int _);
+            bool hasRequest = chunk.TryGetSpan<Request>(out _);
 
             for (int i = 0; i < chunk.Count; i++)
             {

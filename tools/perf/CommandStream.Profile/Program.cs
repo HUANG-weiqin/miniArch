@@ -655,7 +655,7 @@ internal sealed class SnapshotOnlyScenario : IScenario
     public string Description => $"Record {OpsPerTick} Set + Snapshot + Clear per tick (no Submit)";
     public int LiveCount => _entities.Length;
 
-    public long Checksum => HashCode.Combine(_lastSnapshot.DeltaCount, _lastSnapshot.AsSpan().Length);
+    public long Checksum => HashCode.Combine(_lastSnapshot.OperationCount, _lastSnapshot.AsSpan().Length);
 
     public SnapshotOnlyScenario()
     {

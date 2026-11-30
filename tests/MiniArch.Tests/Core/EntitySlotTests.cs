@@ -1,4 +1,5 @@
 using MiniArch.Core;
+using MiniArch.Tests.Core.TestSupport;
 
 namespace MiniArchTests.Core;
 
@@ -13,7 +14,7 @@ public sealed class EntitySlotTests
 
     private static CommandStream MakeStream(World world, bool deferred = true)
     {
-        return new CommandStream(world) { DeferredEntities = deferred };
+        return new CommandStream(world, deferredEntities: deferred);
     }
 
     // ── Struct copy semantics ────────────────────────────────────
@@ -198,7 +199,6 @@ public sealed class EntitySlotTests
     {
         EntitySlot slot = default;
         Assert.Equal(default(Entity), slot.Value);
-        Assert.False(slot.HasValue);
     }
 
     [Fact]
@@ -270,7 +270,7 @@ public sealed class EntitySlotTests
 
         // Simulate network: peer receives serialized copy.
         var bytes = delta.AsSpan().ToArray();
-        var peerDelta = FrameDelta.FromWire(bytes);
+        var peerDelta = TestDelta.FromWire(bytes);
         var streamPeer = MakeStream(worldPeer);
 
         // Source replays own delta with resolveSlots: true.
@@ -389,7 +389,7 @@ public sealed class EntitySlotTests
 
         // Serialize and deserialize —simulates network round-trip.
         var bytes = delta.AsSpan().ToArray();
-        var deserialized = FrameDelta.FromWire(bytes);
+        var deserialized = TestDelta.FromWire(bytes);
 
         // Default: no resolution.
         // (Use a fresh world so we can replay the same delta twice without

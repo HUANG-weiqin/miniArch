@@ -14,22 +14,14 @@ public sealed partial class CommandStream
     }
 
     /// <summary>
-    /// T2.7: per-type verdict cache for embedded-placeholder probing. Generic so
-    /// the component type is known at JIT compile time —the verdict is a static
-    /// field read (no array lookup, no bounds check), and the getter is
-    /// inlineable so JIT can hoist the read out of hot loops. States:
-    /// 0 = uninitialized, 1 = no Entity references (skip), 2 = has Entity
-    /// references (or layout unknown — conservative). Initialization is idempotent
-    /// and deterministic. Genuine layout resolution failures, such as an
-    /// Entity-bearing LayoutKind.Auto type, are surfaced by the consume-time scan,
-    /// not here —probing never throws.
+    /// Record-path probe data for <typeparamref name="T"/>, computed once by the
+    /// static constructor: <c>HasEntityFields</c> (also true when the
+    /// layout cannot be resolved, so the consume-time scan reports the layout
+    /// error) and the Entity field <c>Offsets</c>. Generic so the probe
+    /// reads a static readonly field the JIT can fold; the constructor never throws.
     /// </summary>
     private static class FieldKinds<T> where T : unmanaged
     {
-        // T2.8: readonly fields initialized once by the static ctor. The ctor never
-        // throws —genuine layout failures (for example Entity-bearing
-        // LayoutKind.Auto) are surfaced by the consume-time scan, not here.
-        // readonly lets JIT hoist/fold the single-field read in the probe helper.
         internal static readonly bool HasEntityFields;
         internal static readonly int[] Offsets;
 
@@ -58,8 +50,7 @@ public sealed partial class CommandStream
     private const byte KindRemove = 2;
 
     /// <summary>
-    /// Merges component store overlay entries directly into a flat array during Clone,
-    /// eliminating the intermediate <see cref="List{T}"/> allocation of <c>OverlayCollector</c>.
+    /// Merges component store overlay entries directly into a flat array during Clone.
     /// <para/>
     /// Callbacks from <see cref="ComponentStore.ForEachEntityEntry"/> go straight into
     /// the caller's stackalloc (or pooled) arrays — no lambda closures, no temp lists.
@@ -171,7 +162,7 @@ public sealed partial class CommandStream
 
         private void Grow()
         {
-            var newLen = _types.Length == 0 ? 64 : _types.Length * 2;
+            var newLen = ArrayGrowth.NextLength(_types.Length, _count + 1, 64);
 
             var newTypes = ArrayPool<ComponentType>.Shared.Rent(newLen);
             var newOffsets = ArrayPool<int>.Shared.Rent(newLen);
@@ -207,7 +198,7 @@ public sealed partial class CommandStream
         public abstract void EmitToDelta(FrameDelta delta);
         public abstract bool PrepareForConsume(World world, bool buildSetLocationCache);
         public abstract void Clear();
-        public abstract void ReplacePlaceholders(Entity[] resolveMap);
+        public abstract void ReplacePlaceholders(ReadOnlySpan<Entity> resolveMap);
         protected internal abstract void ForEachEntityEntry(Entity entity, ref ComponentMerger merger);
 
 #if DEBUG
@@ -273,7 +264,7 @@ public sealed partial class CommandStream
 #if DEBUG
             Debug.Assert(!_isReadOnly, "Cannot write to a read-only ComponentStore");
 #endif
-            EnsureStoreCapacity();
+            ArrayGrowth.EnsureLength(ref _entries, _count + 1, 256);
             var count = _count;
             ref var entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_entries), count);
             entry.Entity = entity;
@@ -288,7 +279,7 @@ public sealed partial class CommandStream
 #if DEBUG
             Debug.Assert(!_isReadOnly, "Cannot write to a read-only ComponentStore");
 #endif
-            EnsureStoreCapacity();
+            ArrayGrowth.EnsureLength(ref _entries, _count + 1, 256);
             var count = _count;
             ref var entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_entries), count);
             entry.Entity = entity;
@@ -321,7 +312,7 @@ public sealed partial class CommandStream
             for (var read = 0; read < _count; read++)
             {
                 ref var entry = ref _entries[read];
-                if (entry.Entity.IsPlaceholder || !world.IsAlive(entry.Entity))
+                if (!world.IsAlive(entry.Entity))
                     continue;
 
                 if (write != read)
@@ -340,7 +331,7 @@ public sealed partial class CommandStream
 
         private bool PruneStaleAndBuildSetLocationCache(World world)
         {
-            EnsureSetLocationRowCapacity(_count);
+            ArrayGrowth.EnsureLength(ref _setLocationRows, _count, 256);
 
             var write = 0;
             Archetype? uniformArchetype = null;
@@ -349,8 +340,7 @@ public sealed partial class CommandStream
             for (var read = 0; read < _count; read++)
             {
                 ref var entry = ref _entries[read];
-                if (entry.Entity.IsPlaceholder ||
-                    !world.TryGetAliveRecord(entry.Entity, out var record))
+                if (!world.TryGetLocation(entry.Entity, out var record))
                     continue;
 
                 if (write != read)
@@ -365,7 +355,7 @@ public sealed partial class CommandStream
                 }
                 else if (!cachePerEntryArchetype && archetype != uniformArchetype)
                 {
-                    EnsureSetLocationArchetypeCapacity(_count);
+                    ArrayGrowth.EnsureLength(ref _setLocationArchetypes, _count, 256);
                     Array.Fill(_setLocationArchetypes, uniformArchetype, 0, write);
                     cachePerEntryArchetype = true;
                 }
@@ -396,32 +386,10 @@ public sealed partial class CommandStream
 
         // ── Private helpers ──
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void EnsureStoreCapacity()
-        {
-            if (_count < _entries.Length) return;
-            var newLen = _entries.Length == 0 ? 256 : _entries.Length * 2;
-            Array.Resize(ref _entries, newLen);
-        }
-
         private void ResetSetLocationCache()
         {
             _setLocationCacheKind = SetLocationCacheKind.None;
             _setLocationUniformArchetype = null;
-        }
-
-        private void EnsureSetLocationRowCapacity(int required)
-        {
-            if (_setLocationRows.Length >= required) return;
-            Array.Resize(ref _setLocationRows,
-                Math.Max(required, Math.Max(256, _setLocationRows.Length * 2)));
-        }
-
-        private void EnsureSetLocationArchetypeCapacity(int required)
-        {
-            if (_setLocationArchetypes.Length >= required) return;
-            Array.Resize(ref _setLocationArchetypes,
-                Math.Max(required, Math.Max(256, _setLocationArchetypes.Length * 2)));
         }
 
         // ── Read-only consumers ──
@@ -447,7 +415,7 @@ public sealed partial class CommandStream
 
             ResetSetLocationCache();
             if (useSetLocationCache)
-                EnsureSetLocationRowCapacity(count);
+                ArrayGrowth.EnsureLength(ref _setLocationRows, count, 256);
 
             ref var entriesRef = ref MemoryMarshal.GetArrayDataReference(_entries);
             Archetype? lastArchetype = null;
@@ -632,7 +600,7 @@ public sealed partial class CommandStream
             {
                 ref var entry = ref Unsafe.Add(ref entriesRef, i);
                 var row = Unsafe.Add(ref rowsRef, i);
-                arch.SetComponentAtTypedNoTrack(colIdx, row, in entry.Value);
+                arch.SetComponentAtTyped(colIdx, row, in entry.Value);
             }
         }
 
@@ -662,9 +630,9 @@ public sealed partial class CommandStream
 
                 var row = Unsafe.Add(ref rowsRef, i);
                 if (!cachedIsChunked)
-                    arch.SetComponentAtFlatNoTrack<T>(cachedColIdx, cachedByteOffset, row, in entry.Value);
+                    arch.SetComponentAtFlat<T>(cachedByteOffset, row, in entry.Value);
                 else
-                    arch.SetComponentAtTypedNoTrack(cachedColIdx, row, in entry.Value);
+                    arch.SetComponentAtTyped(cachedColIdx, row, in entry.Value);
             }
         }
 
@@ -694,9 +662,9 @@ public sealed partial class CommandStream
                 }
 
                 if (!fastIsChunked)
-                    arch.SetComponentAtFlatNoTrack<T>(fastColIdx, fastByteOffset, record.RowIndex, in entry.Value);
+                    arch.SetComponentAtFlat<T>(fastByteOffset, record.RowIndex, in entry.Value);
                 else
-                    arch.SetComponentAtTypedNoTrack(fastColIdx, record.RowIndex, in entry.Value);
+                    arch.SetComponentAtTyped(fastColIdx, record.RowIndex, in entry.Value);
             }
         }
 
@@ -733,9 +701,9 @@ public sealed partial class CommandStream
                     }
 
                     if (!lastIsChunkedMixed)
-                        arch.SetComponentAtFlatNoTrack<T>(lastColIdx, lastByteOffsetMixed, record.RowIndex, in entry.Value);
+                        arch.SetComponentAtFlat<T>(lastByteOffsetMixed, record.RowIndex, in entry.Value);
                     else
-                        arch.SetComponentAtTypedNoTrack(lastColIdx, record.RowIndex, in entry.Value);
+                        arch.SetComponentAtTyped(lastColIdx, record.RowIndex, in entry.Value);
                 }
                 else
                 {
@@ -743,7 +711,7 @@ public sealed partial class CommandStream
                     if (entry.Kind == KindAdd)
                         world.ApplyTypedAdd(entry.Entity, record, compType, in entry.Value);
                     else
-                        world.RemoveBoxed(entry.Entity, record, compType);
+                        world.RemoveComponent(entry.Entity, record, compType);
                 }
             }
         }
@@ -828,23 +796,17 @@ public sealed partial class CommandStream
 
 
 
-        public override void ReplacePlaceholders(Entity[] resolveMap)
+        public override void ReplacePlaceholders(ReadOnlySpan<Entity> resolveMap)
         {
+            // Entry handles are never placeholders: CommandStream records only
+            // real entities into stores. Only Entity fields inside payloads
+            // can reference this frame's placeholders.
             var typeId = Component<T>.ComponentType;
-            ReadOnlySpan<int> offsets = default;
             var offsetsResolved = false;
-            var dataSpan = new ReadOnlySpan<Entity>(resolveMap);
 
             for (var i = 0; i < _count; i++)
             {
                 ref var entry = ref _entries[i];
-
-                if (entry.Entity.IsPlaceholder)
-                {
-                    var resolved = resolveMap[entry.Entity.Version];
-                    if (resolved.Id >= 0) entry.Entity = resolved;
-                }
-
                 if (entry.Kind == KindRemove)
                     continue;
 
@@ -852,16 +814,14 @@ public sealed partial class CommandStream
                 // and empty stores never fail here (their values are never resolved).
                 if (!offsetsResolved)
                 {
-                    offsets = EntityFieldResolver.GetOffsets(typeId);
+                    if (EntityFieldResolver.GetOffsets(typeId).IsEmpty)
+                        return;
                     offsetsResolved = true;
                 }
 
-                if (!offsets.IsEmpty)
-                {
-                    EntityFieldResolver.ResolveInPlace(
-                        MemoryMarshal.AsBytes(new Span<T>(ref entry.Value)),
-                        typeId, dataSpan);
-                }
+                EntityFieldResolver.ResolveInPlace(
+                    MemoryMarshal.AsBytes(new Span<T>(ref entry.Value)),
+                    typeId, resolveMap);
             }
         }
 

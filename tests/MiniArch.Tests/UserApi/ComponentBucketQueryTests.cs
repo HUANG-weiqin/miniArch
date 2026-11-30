@@ -63,9 +63,9 @@ public sealed class ComponentBucketQueryTests
         var e2 = world.Create(new CardZone(20), new Health(200));
         _ = world.Create(new Health(300)); // no CardZone — should be excluded
 
-        Assert.Equal(1, query.Count(new CardZone(10)));
-        Assert.Equal(1, query.Count(new CardZone(20)));
-        Assert.Equal(0, query.Count(new CardZone(0))); // the entity with only Health
+        Assert.Equal(1, query.Get(new CardZone(10), default));
+        Assert.Equal(1, query.Get(new CardZone(20), default));
+        Assert.Equal(0, query.Get(new CardZone(0), default)); // the entity with only Health
     }
 
     // ── 3. Get returns correctly bucketed entities ──────────────────
@@ -107,14 +107,14 @@ public sealed class ComponentBucketQueryTests
         var query = new ComponentBucketQuery<CardZone>(world);
 
         var e = world.Create(new CardZone(1));
-        Assert.Equal(1, query.Count(new CardZone(1)));
+        Assert.Equal(1, query.Get(new CardZone(1), default));
 
         // Change the zone value via world.Set.
         world.Set(e, new CardZone(2));
 
         // Don't call Refresh — the read API should auto-detect.
-        Assert.Equal(0, query.Count(new CardZone(1)));
-        Assert.Equal(1, query.Count(new CardZone(2)));
+        Assert.Equal(0, query.Get(new CardZone(1), default));
+        Assert.Equal(1, query.Get(new CardZone(2), default));
     }
 
     // ── 5. world.GetRef<TComponent> in-place mutation auto-detected ──
@@ -126,14 +126,14 @@ public sealed class ComponentBucketQueryTests
         var query = new ComponentBucketQuery<CardZone>(world);
 
         var e = world.Create(new CardZone(1));
-        Assert.Equal(1, query.Count(new CardZone(1)));
+        Assert.Equal(1, query.Get(new CardZone(1), default));
 
         // Mutate in-place via GetRef.
         ref var zone = ref world.GetRef<CardZone>(e);
         zone = new CardZone(3);
 
-        Assert.Equal(0, query.Count(new CardZone(1)));
-        Assert.Equal(1, query.Count(new CardZone(3)));
+        Assert.Equal(0, query.Get(new CardZone(1), default));
+        Assert.Equal(1, query.Get(new CardZone(3), default));
     }
 
     // ── 6. chunk.GetSpan<TComponent> in-place mutation auto-detected ──
@@ -161,8 +161,8 @@ public sealed class ComponentBucketQueryTests
             }
         }
 
-        Assert.Equal(3, query.Count(new CardZone(1))); // e1, e3, and mutated e2 — all have zone 1
-        Assert.Equal(0, query.Count(new CardZone(2)));
+        Assert.Equal(3, query.Get(new CardZone(1), default)); // e1, e3, and mutated e2 — all have zone 1
+        Assert.Equal(0, query.Get(new CardZone(2), default));
     }
 
     // ── 7. Destroy auto-detected on next Get ────────────────────────
@@ -177,11 +177,11 @@ public sealed class ComponentBucketQueryTests
         var e2 = world.Create(new CardZone(1));
         var e3 = world.Create(new CardZone(1));
 
-        Assert.Equal(3, query.Count(new CardZone(1)));
+        Assert.Equal(3, query.Get(new CardZone(1), default));
 
         world.Destroy(e1);
 
-        Assert.Equal(2, query.Count(new CardZone(1)));
+        Assert.Equal(2, query.Get(new CardZone(1), default));
         var count = query.Get(new CardZone(1), Buffer);
         Assert.DoesNotContain(e1, Buffer[..count].ToArray());
     }
@@ -206,11 +206,11 @@ public sealed class ComponentBucketQueryTests
         } while (e2.Id != originalId);
 
         // Only e2 should be in the index (with zone 99).
-        Assert.Equal(0, query.Count(new CardZone(42)));
-        Assert.Equal(1, query.Count(new CardZone(99)));
+        Assert.Equal(0, query.Get(new CardZone(42), default));
+        Assert.Equal(1, query.Get(new CardZone(99), default));
     }
 
-    // ── 9. ContainsKey / Count ──────────────────────────────────────
+    // ── 9. ContainsKey / match counts ──────────────────────────────────────
 
     [Fact]
     public void ContainsKey_returns_correctly()
@@ -227,7 +227,7 @@ public sealed class ComponentBucketQueryTests
     }
 
     [Fact]
-    public void Count_returns_correctly()
+    public void Empty_destination_reports_match_count_per_key()
     {
         using var world = new World();
         var query = new ComponentBucketQuery<CardZone>(world);
@@ -236,34 +236,9 @@ public sealed class ComponentBucketQueryTests
         _ = world.Create(new CardZone(10));
         _ = world.Create(new CardZone(20));
 
-        Assert.Equal(2, query.Count(new CardZone(10)));
-        Assert.Equal(1, query.Count(new CardZone(20)));
-        Assert.Equal(0, query.Count(new CardZone(99)));
-    }
-
-    // ── 10. TryGet ──────────────────────────────────────────────────
-
-    [Fact]
-    public void TryGet_returns_false_for_nonexistent_key()
-    {
-        using var world = new World();
-        var query = new ComponentBucketQuery<CardZone>(world);
-
-        Assert.False(query.TryGet(new CardZone(99), Buffer, out _));
-    }
-
-    [Fact]
-    public void TryGet_returns_true_for_existing_key()
-    {
-        using var world = new World();
-        var query = new ComponentBucketQuery<CardZone>(world);
-
-        var e = world.Create(new CardZone(5));
-        var result = query.TryGet(new CardZone(5), Buffer, out int count);
-
-        Assert.True(result);
-        Assert.Equal(1, count);
-        Assert.Equal(e, Buffer[0]);
+        Assert.Equal(2, query.Get(new CardZone(10), default));
+        Assert.Equal(1, query.Get(new CardZone(20), default));
+        Assert.Equal(0, query.Get(new CardZone(99), default));
     }
 
     [Fact]
@@ -280,20 +255,6 @@ public sealed class ComponentBucketQueryTests
 
         Assert.Equal(3, totalMatches);
         Assert.Equal(first, destination[0]);
-    }
-
-    [Fact]
-    public void Empty_destination_still_reports_matches()
-    {
-        using var world = new World();
-        var query = new ComponentBucketQuery<CardZone>(world);
-        world.Create(new CardZone(5));
-        world.Create(new CardZone(5));
-
-        var found = query.TryGet(new CardZone(5), Span<Entity>.Empty, out var totalMatches);
-
-        Assert.True(found);
-        Assert.Equal(2, totalMatches);
     }
 
     [Fact]
@@ -323,7 +284,7 @@ public sealed class ComponentBucketQueryTests
     [Fact]
     public void Get_preflights_later_component_chunks_before_writing()
     {
-        using var world = new World(chunkCapacity: 2);
+        using var world = new World(initialArchetypeCapacity: 2);
         var key = new Entity(100, 1);
         for (var i = 0; i < 33; i++)
             world.Create(new Entity(100 + i, 1), default(LargeRow));
@@ -373,15 +334,15 @@ public sealed class ComponentBucketQueryTests
         Assert.Contains(card2, Buffer[..count0].ToArray());
 
         // CardZone(1) = deck(1) + card3(1) = 2
-        Assert.Equal(2, query.Count(new CardZone(1)));
+        Assert.Equal(2, query.Get(new CardZone(1), default));
 
         // CardZone(2) = grave(2) + card4(2) = 2
-        Assert.Equal(2, query.Count(new CardZone(2)));
+        Assert.Equal(2, query.Get(new CardZone(2), default));
 
         // Move card1 from hand to deck.
         world.Set(card1, new CardZone(1));
-        Assert.Equal(2, query.Count(new CardZone(0))); // hand + card2
-        Assert.Equal(3, query.Count(new CardZone(1))); // deck + card3 + card1
+        Assert.Equal(2, query.Get(new CardZone(0), default)); // hand + card2
+        Assert.Equal(3, query.Get(new CardZone(1), default)); // deck + card3 + card1
 
         // Move card3 from deck to grave.
         // Note: card3 is unnamed, we need to find it. Let's just verify totals.

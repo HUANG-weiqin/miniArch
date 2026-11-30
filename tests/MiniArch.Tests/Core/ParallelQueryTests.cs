@@ -202,10 +202,10 @@ public sealed class ParallelQueryTests
     [Fact]
     public void ForEachChunkParallel_handles_chunked_mode_multiple_segments()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
         var first = world.Create(new Position(1, 1));
         Assert.True(world.TryGetLocation(first, out var info));
-        var arch = info.Archetype;
+        var arch = info.Archetype!;
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
 
@@ -224,24 +224,72 @@ public sealed class ParallelQueryTests
 
         var desc = PositionDescription();
         var query = world.Query(in desc);
+        Assert.True(query.GetChunks().Length >= 2, "Expected one view per segment in chunked mode.");
 
-        var chunkCount = 0;
         var total = 0;
         query.ForEachChunkParallel(chunk =>
         {
-            Interlocked.Increment(ref chunkCount);
             var span = chunk.GetSpan<Position>();
             for (var i = 0; i < span.Length; i++)
                 span[i] = new Position(span[i].X + 1, span[i].Y + 1);
             Interlocked.Add(ref total, chunk.Count);
         });
 
-        Assert.True(chunkCount >= 2, $"Expected >= 2 chunks (one per segment) in chunked mode, got {chunkCount}");
         Assert.Equal(31, total);
 
         // Verify writes landed
         Assert.True(world.TryGet(first, out Position moved));
         Assert.Equal(new Position(2, 2), moved);
+    }
+
+    [Fact]
+    public void ForEachChunkParallel_splits_by_rows_and_skips_empty_views()
+    {
+        var threads = Environment.ProcessorCount;
+        var rows = 100 * threads;
+        var world = new World();
+        var first = world.Create(new Position(0, 0));
+        for (var i = 1; i < rows; i++)
+            world.Create(new Position(i, i));
+        Assert.True(world.TryGetLocation(first, out var location));
+        var archetype = location.Archetype!;
+        archetype.ForceChunkedForTesting();
+        for (var i = 0; i < threads; i++)
+            archetype.AddSegmentForTesting();
+
+        var desc = PositionDescription();
+        var query = world.Query(in desc);
+        // More views than threads, but all rows sit in the first segment.
+        Assert.True(query.GetChunks().Length > threads);
+
+        var calls = 0;
+        var emptyCalls = 0;
+        var total = 0;
+        query.ForEachChunkParallel(chunk =>
+        {
+            Interlocked.Increment(ref calls);
+            if (chunk.Count == 0)
+                Interlocked.Increment(ref emptyCalls);
+            Interlocked.Add(ref total, chunk.Count);
+        });
+
+        Assert.Equal(0, emptyCalls);
+        Assert.Equal(threads, calls);
+        Assert.Equal(rows, total);
+    }
+
+    [Fact]
+    public void ForEachChunkParallel_wraps_a_single_partition_failure_in_AggregateException()
+    {
+        var world = new World();
+        world.Create(new Position(1, 1));
+        var desc = PositionDescription();
+        var query = world.Query(in desc);
+
+        var error = Assert.Throws<AggregateException>(
+            () => query.ForEachChunkParallel(static _ => throw new InvalidOperationException("callback failed")));
+
+        Assert.IsType<InvalidOperationException>(Assert.Single(error.InnerExceptions));
     }
 
     [Fact]
@@ -352,38 +400,27 @@ public sealed class ParallelQueryTests
     [Fact]
     public void ForEachChunkParallel_may_use_multiple_threads()
     {
-        // Use chunked mode with many segments so Parallel.For has enough work items
-        // to spread across worker threads.
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
-        var first = world.Create(new Position(0, 0));
-        Assert.True(world.TryGetLocation(first, out var info));
-        var arch = info.Archetype;
-        arch.ForceChunkedForTesting();
-        Assert.True(arch.IsChunked);
-
-        const int SegmentCount = 16;
-        for (var s = 0; s < SegmentCount; s++)
-        {
-            arch.AddSegmentForTesting();
-            for (var i = 0; i < 4; i++)
-            {
-                var r = arch.AddEntity(new Entity(s * 100 + i + 10, 1));
-                arch.SetComponentAtTyped(0, r, new Position(s, i));
-            }
-        }
+        // Four rows per processor gives one four-row range per processor.
+        var rows = 4 * Environment.ProcessorCount;
+        var world = new World();
+        for (var i = 0; i < rows; i++)
+            world.Create(new Position(i, i));
 
         var desc = PositionDescription();
         var query = world.Query(in desc);
-        var chunksSeen = 0;
+        var callbacks = 0;
+        var total = 0;
         var threadIds = new ConcurrentDictionary<int, byte>();
         query.ForEachChunkParallel(chunk =>
         {
-            Interlocked.Increment(ref chunksSeen);
+            Interlocked.Increment(ref callbacks);
+            Interlocked.Add(ref total, chunk.Count);
             threadIds.TryAdd(Environment.CurrentManagedThreadId, 0);
             Thread.Sleep(2);
         });
 
-        Assert.True(chunksSeen >= SegmentCount, $"Expected >= {SegmentCount} chunks (one per segment), got {chunksSeen}");
+        Assert.Equal(Environment.ProcessorCount, callbacks);
+        Assert.Equal(rows, total);
         // On a multi-core machine, multiple threads should be observed. Single-core CI machines
         // (rare) may legitimately see only 1 thread — we accept >= 1.
         Assert.True(threadIds.Count >= 1);

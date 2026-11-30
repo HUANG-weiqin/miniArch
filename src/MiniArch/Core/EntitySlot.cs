@@ -7,13 +7,18 @@ namespace MiniArch.Core;
 /// <para>
 /// Obtain an EntitySlot via <see cref="CommandStream.Track"/>. The <see cref="Value"/>
 /// property returns the placeholder entity before resolution and the real entity after
-/// <see cref="CommandStream.Submit"/> or <see cref="CommandStream.Replay(FrameDelta, bool)"/>.
+/// <see cref="CommandStream.Submit"/>, or after
+/// <see cref="CommandStream.Replay(FrameDelta, bool)"/> with <c>resolveSlots: true</c> on the
+/// same stream's own delta (the one its last <see cref="CommandStream.Snapshot()"/> +
+/// <see cref="CommandStream.Clear()"/> produced). Replay with <c>resolveSlots: false</c>
+/// leaves the slot unresolved. Every stream numbers its placeholders from 0, so
+/// <c>resolveSlots: true</c> on a peer's delta binds the slot to the peer's entity.
 /// </para>
 /// <para>
 /// <b>EntitySlot cannot be stored in ECS components</b> (it contains reference types and
 /// is not <c>unmanaged</c>). Store <see cref="Entity"/> (via <c>slot.Value</c>) in
-/// component fields instead —the existing <c>EntityFieldResolver</c> handles auto-resolution
-/// of component fields independently.
+/// component fields instead; Entity fields inside components are resolved
+/// automatically on Submit/Replay.
 /// </para>
 /// </remarks>
 public readonly struct EntitySlot
@@ -50,12 +55,9 @@ public readonly struct EntitySlot
 
     /// <summary>
     /// The current entity. Returns the placeholder before resolution,
-    /// the real entity after Submit/Replay.
+    /// the real entity after Submit or an own-delta <c>Replay(delta, resolveSlots: true)</c>.
     /// </summary>
     public Entity Value => _slot is not null ? _slot.Entity : _entity;
-
-    /// <summary>Whether this slot holds a non-default entity handle.</summary>
-    public bool HasValue => Value != default;
 
     /// <summary>
     /// Implicit conversion to <see cref="Entity"/>. Returns the current value

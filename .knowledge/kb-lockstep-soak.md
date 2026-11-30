@@ -2,7 +2,7 @@
 title: 多 host Lockstep 浸泡测试 — 网络同步收敛验证
 module: LockstepSoak
 description: N host placeholder lockstep 长周期随机操作收敛验证器——所有 host 全走 Replay 路径，以可配置周期和最终帧 CanonicalChecksum 比对收敛，并用 per-frame component overlay 保证生成的 strict intent 合法。
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 # 多 host Lockstep 浸泡测试 — 网络同步收敛验证
 
@@ -11,11 +11,11 @@ updated: 2026-11-17
 ## 这个模块是干什么的
 
 - 核心职责：验证 **N 个独立 host 全部走 Replay 路径**时，跨 host `CanonicalChecksum` 字节级收敛。
-  - 每 host 独立 World + 独立 id allocator + `CommandStream{DeferredEntities=true}`
+  - 每 host 独立 World + 独立 id allocator + `new CommandStream(world, deferredEntities: true)`
   - 每帧：每 host record 随机 op → Snapshot 出 placeholder delta → Clear（relay 模式不 Submit）→ 所有 host 按固定 hostId 顺序串行 Replay 全部 N 个 delta；checksum 默认每帧比对，长跑可降频且最终帧强制比对
   - 与单 host soak 互补；当前六阶段为 WarmUp (10%)、StableMutate (30%)、MigrationStorm (15%)、ComponentChurn (15%)、AllocatorChurn (20%)、Cooldown (10%)，六种 op 为 Create/Destroy/Add/Set/Remove/单实体 Clone；旧 `HierarchyStress` 与层级 op 已退役（见 `kb-soak-test.md`）
 - 这个测试**负责验证**：
-  - `DeferredEntities=true` 整条分支（CreateDeferredImpl / EmitPendingEntitiesToDelta placeholder 分支 / EnsureReplayReservation / `_replayPlaceholderMap` 生命周期）的长期稳定性
+  - placeholder 模式（`deferredEntities: true`）整条分支（`CreateDeferredImpl` / `VisitPendingEntities` + `WriterSink` 的 placeholder 分支 / `EnsureReplayReservation` / `_replayPlaceholderMap` 生命周期）的长期稳定性
   - N 个 delta 交错 Replay 时 **id allocator / free-list 跨 host 收敛**（B5/B6 类 cancel+reorder 分歧在多 host 下的表现）
   - 直接 Create 的 `CompRef(Entity Target)` 自引用 placeholder 在 host[0] 上解析为自身 real id；其他 host 由 checksum 收敛覆盖，但这不是任意引用关系的完整 oracle
 - 这个测试**不负责**：
@@ -28,7 +28,7 @@ updated: 2026-11-17
 | 维度 | 单 host soak (`kb-soak-test.md`) | 多 host lockstep soak（本页） |
 |------|------|------|
 | **拓扑** | 1 source + 1 shadow | N host（默认 4，可配 2/8） |
-| **flag** | `DeferredEntities=false` | `DeferredEntities=true` |
+| **id 模式（构造参数）** | `deferredEntities: false`（默认） | `deferredEntities: true` |
 | **源路径** | source 走同步 Submit 或 `SubmitAndSnapshotAsync()` | 所有 host 走 `Snapshot()` + `Clear()`（relay，不 Submit） |
 | **副本路径** | shadow 走 `Replay()` | 所有 host（含产生者自己）走 `Replay()` |
 | **验证的性质** | 同一 host 两条代码路径收敛 | N host 全 Replay 路径收敛 |
@@ -208,7 +208,7 @@ dotnet run -c Release --project tools/lockstep-soak/MiniArch.LockstepSoak -- --f
 
 - 必须 `-c Release`（与 NuGet 包一致）
 - `entity-floor` 必须 < `entity-cap`，否则 cap/floor 调节矛盾
-- 不加进 `miniArch.sln`（独立 `dotnet run` 工具，与 soak 一致）
+- 在 `miniArch.sln` 内（`soak` solution folder，与 `MiniArch.Soak` 一起；2026-11-30 推翻此前"不加进 sln"的决定：每个被跟踪的 csproj 都必须在 sln 里，`tools/scripts/build.ps1` 在构建前检查），仍以独立 `dotnet run -c Release --project tools/lockstep-soak/MiniArch.LockstepSoak` 运行
 - 旧 `ActiveHierarchyForTesting` 属于退役层级探针，不是当前工具依赖。
 
 ## 发布门禁（发布负责人决定）
@@ -216,7 +216,7 @@ dotnet run -c Release --project tools/lockstep-soak/MiniArch.LockstepSoak -- --f
 任何改动下列路径的变更，**发布前必须跑本工具的矩阵**（正确性门禁，区别于 `HeroComing.Perf` 的性能门禁）：
 - `CommandStream`（record / Snapshot / Submit / Clear）
 - `CommandStream.Replay` / internal `World.ReplayCore` / `EnsureReplayReservation`
-- `DeferredEntities` flag 相关分支（`CreateDeferredImpl` / `EmitPendingEntitiesToDelta` / `_replayPlaceholderMap`）
+- placeholder 模式相关分支（`CreateDeferredImpl` / `VisitPendingEntities` 的 placeholder 写出 / `_replayPlaceholderMap`）
 - `EntityFieldResolver`（placeholder 字段自动解析）
 
 最小门禁跑：
@@ -233,6 +233,6 @@ dotnet run -c Release --project tools/lockstep-soak/MiniArch.LockstepSoak -- --s
 
 - 单 host soak（Submit vs Replay 双路径）→ `kb-soak-test.md`
 - Lockstep 端到端指南 → `kb-lockstep-playbook.md`
-- DeferredEntities 设计 → `kb-deferred-create-design.md`
+- placeholder（deferred entities）设计 → `kb-deferred-create-design.md`
 - BulletLockstep demo（确定性系统层覆盖）→ `kb-bullet-lockstep-demo.md`
 - 已修复的库 bug（B1-B6）→ `kb-code-review-findings.md`

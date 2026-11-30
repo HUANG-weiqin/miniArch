@@ -23,13 +23,11 @@
 
   <ItemGroup>
     <Content Include="PublicApiBaseline.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Persistence\V5FormatSentinel.snapshot" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\tools\perf\CommandBufferGame.Perf\CommandBufferGame.Perf.csproj" />
     <ProjectReference Include="..\..\src\MiniArch\MiniArch.csproj" />
-    <ProjectReference Include="..\..\samples\BulletLockstep.Demo\BulletLockstep.Demo.csproj" />
-    <ProjectReference Include="..\SharedInfrastructure\MiniArch.SharedInfrastructure\MiniArch.SharedInfrastructure.csproj" />
   </ItemGroup>
 
 </Project>

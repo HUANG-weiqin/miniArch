@@ -2,12 +2,148 @@
 title: Knowledge Base Changelog
 module: Meta
 description: Chronological log of significant changes to the miniArch knowledge base and architecture
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 # Knowledge Base Changelog
 
-> 这个页面只记录**重大架构变更和知识库校准事件**，供追溯。
-> 当前状态请看 `INDEX.md` 和各 `kb-*.md` 页。
+## 这个模块是干什么的
+
+- 这个页负责：只记录**重大架构变更和知识库校准事件**，按日期倒序，供追溯"什么时候、为什么改"。
+- 这个页不负责：当前状态。当前行为请看 `INDEX.md` 和各 `kb-*.md` 页；条目里的符号名是当时的名字。
+
+## 架构
+
+- 核心组成：每个事件一个 `## 日期 标题` 条目，排在本段模板各节之后，最新在上。
+- 条目一般包含：范围与状态（提交区间、合并提交）→ 为什么改 → 改了什么（链接到对应模块页）→ 明确跳过的项 → 验证。
+
+## 决策
+
+- 小修只改对应模块页，不进本页。
+- 已写下的条目保留当时事实；后来被推翻的结论在新条目里写明"推翻 / supersedes"并指回旧条目，不改写旧条目的结论。
+
+## 认知模型
+
+- 把本页看成审计日志，不是说明书：要知道现在怎样，去模块页；要知道为什么变成这样，再按日期回到这里。
+
+## 入口
+
+- 最近的变更：下面第一个日期条目。
+- 按主题追溯：在本页搜索模块页名（如 `kb-chunk-storage.md`）或符号名。
+
+## 坑点
+
+- 旧条目里的符号、测试数和性能数字是当时的快照，可能已改名、删除或被后来的测量推翻；引用前先到模块页或代码里确认。
+
+## 2026-11-30 审阅改写 wave 2/3：一种 chunk 表示 + 测试/工具与仓库对齐
+
+- **范围与状态**：`354f9ad..c5469c1`。wave 2 lane ENTITY-STORAGE-REPRESENTATION（`3111d75`..`07308b4`，合并 `16a7166`）与 wave 3 lane TESTS-TOOLS-DOCS（`d16dd55`..`9072cdd`，合并 `c5469c1`）。合并 `c5469c1` 解决了 5 处冲突，并把 `PublicApiBaseline.txt` 的 `World` 构造函数行重生成为 `initialArchetypeCapacity`。设计取舍见 `kb-design-rationale.md` §2.12，回归测试索引见 `kb-code-review-findings.md` "2026-11-30 审阅改写 wave 2/3"。
+- **为什么改**：口径同 wave 1，冗余表示本身就是成本。wave 2 收掉"flat 与 chunked 两种实体存储表示"及其派生缓存；wave 3 让测试、工具和文档只描述仓库里真实存在、能复现的东西。
+- **wave 2 存储表示**（`kb-chunk-storage.md`）：
+  - flat 存储就是 chunk 0，两种模式下全局行 r 都在 chunk `r >> shift`。`ChunkView` 只存 chunk index（恒 ≥ 0），`NonChunkedSegmentIndex`/`NonChunkedShape` 删除。chunk API 是 `ChunkCount`/`GetChunk`/`GetChunkRowCount`/`GetChunkEntities`/`GetChunkComponentSpan`。
+  - 晋升零拷贝：`PromoteToChunked` 先把 flat 长到 `segCap`，再把同一对数组当作 segment 0。这**显式推翻**了"晋升不得把 flat 数组包成 segment 0（统一拷贝路径）"的旧决策；`ConvertToChunked`/`AssertConvertedInvariants` 删除。
+  - 冷路径只写一份：`CopyRows`（`GrowFlat`、`CopyRowsFrom`、packed backup 的拷贝与恢复）、`CopyRow`（`CompactRemoveRows`、`World.Clone(Entity)`）、单循环 `CompactRemoveRows`、单一对齐布局 `ComputeColumnLayout`（packed backup 就是 Count 行的 chunk）。`RemoveAt` 的 flat/chunked 两半保留（热路径）。
+  - 删除 chunked 平坦实体缓存（4 个字段、generation、锁和全部失效点）以及 `Archetype.GetEntities`/`GetEntityStorageUnsafe`。QueryEnumerator（`MoveNextChunk`）、两种 OrderBy、`World.Destroy(in QueryDescription)`、`WorldClone`、`WorldValidator` 都改为按 chunk 读。
+- **wave 2 Query**（`kb-query-invalidation.md`、`kb-core-ecs.md`）：
+  - 视图失效只看 `Archetype.ChunkCount`（`_archetypeChunkCounts` 最后用 `Volatile.Write` 发布）；`EnsureRefreshed` 开头在 Debug 下断言无借用期结构变更。
+  - 删除 `QueryCache.Create`、`MatchedArchetypes`、`_exact` 重复字段与 `QueryComponentSet` 相等成员；`Matches` 改 private；`GetAdvancedQuery` 改名 `GetOrCreateQueryCache`。公开面删除 `Query.Advanced`、`Query.RefreshCount`、`QueryDescription.RequiredTypes`/`ExcludedTypes`/`AnyTypes`，`IsExact` 改 internal。
+  - `OrderByComponent` 相等键按 `Entity.Id` 排（修两个 `BUG_`），用 pooled `ComponentSortEntry<T>` + `Span.Sort`，重复枚举零分配；删除 `IComparer` 重载、两个 `OrderByComponentDescending` 与 `ComparisonCache`（降序 = 反转 comparison）。`OrderByEntityId` 的缓存改为按数组长度 + fingerprint 校验（删除 `EntityIdSortCache.Count`），未命中时分配，不走 ArrayPool。
+  - `ChunkView.TryGetSpan<T>` 取代公开的 `TryGetComponentIndex<T>` + `UnsafeGetComponentSpanAt<T>`；`GetSpan<T>` 在 Release 两种存储模式都抛 `IndexOutOfRangeException`（flat 原来抛 `ArgumentException`）。
+- **wave 2 其他**：
+  - `World(chunkCapacity)` 改名 `initialArchetypeCapacity`：它只决定新原型预分配的行数，chunk 大小由组件尺寸决定。`MaxChunkCapacity` → `MaxInitialArchetypeCapacity`，错误消息同步改；v5 header 字段的位置和字节不变（`kb-snapshot-persistence.md`）。
+  - 追加型缓冲共用 `ArrayGrowth.EnsureLength`/`NextLength`（倍增、最小长度、`Array.MaxLength` 上限），取代 `CommandStream.EnsureCapacity<T>` 与 `0x7FFFFFC7`/`0x40000000`/maxArray 等常量；精确尺寸缓冲、`FrameDelta`、`FrameLookup` rehash、Archetype 存储刻意不走它（`kb-memory-safety-hardening.md`）。
+  - `RemoveBoxed` 改名 `RemoveComponent`；测试不再用反射钉私有字段名（X59 的 lane 内部分）。
+- **wave 3 测试**（`kb-test-workflow.md`）：
+  - API 哨兵记录公开构造函数（`BUG_PublicApi_surface_records_public_constructors`），baseline 多 8 行 `Constructor:`。
+  - `MiniArch.Tests` 只引用 `src/MiniArch`；随工具一起删除 `ThroughputRunnerTests`、`QueryProfilingRunnerTests`、`ComplexQueryBenchmarkScenarioTests`、`CommandBufferParityTests`、`CommandBufferGamePerfTests`、`IntMathTests`。**接受的覆盖损失**：runner 参数解析、`Isqrt` 抽样检查、CommandBuffer 跨实现 oracle。
+  - Watch 测试合并为 `UserApi/ChangeWatchTests` 与 `UserApi/TransitionWatchTests`（99 → 62 个测试，`BUG_` 名全部保留）；FrameDelta 测试辅助收成一个 `Ops()` 投影；未经 Validate 的超大 id Replay 测试只钉内存安全；`HeroPipeline.Tests` 只剩 pipeline 代码与 `ActionOwnerTests`。
+- **wave 3 工具与文档**（`kb-perf-harnesses.md`、`kb-repo-overview.md`、`kb-throughput-workflow.md`）：
+  - 删除 `tools/perf/PhaseProfile`、`CommandBuffer.Perf`、`Throughput.Perf`、`QueryInvalidation.Perf`、`tests/MiniArch.Benchmarks/SetTrackingBenchmark.cs`、HeroPipeline 的 `PipelineBenchmarkTests`，以及 throughput 的两个 EachSpan workload 和 `IThroughputCase.WarmUp`；`src/MiniArch` 的 IVT 不再授予 HeroComing.Perf、GameTickSim.Perf 与两个已删工具，`SharedInfrastructure` 不再授予 `MiniArch.Tests`。各自的替代工具见 `kb-perf-harnesses.md` "已删除的 harness"。
+  - `miniArch.sln` 收进全部 21 个被跟踪 csproj（含两个 soak，推翻 `kb-lockstep-soak.md` 的"不加进 sln"），`tools/scripts/build.ps1` 发现漏项即失败。
+  - `deadcode.ps1` 重写为无参数单遍扫描、不再需要 ripgrep 和 `/warnaserror` 重建：`Directory.Build.props` 的 IDE0051/IDE0052 已让普通构建对未用 private 成员报错。
+  - 删除 `docs/audits`、`docs/benchmarks` 和 docs 里仓库内无 harness 能复现的数字；15 场景（`FrifloGameScenarios.Perf`）的跨库数字只在 `kb-ecs-comparison.md`。`docs/comparison.md` §1（`CommandBufferGame.Perf` 稳态 vs Friflo）与 §4（`S10Simd.Perf` BDN 矩阵 vs Friflo/Arch）仍各自保存跨库数字。
+  - `.gitignore` 不再隐藏被跟踪文件（删掉匹配 `Directory.Build.props/.targets`、`tools/scripts/*.ps1`、`benchmarks/` 的规则），新增 `profiles/`。
+  - 两个 ValueLab 改用 `CreateEmpty`，wave 1 记下的 CS1501 已修（`3f7b9e5`）。
+- **推翻 2026-10-15 "仍成立但不改"**（wave 1 留给本轮的部分）：`EntityIdSortCache.Count` 与 QueryCache `_exact` 重复已删除。按同一口径（删冗余本身算收益）还删了 `QueryComponentSet` 相等成员、`CommandStream.EnsureCapacity<T>`、maxArray 常量和数组上限魔数（统一为 `ArrayGrowth`）。`QueryComponentSet` 的去重保留，`Count` 因测试使用保留。
+- **明确跳过（含理由）**：
+  - X06 删除顺序版 `ForEachChunk`：所有者决定跳过，它与 `ForEachChunkParallel` 成对。
+  - X36(b) `ComponentStore` Set-apply 循环只缓存 `(arch, colIdx)`、删除 `SetComponentAtFlat`/`GetColumnByteOffset`：这是 Hero Movement 走的 CommandStream Set 热路径，改动会每行多一个分支和一次偏移读取，lane 内不能测性能，留给主会话用 `CommandBufferGame.Perf` 与 Hero 门禁衡量后再定。
+  - X36 合并 `RemoveAt`：结构 Remove/Destroy 热路径，热路径规则不许加分支。
+  - X35(A) 与 X12 的 `FrameDelta.HasEntity`/`EntitySlot.HasValue`：wave 1 已完成。
+  - X28 改名 `GetRecordFast`：wave 1 的 XML 已写明真实合同，改名无收益。
+  - X49 的非追加型尺寸：精确尺寸缓冲、`FrameDelta`（禁改区）、`FrameLookup` rehash、Archetype 存储与段数组、`_destroyRowMarks` 刻意不动。
+  - X59 的其余部分：`QueryBenchmarks` 仍走 internal `QueryCache.GetArchetypeSpan`，改成公开路径会改变测得数字，需要单独测量；其余反射式 scratch 测试不在该发现范围内。
+  - X56 第 2 步：删除 HeroPipeline 的 `Trigger*`/`TurnSerial*` 值类型会平移组件 id，必须配 Hero 门禁单独做。
+  - X54 可选搬迁（runner 搬进 `MiniArch.Benchmarks`、GameTick 场景搬进 GameTickSim）与 X51 可选部分（共享 TransitionRecorder、改名 `ChangeTrackingSnapshotTests`）：没做；`SharedInfrastructure` 现在只服务 `MiniArch.Benchmarks` 与 GameTickSim，两边内容不相交。
+  - X61 的一部分：主 checkout 里未跟踪的 `tools/scripts/add_chunked_asserts.ps1` 没删，因为删除不可撤销，归所有者决定；`tools/scripts/*.ps1` 的忽略规则去掉后它会显示为 untracked。
+  - 提交粒度：存储表示与 OrderBy 一起落在 `3111d75`，因为 `OrderByComponent` 的枚举器必须在删除平坦缓存的同一改动里改为按 chunk 读。
+- **wave 2/3 的 perf A/B（2026-11-30，Release，354f9ad vs 合并后，两轮交替取均值，噪声 ±15–20%）：** Hero Movement 2290→2392（+4%）、Attack 1277→1348（+6%），门禁 2351/1329 通过；FrifloGameScenarios S11 随机访问 11605→13034（+12%）、S13 碎片化查询 27654→30028（+9%）、S3 11162→11708、S5 23450→24337，S1 纯迭代复测两轮持平（17076 vs 16968、19528 vs 19203）；CommandBufferGame 主场景 4231→4458、HeroLight 425k→493k；DestroyMany 稀疏 4/50000 从 2.4 µs、108 B/op 降到 0.4 µs、0 B（删掉平坦实体缓存的收益），批量 Destroy(query) 持平；RollbackState 100k 持平，**1k/3 archetype capture+restore 2.0→2.3 µs**：统一 chunk 拷贝路径后每个 archetype 每次 capture/restore 约多 50 ns 固定开销，随行数摊薄；为它恢复 flat 专用分支等于把删掉的重复实现加回来，接受。所有场景稳态 0 GC。Soak `--sweep 32 --frames 100000` 32/32 PASS，LockstepSoak `--sweep 8 --hosts 4` 8/8 PASS，BulletLockstep slice 2–9 全 PASS。
+- **lane 内验证**（各 lane 的 HEAD，合并后的全量测试与门禁由主会话记录）：wave 2 `07308b4` Release 1171/1171、Debug 1184/1184、HeroPipeline.Tests 7/7，`miniArch.sln` 0 警告；wave 3 `9072cdd` Release 1079、Debug 1094、HeroPipeline.Tests 2，sln 21 个项目 0 警告。两个 lane 都没跑 perf 工具和 Hero 门禁。已知间歇失败 `ParallelQueryAllocationTests` route 2 在 wave 2 出现过一次，单独重跑通过，按 `kb-test-workflow.md` 处理。
+- **仍未修的代码内过时注释**（不在 KB 范围）：`src/MiniArch/Core/EntityRecord.cs` 与 `ArchetypeTests` 的注释仍写 `GetSegmentAndLocal`（现为 `GetChunkAndLocal`）；`V5FormatSentinelTests.cs` 的 "7 rows over two segments" 注释自 wave 1 起就不成立（golden 常量本身正确）。
+- **合并后最终审阅（2026-11-30）**：回归索引见 `kb-code-review-findings.md` "2026-11-30 wave 2/3 合并后的最终审阅"。
+  - 两个真 bug：`OrderByComponent<T>` 因**空**原型缺 `T` 而抛（host 抛、Load 结果或副本不抛），改为只看非空原型；池化的 Submit resolve map 与 Replay placeholder map 每帧按峰值长度填哨兵（早已存在，1M create 刷怪波后 Submit 约 137 µs、Replay 约 448 µs），改为只重置、只读本帧前缀。
+  - 知识库更正：非空 chunk 行数序列是**当前**行数与段容量的纯函数（`GetChunkRowCount`），只有空尾段个数取决于峰值，推翻"只取决于峰值行数"的说法（`kb-chunk-storage.md`、`kb-core-ecs.md`、`kb-architecture-review.md`、`kb-design-rationale.md`、`kb-code-review-findings.md`）；chunked span 批量删除的证据改指 `ChunkedRowMoveTests`（原引用的测试只传 5 个 handle，≤ `SmallDestroyThreshold` 走逐个 Destroy），坑点写进 `kb-test-workflow.md`。
+  - 文档：`docs/examples.md` §4/§4b 的 handler 类型移到顶层语句之后、§19/§22 改用位置式 record（原写法 CS8803 / CS8340 不能编译），§19 不再称 `[StructLayout(LayoutKind.Sequential)]` 为必需（struct 默认即 Sequential），并写明字段图任意位置的 `LayoutKind.Auto` 都被拒；§9 改正 `resolveSlots` 指引（每个 stream 的 placeholder 都从 seq 0 编号，对 peer delta 传 `true` 会把本 stream 的 slot 绑到 peer 的实体并消耗登记），`EntitySlot` XML 与 `docs/api.md` 同步收窄；README 写出两个真实的 `World.Watch` 重载；`docs/api.md` World 表补上构造函数行。
+  - 接受、不改：`OrderByComponent` 每次调用约 88 B（delegate），枚举零分配；`IntMathTests` 等删除的覆盖损失再次被提出，维持 `0acc31e` 的决定。
+
+## 2026-11-30 审阅改写 wave 1：概念唯一收敛（四条 lane 已合并）
+
+- **范围与状态**：`fd302c9..354f9ad`。四条 lane 已合并：`e44f542` STORAGE-CORE、`bca9770` COMMANDSTREAM、`246a62f` QUERY-READ、`759e7eb` PERSISTENCE；之后是审阅跟进 `99cb9fc`（chunk 布局对齐测试）和 `354f9ad`（R04 修复与残留命名）。wave 2（实体存储表示）与 wave 3（测试/工具/文档）不在本条范围，已合并，见上一条 "2026-11-30 审阅改写 wave 2/3"；本条里写的 `ConvertToChunked`、`chunkCapacity` 等名字是当时的名字。
+- **为什么改**：所有者授权一次全量审阅改写。代码简化与概念唯一本身算收益；只要删掉的是冗余表示，就允许破坏公共 API，并在 `CHANGELOG.md` 写 Breaking。真 bug 一律先写失败的 `BUG_` 测试。各设计取舍见 `kb-design-rationale.md` §2.12，回归测试索引见 `kb-code-review-findings.md` "2026-11-30 审阅改写 wave 1"。
+- **STORAGE-CORE**：flat 存储上限为一个段（ctor 夹到 `segCap`，`max(required, 2·cap) > segCap` 即晋升，`ConvertToChunked` 恒出一段），修好大 `chunkCapacity` 首个 Create 的 `OverflowException`，并让 Submit/Replay/Clone/Load 的非空 chunk 布局一致（`kb-chunk-storage.md`）。`TryGetLocation` + `RequireLocation` 成为唯一的存活判定，死实体报错合成一族；`MoveEntity` 合成一个；分配器操作归一个 owner，删除 `_entityIdLock`、`World.ReserveDeferredEntity()`、`_createArchetypeCacheGeneration`、`EntityAccessor.Set`、`Signature` 的 `IEnumerable`（`kb-core-ecs.md`）。
+- **COMMANDSTREAM**：删除 `CreateMany`/`ICreateManyWriter` 与整套 group 机制；id 模式在构造时固定（`new CommandStream(world, deferredEntities: true)`），混合模式变得不可表示；Replay 拒绝 real-id 自回放；删除 `PreScanForCapacity`，Replay 按倍增增长；`Snapshot()` = `new FrameDelta()` + `SnapshotInto`；预算与写出共享 `VisitPendingEntities<TSink>`；Replay 在目标 cell 内解析 Entity 字段；`FromWire`/`HasEntity`/`EntitySlot.HasValue` 删除，`DeltaCount` → `OperationCount`（`kb-command-stream.md`、`kb-deferred-create-design.md`、`kb-memory-safety-hardening.md`）。
+- **QUERY-READ**：`ForEachChunkParallel` 只剩按行分区一条路由（显式推翻 2026-10-10 的"保留原路由边界"，`kb-parallel-query.md`）；`FrameLookup` 键表负载 ≤ 0.5，hint 改为 distinct key 数（`kb-frame-read-models.md`）；值 watch 只剩 `ChangeWatch<TComponent,TValue,THandler>`，与 `TransitionWatch` 共用 `EntityVersionSet`（`kb-change-tracking.md`）；`ComponentBucketQuery` 删除 `TryGet`/`Count`。
+- **PERSISTENCE**：先落 `V5FormatSentinelTests` 字节哨兵，再做依赖它的改动：v5 原型顺序委托给 World 的 `PublishArchetypeSnapshot`；checksum 只保留 `World.Checksum`/`CanonicalChecksum` 两个公开入口；`WorldDiff`/`WorldDigest` 改用 canonical 值语义（删除 `HashBuilder`）；嵌套 `LayoutKind.Auto` 在 Create/Add 处拒绝；validator 每个不变量一个 `ValidationCode`；删除 `WorldStats`/`GetStats`/`ArchetypeInfo`；`CaptureState` payload 按倍增增长（`kb-snapshot-persistence.md`、`kb-ecs-diagnostics.md`）。
+- **推翻 2026-10-15 "仍成立但不改"清单**：本轮把删除死代码/重复代码本身算作收益，不再要求"独立收益证据"。已删除的有：`SetComponentAtTypedNoTrack`；零调用的 `AssertSegIdx`、`GetFlatReservedEntities` 和 `World.GetEntityVersion`；decode 路径的负长度守卫（`ReadVarint` 已保证非负）；`Signature` 的 `IEnumerable`/`CopyToArray`；`ComponentBucketQuery` ctor 手写的 `hasRequired` 循环（改为 `scope.With<T>()`）；`FrameLookup._capacity`。`EntityIdSortCache` 与 `QueryComponentSet` 两项归 wave 2。
+- **"明确禁止的两类"同时改写**：
+  - `FrameDelta.WriteDataUnsafe` 的内层 `Grow` **仍禁止删除**。
+  - `WorldValidator` 的 null/`EntityCount` 检查**已被推翻**：`GetEntities()` 就是 `AsSpan(0, _count)`，`World.Archetypes` 不含 null，所以两者都是恒真式而非 fail-safe，`ArchetypeEntityCount` 与 `arch is null` 已删除。
+  - `WorldSnapshot.BuildCanonicalLayout` **可以改，但字节不能变**：本轮删除了它多余的排序与不可达的重复签名检查，由 `V5FormatSentinelTests` 证明 Save/Checksum/CanonicalChecksum 字节不变。改 v5 字节、checksum 或 FrameDelta wire 格式仍然禁止。
+- **明确跳过（含理由）**：
+  - X01 合并 `Checksum`/`CanonicalChecksum`：二者是两个概念（rollback/lockstep 投影 vs 精确持久化状态），只把 "legacy" 措辞改成投影说法。
+  - X17 重命名 `Snapshot`：`Compile → Snapshot` 是早先有意的改名。
+  - X06 删除顺序版 `ForEachChunk`：它与 `ForEachChunkParallel` 成对；OrderBy 部分归 wave 2。
+  - X15 命名空间迁移：只做文档修正。
+  - P6 进一步精简 `WorldValidator`：`[ThreadStatic]` scratch 是为 soak 每帧 Validate 的分配特意加的；`SlotCollision`/`DuplicateEntityId` 是公开 code，且符合"双向取证"规则，所以保留。只落了 X08 的结果形态。
+  - P8 Load 只解析一遍：收益太窄。值字节必须在注册类型、建好 World 之后才能写入，第二遍无法消除；O(slots) 数组只会挪个位置；`SnapshotReader` 也没有 seek。
+  - C8 只做一半：只统一了 pending 实体遍历（`BudgetSink`/`WriterSink`）。store 级 `AccumulateDeltaBudget`/`EmitToDelta` 和 Destroy 循环仍是两边各写一份直接循环：统一它们要在另一 lane 的区域旁加"非泛型虚方法转发到泛型实现"，循环本身漂移风险低，而且 lane 内测不了性能。
+  - Q5 把 watch 绑定到 World：不做。保持不绑定，克隆/加载后的跨 World Diff 仍然有效；只补 XML 说明。
+  - C3/C4 已被 X00（整体删除 CreateMany）/X04（构造时固定模式）取代。
+- **所有者覆盖（2026-11-30，lane 启动后）**：`ComponentSchema.Export`/`Import` 及其用到的 codec 成员**保留**（X07 取消）。PERSISTENCE lane 的删除 `485e6fe` 已由 `eb9b703` 完整还原。
+- **性能 A/B**（base `fd302c9` vs 合并后，Release，交替轮次，安静机器）。**轮间噪声 ±15–20%**，只认交替轮次中一致的差异：
+  - Hero：Movement 均值 ~2023 → ~2107、Attack ~1105 → ~1143 轮/s，无退化；R04 修复后单轮门禁 Movement 2403 / Attack 1360（阈值 1642/997）。
+  - `FrifloGameScenarios.Perf` 新增 S16-ParallelSkew：MiniArch 约 7.3k → 约 4×（按行分区）；S14 在噪声内不变，两者均 0 B 分配。
+  - CommandBufferGame.Perf：MiniArch 相对 Friflo +6–14%。
+  - GameTickSim Watch 场景：+5–48%。较早一次读数偏慢，是因为并发跑着审阅 workflow，安静重跑无退化。
+  - `RollbackState.Perf`（7 次取最小，µs）：steady 100k capture+restore 200.4 → 172.9；回滚 + placeholder Replay（64 creates）10.5 → 6.8（另一次安静运行 9.9 → 5.6，Replay 不再 PreScan）；flat 60k 峰值 53.7 → 65.4、chunked 400k 峰值 429 → 471，都在噪声带内，安静重跑持平；全场景 0 分配。
+  - `DestroyMany.Perf`：持平。
+- **审阅发现的回归 R04（已在 `354f9ad` 修复）**：X03 让 `Snapshot()` 经由 `SnapshotInto` 预分配之后，复用的 `SnapshotInto` 目标每逢帧变大都会按精确 hint 重新分配。现在 `FrameDelta.EnsureCapacity` 与 `Grow` 共用倍增的 `Reallocate`（`BUG_reused_SnapshotInto_target_grows_geometrically`）。同一提交还修了在 `ProcessorCount == 1` 时失败的并行测试（R07）：回调次数改按行分区规则推导，见 `kb-test-workflow.md`。
+- **已知间歇失败**：`ParallelQueryAllocationTests` route 2 零分配用例偶发数百字节分配（delegate 与 struct 两种变体都见过，基线同样复现）。**所有者 2026-11-30 决定不调查**，处理规则见 `kb-test-workflow.md`。另有既有构建失败：`tools/perf/ManagedEntityMap.ValueLab` 调用不存在的无参 `World.Create()`（CS1501，`fd302c9` 时已存在），本轮未碰（wave 3 `3f7b9e5` 已修，两个 ValueLab 都改用 `CreateEmpty`）。
+- **知识库**：本次同步了当前状态页、`kb-code-review-findings.md`（新增 BUG/契约行、退役与改名行、非 bug 行）和 `CHANGELOG.md` Unreleased（Breaking 在前）。仍有代码内的过时 XML（`ValueCodec` 仍把嵌套 Auto 列为可存不可编码，`WorldStateSnapshot` 仍让人用 `WorldSnapshot` 算 checksum，`NextEntityVersion` 的调用顺序说明）需要在代码 lane 里修。
+
+## 2026-11-30 审阅收尾：概念唯一与死分支清理
+
+- **段内行数改为派生**：`Archetype.Segment` 删除 `Count`，`GetSegmentCount(i) = clamp(_count − i·segCap, 0, segCap)`；`AllocateRows` 的首个非满段扫描、`Capacity` 的逐段求和变为 O(1)；DEBUG 断言收窄为"段容量等长 + 段覆盖 `_count`"，错位状态（如 `seg0=5, seg1=3`）已无法表示。见 `kb-chunk-storage.md` §3.6。
+- **破坏性 API 变更**：删除与 `World.Destroy(in QueryDescription)` 同实现的 `World.Clear(in QueryDescription)`（AGENTS.md "概念唯一"）。测试改为与逐个 Destroy 的 oracle 对照；`DestroyMany.Perf` 删除 Clear 对照段；`PublicApiBaseline.txt`、`docs/api.md`、`CHANGELOG.md` 同步。
+- **内部冗余合并**：删除 `EntityInfo`（与 `EntityRecord` 同字段），`TryGetAliveRecord` 并入 `TryGetLocation(Entity, out EntityRecord)`。
+- **死分支**：component store 的 placeholder 句柄分支、`CommandStream.Clear` 的 cancelled `TryReleaseReserved`、`PrepareStores` 的不短路 `&=` 均删除/改写；结论见 `kb-code-review-findings.md` 非 bug 表。
+- **文档**：`EntityAccessor` XML 改指 `World.Access()`，删去 Watch 重构前的"旧值追踪"说明；`SubmitAndSnapshotAsync`/`IntoAsync` XML 写明"下一次调用前先 await，否则新建一整套 `FrozenState`"。
+- **新登记风险**：`ParallelQueryAllocationTests` route 2 delegate 偶发 776 B，基线 `eba36f0` 同样 5/15 失败，与本轮无关；见 `kb-code-review-findings.md` "当前未修风险"。
+- 验证：MiniArch.Tests Release 1137 / Debug 1152、HeroPipeline.Tests 7 全过（Release 首轮的一次失败即上条已登记的间歇失败，重跑通过）；Hero 门禁两轮 Movement 1726.7 / 2259.9、Attack 1216.5 / 1105.7（阈值 1642/997，两项反向摆动 ±15–20%，属机器噪声），内存 OK；`RollbackState.Perf` 全场景 0 B/frame（chunked peak 400k capture 214.5 µs，与上轮同量级）；`DestroyMany.Perf` 退出 0，query 两场景 12.85× / 9.55×；BulletLockstep slice 2–9 全 PASS。
+
+## 2026-11-30 回滚路径修复：只拷活行 + 稳态零 GC
+
+- 落地同日审阅中回滚路径的四项：`CaptureState` 只拷活行（flat/chunked 统一为一种 packed backup，删除 chunked 专用 backup 字段、`SourceCapacity`、`Archetype.TotalDataBytes/CopyDataTo/SetCount/GetSegmentRef/RebuildFlatEntities/ColumnByteOffsets`）；backup entry 按原型固定编号（修原型空/非空切换时的分配）；`RestoreState` 保留 placeholder map 数组（修回滚后 Replay 分配）；`RestoreState` 不再 O(slot) 重算 reserved。
+- 新增 `tools/perf/RollbackState.Perf`（耗时 + 稳态分配门），因为 Hero 门禁与 soak 都不调用 Capture/Restore。改前→改后与门禁数据见 `kb-design-rationale.md` §4、`kb-perf-harnesses.md`。
+- 验证：MiniArch.Tests Release 1137 / Debug 1152 全过，HeroPipeline.Tests 7 全过；Hero 门禁 Movement 2171.0 / Attack 1247.0（阈值 1642/997），内存 OK；BulletLockstep slice 3（回滚）/7（chunked）/9（Clone+回滚）PASS。回归测试见 `kb-code-review-findings.md` 2026-11-30 条。
+
+## 2026-11-30 设计/核心代码优化审阅（只读，`src/` 未改）
+
+- 范围：存储/Query/生命周期（主会话通读），CommandStream 与 FrameDelta/Snapshot/回滚（两个并行子审阅）。所有结论先核对 `kb-design-rationale.md` §2/§3 与 2026-10-15 "仍成立但不改"清单，已裁决项不重复。
+- **推翻一条旧判断**：§3.13 的"`CaptureState` 整块 memcpy 已接近最优"隐含"拷贝量 ≈ 活数据"，实测为按容量拷贝（含 chunked 尾部空段），已在原文加注。
+- **新增未修风险**：回滚路径两处违反稳态零 GC（Capture 在原型空/非空切换时分配；Restore 丢弃 placeholder map 致下一次 Replay 分配），见 `kb-code-review-findings.md` "当前未修风险"。
+- **新增非 bug / 可删项**：Restore 的 reserved 重算、store 的 placeholder 句柄分支、`Clear` 的 cancelled release，见同页非 bug 表。
+- **存储不变量精确化**：`kb-chunk-storage.md` §3.6 补"`seg[i].Count == clamp(_count − i·segCap, 0, segCap)`"，现有 DEBUG 断言比它弱。
+- 有测量证据的优化候选汇总在 `kb-design-rationale.md` §4；实施任一项都要跑 Hero 门禁并另补 rollback/checksum/chunked-query 基准（`tools/perf` 目前没有 CaptureState 基准）。
 
 ## 2026-11-17 知识库维护：三组并行审计后的校准
 
@@ -23,6 +159,8 @@ updated: 2026-11-17
 - 维护规则：proof / roadmap 类页面优先写符号名，不把行号当长期事实；只有改动 `src/MiniArch` 或 `tests/HeroPipeline.Tests` 才需要重跑 `HeroComing.Perf --check-baseline`。
 
 ## 2026-10-15 简化审计在扁平化后重推导：核心代码保持原样
+
+> **2026-11-30 已被部分推翻**：下文"仍成立但不改"清单与 `WorldValidator` null/`EntityCount` 禁令已被推翻，`BuildCanonicalLayout` 改为"可改但字节不能变"；`WriteDataUnsafe` 内层 `Grow` 仍禁止删除。见 §2026-11-30 审阅改写 wave 1；清单里的 `EntityIdSortCache.Count`/`_exact` 由 wave 2/3 删除。
 
 - 2026-08-28 审计（`review/repo-simplify-20260828`）的 Runtime 与“派生状态”部分**在扁平化（393ca72）与 query cache 收敛（69d6eda）之后不能照搬**：它改的 `CommandStreamCore.*` 等文件已改名/拆分。逐项重推后只落地仓库外围与测试侧，`src/MiniArch` 未动。
 - 已落地（非核心，`b9005b4`/`f06d0f1`）：24 个 csproj 的 `TargetFramework`/`ImplicitUsings`/`Nullable` 改由 `Directory.Build.props` 单点提供（`-t:Rebuild` 产物逐字节相同，0 IL 差异，免门禁）；`miniArch.sln` 删除重复 `perf` solution folder；`PublicApiSentinelTests` 删除 338 行内嵌 baseline（文件缺失改为显式失败，已用“破坏 baseline→失败”反向验证）；删零调用 `TestPipelineQueries.cs`、`IntSlotPorts.Empty`、`HexGeometry.Directions`。

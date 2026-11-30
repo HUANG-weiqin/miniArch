@@ -1,6 +1,3 @@
-using MiniArch.Core;
-using MiniQueryCache = MiniArch.Core.QueryCache;
-
 namespace MiniArchTests.Core;
 
 public sealed class IntegrationTests
@@ -19,20 +16,25 @@ public sealed class IntegrationTests
         world.Set(entity, new Position(9, 9));
         world.Remove<Velocity>(entity);
 
-        var positionId = ComponentRegistry.Shared.GetOrCreate<Position>();
-        var description = new QueryDescription().With<Position>();
-        var query = MiniQueryCache.Create(world, in description);
+        Assert.True(world.Has<Position>(entity));
+        Assert.False(world.Has<Velocity>(entity));
+        Assert.Equal(new Position(9, 9), world.Get<Position>(entity));
 
-        Assert.True(world.TryGetLocation(entity, out var location));
-        Assert.Equal(1, location.Archetype.Signature.Count);
-        Assert.Contains(positionId, location.Archetype.Signature);
+        var matched = new List<Entity>();
+        foreach (var e in world.Query(new QueryDescription().With<Position>()))
+            matched.Add(e);
+        Assert.Equal(new[] { entity }, matched);
 
-        Assert.Equal(2, query.MatchedArchetypes.Count);
-        // Both matching archetypes contribute a chunk (one empty, one with 1 entity).
-        Assert.Single(query.MatchedArchetypes, c => c.EntityCount == 1);
-
-        Assert.Equal(entity, location.Archetype.GetEntity(location.RowIndex));
-        Assert.Equal(new Position(9, 9), location.Archetype.GetComponentAt<Position>(location.Archetype.GetComponentIndex(positionId), location.RowIndex));
+        // The {Position, Velocity} archetype the entity left also matches, empty.
+        var chunks = world.Query(new QueryDescription().With<Position>()).GetChunks();
+        var nonEmpty = 0;
+        foreach (var chunk in chunks)
+        {
+            if (chunk.Count == 0)
+                continue;
+            nonEmpty++;
+            Assert.Equal(new Position(9, 9), chunk.GetSpan<Position>()[0]);
+        }
+        Assert.Equal(1, nonEmpty);
     }
 }
-

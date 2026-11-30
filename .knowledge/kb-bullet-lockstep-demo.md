@@ -2,7 +2,7 @@
 title: BulletLockstep Demo — 多 host 弹幕游戏集成测试
 module: samples.BulletLockstep.Demo
 description: 真实弹幕场景的 placeholder lockstep、archetype 迁移、chunked storage、持久化与回滚集成用法；旧层级 slice 记录仅供追溯。
-updated: 2026-10-10
+updated: 2026-11-30
 ---
 
 # BulletLockstep Demo — 多 host 弹幕游戏集成测试
@@ -22,8 +22,8 @@ updated: 2026-10-10
 
 | 拓扑 | Slice | 库能力 |
 |---|---|---|
-| **P2P placeholder lockstep** | 2-7, 9 | `DeferredEntities=true`，每 host 独立 World + 独立 id allocator，placeholder delta 交换 |
-| **Authority + Mirror** | 8 | `DeferredEntities=false`，1 个权威 host 用 `SubmitAndSnapshotAsync`，M 个 mirror replay real-id delta |
+| **P2P placeholder lockstep** | 2-7, 9 | `new CommandStream(world, deferredEntities: true)`，每 host 独立 World + 独立 id allocator，placeholder delta 交换 |
+| **Authority + Mirror** | 8 | 默认 real-id 模式（`deferredEntities: false`），1 个权威 host 用 `SubmitAndSnapshotAsync`，M 个 mirror replay real-id delta |
 
 ### 每帧时序（P2P 模式）
 

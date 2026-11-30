@@ -93,7 +93,7 @@ public sealed class FrameLookupTests
     }
 
     [Fact]
-    public void BUG_full_lookup_missing_key_returns_empty_span()
+    public void BUG_key_capacity_lookup_missing_key_returns_empty_span()
     {
         using var world = new World();
         var query = new QueryDescription().With<GridCell>();
@@ -171,12 +171,13 @@ public sealed class FrameLookupTests
     }
 
     [Fact]
-    public void BUG_full_lookup_accepts_additional_rows_for_existing_key()
+    public void BUG_key_capacity_lookup_accepts_additional_rows_for_existing_key()
     {
         using var world = new World();
         var query = new QueryDescription().With<GridCell>();
 
-        // Fill all 16 key slots with distinct keys.
+        // Fill the key capacity (16 distinct keys; the table keeps half its
+        // slots empty, so probes for absent keys stop at an empty slot).
         for (var i = 0; i < 16; i++)
             world.Create(new GridCell(i, 0));
 
@@ -189,7 +190,7 @@ public sealed class FrameLookupTests
         for (var i = 0; i < 5; i++)
             world.Create(new GridCell(i, 0));
 
-        // Old code rejected at distinctKeys >= _capacity BEFORE probing the
+        // Old code rejected at the key-capacity limit BEFORE probing the
         // existing key. Fixed code probes first and returns the existing slot.
         Assert.True(lookup.TryBuild(world, query, new CellKeySelector()));
         Assert.Equal(16, lookup.KeyCount);       // same 16 distinct keys
@@ -207,18 +208,18 @@ public sealed class FrameLookupTests
     {
         using var world = new World();
         var query = new QueryDescription().With<GridCell>();
-        world.Create(new GridCell(16, 0));
+        world.Create(new GridCell(32, 0));
 
         var lookup = new FrameLookup<int>();
         lookup.Build(world, query, new XKeySelector());
-        Assert.Equal(1, lookup[16].Length);
+        Assert.Equal(1, lookup[32].Length);
 
-        // Hash 16 moves from slot 0 (mask 15) to slot 16 (mask 31).
+        // Room for 32 keys doubles the default 32-slot table: hash 32 moves from slot 0 to slot 32.
         lookup.EnsureCapacity(32, 0);
 
         Assert.Equal(1, lookup.KeyCount);
         Assert.Equal(1, lookup.RowCount);
-        Assert.Equal(1, lookup[16].Length);
+        Assert.Equal(1, lookup[32].Length);
     }
 
     private struct CountingSelector : IFrameKeySelector<int>
@@ -294,7 +295,7 @@ public sealed class FrameLookupTests
 
     [Theory]
     [InlineData(-1, 0)]
-    [InlineData((1 << 30) + 1, 0)]
+    [InlineData((1 << 29) + 1, 0)]
     [InlineData(0, -1)]
     [InlineData(0, (1 << 30) + 1)]
     public void BUG_constructor_rejects_invalid_capacity(int keyCapacity, int rowCapacity)
@@ -305,7 +306,7 @@ public sealed class FrameLookupTests
 
     [Theory]
     [InlineData(-1, 0)]
-    [InlineData((1 << 30) + 1, 0)]
+    [InlineData((1 << 29) + 1, 0)]
     [InlineData(0, -1)]
     [InlineData(0, (1 << 30) + 1)]
     public void BUG_EnsureCapacity_rejects_invalid_capacity(int keyCapacity, int rowCapacity)
@@ -313,5 +314,82 @@ public sealed class FrameLookupTests
         var lookup = new FrameLookup<(int, int)>();
         Assert.Throws<ArgumentOutOfRangeException>(
             () => lookup.EnsureCapacity(keyCapacity, rowCapacity));
+    }
+
+    private readonly struct ProbeKey(int value) : IEquatable<ProbeKey>
+    {
+        [ThreadStatic] public static int EqualsCalls;
+        public int Value { get; } = value;
+
+        public bool Equals(ProbeKey other)
+        {
+            EqualsCalls++;
+            return Value == other.Value;
+        }
+
+        public override bool Equals(object? obj) => obj is ProbeKey other && Equals(other);
+        public override int GetHashCode() => Value;
+    }
+
+    private readonly struct ProbeKeySelector : IFrameKeySelector<ProbeKey>
+    {
+        public ProbeKey Select(Entity entity, ReadOnlySpan<ChunkView> chunks, int ci, int ri)
+            => new(chunks[ci].GetSpan<GridCell>()[ri].X);
+    }
+
+    [Fact]
+    public void Absent_key_lookup_after_an_exact_key_hint_does_not_probe_every_key()
+    {
+        using var world = new World();
+        var query = new QueryDescription().With<GridCell>();
+        for (var i = 0; i < 16; i++)
+            world.Create(new GridCell(i, 0));
+
+        var lookup = new FrameLookup<ProbeKey>(initialKeyCapacity: 16, initialRowCapacity: 16);
+        Assert.True(lookup.TryBuild(world, query, new ProbeKeySelector()));
+        Assert.Equal(16, lookup.KeyCount);
+
+        ProbeKey.EqualsCalls = 0;
+        Assert.Equal(0, lookup[new ProbeKey(16)].Length);
+        Assert.True(ProbeKey.EqualsCalls < lookup.KeyCount,
+            $"An absent key compared against {ProbeKey.EqualsCalls} of {lookup.KeyCount} keys.");
+    }
+
+    [Fact]
+    public void Default_build_over_many_rows_with_few_keys_keeps_the_key_table_small()
+    {
+        using var world = new World();
+        var query = new QueryDescription().With<GridCell>();
+        for (var i = 0; i < 20_000; i++)
+            world.Create(new GridCell(i % 4, 0));
+
+        var lookup = new FrameLookup<int>();
+        lookup.Build(world, query, new XKeySelector());
+
+        Assert.Equal(4, lookup.KeyCount);
+        Assert.Equal(20_000, lookup.RowCount);
+        var keys = (Array)lookup.GetType().GetField(
+            "_keys",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(lookup)!;
+        Assert.True(keys.Length <= 32, $"Key table grew to {keys.Length} slots for 4 keys.");
+    }
+
+    [Fact]
+    public void Build_grows_the_key_table_until_keys_fit()
+    {
+        using var world = new World();
+        var query = new QueryDescription().With<GridCell>();
+        for (var i = 0; i < 1_000; i++)
+            world.Create(new GridCell(i, 0));
+
+        var lookup = new FrameLookup<int>();
+        Assert.False(lookup.TryBuild(world, query, new XKeySelector()));
+        lookup.Build(world, query, new XKeySelector());
+
+        Assert.Equal(1_000, lookup.KeyCount);
+        Assert.Equal(1_000, lookup.RowCount);
+        for (var i = 0; i < 1_000; i++)
+            Assert.Equal(1, lookup[i].Length);
+        Assert.Equal(0, lookup[1_000].Length);
     }
 }

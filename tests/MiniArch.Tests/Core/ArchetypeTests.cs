@@ -5,6 +5,10 @@ namespace MiniArchTests.Core;
 
 public sealed class ArchetypeTests
 {
+    // Records for the standalone archetypes below (entity ids stay under 16384);
+    // RemoveAt updates the moved entity's row here.
+    private readonly EntityRecord[] _records = new EntityRecord[16_384];
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
@@ -82,9 +86,9 @@ public sealed class ArchetypeTests
         var row3 = archetype.AddEntity(third);
         archetype.SetComponentAtTyped(0, row3, new Position(3, 3));
 
-        var moved = archetype.RemoveAt(1, out var movedEntity);
+        var movedEntity = archetype.RemoveAt(1, _records);
 
-        Assert.True(moved);
+        Assert.True(movedEntity.IsValid);
         Assert.Equal(third, movedEntity);
         Assert.Equal(third, archetype.GetEntity(1));
         Assert.Equal(new Position(3, 3), archetype.GetFlatComponentSpan<Position>(position)[1]);
@@ -102,10 +106,10 @@ public sealed class ArchetypeTests
 
         Assert.Equal(4, archetype.EntityCount);
 
-        archetype.RemoveAt(0, out _);
-        archetype.RemoveAt(0, out _);
-        archetype.RemoveAt(0, out _);
-        archetype.RemoveAt(0, out _);
+        archetype.RemoveAt(0, _records);
+        archetype.RemoveAt(0, _records);
+        archetype.RemoveAt(0, _records);
+        archetype.RemoveAt(0, _records);
 
         Assert.Equal(0, archetype.EntityCount);
 
@@ -138,6 +142,34 @@ public sealed class ArchetypeTests
         Assert.True(world.TryGetLocation(entity, out var secondLocation));
 
         Assert.Same(firstLocation.Archetype, secondLocation.Archetype);
+    }
+
+    [Fact]
+    public void First_add_or_remove_caches_the_edge_in_both_directions()
+    {
+        var world = new World();
+        var added = world.CreateEmpty();
+        Assert.True(world.TryGetLocation(added, out var empty));
+        world.Add(added, new Health(1));
+        Assert.True(world.TryGetLocation(added, out var withHealth));
+        var health = Component<Health>.ComponentType;
+
+        Assert.True(empty.Archetype!.TryGetAddDestination(health, out var addDestination));
+        Assert.Same(withHealth.Archetype, addDestination);
+        Assert.True(withHealth.Archetype!.TryGetRemoveDestination(health, out var removeDestination));
+        Assert.Same(empty.Archetype, removeDestination);
+
+        // The remove direction creates the edge the same way.
+        var removed = world.Create(new Position(1, 1), new Velocity(2, 2));
+        Assert.True(world.TryGetLocation(removed, out var both));
+        world.Remove<Velocity>(removed);
+        Assert.True(world.TryGetLocation(removed, out var positionOnly));
+        var velocity = Component<Velocity>.ComponentType;
+
+        Assert.True(both.Archetype!.TryGetRemoveDestination(velocity, out removeDestination));
+        Assert.Same(positionOnly.Archetype, removeDestination);
+        Assert.True(positionOnly.Archetype!.TryGetAddDestination(velocity, out addDestination));
+        Assert.Same(both.Archetype, addDestination);
     }
 
     [Fact]
@@ -197,8 +229,8 @@ public sealed class ArchetypeTests
         var r3 = archetype.AddEntity(new Entity(3, 1));
         archetype.SetComponentAtTyped(0, r3, new Position(3, 3));
 
-        var moved = archetype.RemoveAt(r1, out var movedEntity);
-        Assert.True(moved);
+        var movedEntity = archetype.RemoveAt(r1, _records);
+        Assert.True(movedEntity.IsValid);
         Assert.Equal(new Entity(3, 1), movedEntity);
         Assert.Equal(new Entity(3, 1), archetype.GetEntity(0));
         Assert.Equal(new Position(3, 3), archetype.GetComponentAt<Position>(0, 0));
@@ -220,8 +252,8 @@ public sealed class ArchetypeTests
         var r3 = archetype.AddEntity(new Entity(3, 1));
         archetype.SetComponentAtTyped(0, r3, new Position(30, 30));
 
-        var moved = archetype.RemoveAt(r1, out var movedEntity);
-        Assert.True(moved);
+        var movedEntity = archetype.RemoveAt(r1, _records);
+        Assert.True(movedEntity.IsValid);
         Assert.Equal(new Entity(3, 1), movedEntity);
         Assert.Equal(2, archetype.EntityCount);
     }
@@ -252,15 +284,15 @@ public sealed class ArchetypeTests
     [Fact]
     public void Chunked_mode_works_with_world_operations()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
         var description = new QueryDescription().With<Position>();
         var entities = new Entity[150];
         for (var i = 0; i < 150; i++)
             entities[i] = world.Create(new Position(i, i));
 
         // Force chunked — Position segCap=262144, 150 entities never promote naturally
-        var coreQuery = MiniQueryCache.Create(world, in description);
-        var arch = Assert.Single(coreQuery.MatchedArchetypes);
+        var coreQuery = world.GetOrCreateQueryCache(in description);
+        var arch = Assert.Single(coreQuery.GetArchetypeSpan().ToArray());
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
 
@@ -300,14 +332,14 @@ public sealed class ArchetypeTests
     [Fact]
     public void Chunked_mode_queries_return_correct_data()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
         for (var i = 0; i < 200; i++)
             world.Create(new Position(i, i), new Velocity(i * 2, i * 2));
 
         // Force chunked — Position+Velocity segCap=131072, 200 entities never promote
         var description = new QueryDescription().With<Position>().With<Velocity>();
-        var coreQuery = MiniQueryCache.Create(world, in description);
-        var arch = Assert.Single(coreQuery.MatchedArchetypes);
+        var coreQuery = world.GetOrCreateQueryCache(in description);
+        var arch = Assert.Single(coreQuery.GetArchetypeSpan().ToArray());
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
 
@@ -358,8 +390,8 @@ public sealed class ArchetypeTests
         Assert.Equal(110, archetype.EntityCount);
 
         // Remove row 1 (first segment, not last segment) → triggers cross-segment swap
-        var moved = archetype.RemoveAt(1, out var movedEntity);
-        Assert.True(moved);
+        var movedEntity = archetype.RemoveAt(1, _records);
+        Assert.True(movedEntity.IsValid);
         Assert.Equal(new Entity(209, 1), movedEntity);
         Assert.Equal(109, archetype.EntityCount);
 
@@ -401,7 +433,7 @@ public sealed class ArchetypeTests
         }
 
         // Cross-segment remove from first segment
-        archetype.RemoveAt(3, out var movedEntity);
+        var movedEntity = archetype.RemoveAt(3, _records);
         Assert.Equal(54, archetype.EntityCount);
 
         // Both component columns should reflect the moved entity
@@ -428,12 +460,12 @@ public sealed class ArchetypeTests
     [Fact]
     public void Chunked_mode_query_refreshes_after_segment_growth()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
         var entity = world.Create(new Position(1, 1));
 
         // Get the archetype and force it chunked, then add a segment
         Assert.True(world.TryGetLocation(entity, out var info));
-        var arch = info.Archetype;
+        var arch = info.Archetype!;
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
 
@@ -493,10 +525,10 @@ public sealed class ArchetypeTests
     [Fact]
     public void Chunked_mode_get_chunks_returns_one_view_per_segment()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
         var entity = world.Create(new Position(1, 1));
         Assert.True(world.TryGetLocation(entity, out var info));
-        var arch = info.Archetype;
+        var arch = info.Archetype!;
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
 
@@ -531,10 +563,10 @@ public sealed class ArchetypeTests
     [Fact]
     public void Chunked_mode_query_enumerates_all_entities()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
         var entity = world.Create(new Position(1, 1));
         Assert.True(world.TryGetLocation(entity, out var info));
-        var arch = info.Archetype;
+        var arch = info.Archetype!;
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
 
@@ -580,7 +612,7 @@ public sealed class ArchetypeTests
         archetype.ForceChunkedForTesting();
         Assert.True(archetype.IsChunked);
         Assert.Equal(1, archetype.EntityCount);
-        Assert.Equal(1, archetype.SegmentCount);
+        Assert.Equal(1, archetype.ChunkCount);
 
         // Position = 8 bytes, segment capacity = 2MB / 8 = 262144
         // Different component sizes produce different segment capacities
@@ -602,17 +634,17 @@ public sealed class ArchetypeTests
             var row = archetype.AddEntity(new Entity(i + 1, 1));
             archetype.SetComponentAtTyped(0, row, new Position(i, i));
         }
-        Assert.Equal(1, archetype.SegmentCount);
+        Assert.Equal(1, archetype.ChunkCount);
 
         // EnsureCapacity with a large value — GrowChunked creates trailing empty segments
         archetype.EnsureCapacity(archetype.Capacity + 10000);
-        Assert.True(archetype.SegmentCount > 1,
+        Assert.True(archetype.ChunkCount > 1,
             "EnsureCapacity should have created additional segments");
 
         // Last segment is empty (no entities added to it yet)
         // Now remove from the first segment — must find the last NON-empty segment
-        var moved = archetype.RemoveAt(0, out var movedEntity);
-        Assert.True(moved);
+        var movedEntity = archetype.RemoveAt(0, _records);
+        Assert.True(movedEntity.IsValid);
         Assert.Equal(new Entity(5, 1), movedEntity);
         Assert.Equal(4, archetype.EntityCount);
 
@@ -639,21 +671,21 @@ public sealed class ArchetypeTests
         archetype.EnsureCapacity(archetype.Capacity + 10000);
 
         // Remove the only entity — last entity globally, trailing empty segments exist
-        var moved = archetype.RemoveAt(0, out var movedEntity);
-        Assert.False(moved);
+        var movedEntity = archetype.RemoveAt(0, _records);
+        Assert.False(movedEntity.IsValid);
         Assert.Equal(default, movedEntity);
         Assert.Equal(0, archetype.EntityCount);
     }
 
-    // BUG: ReserveRows deadlocks when EnsureCapacity promotes a fresh archetype
-    // to chunked and GrowChunked creates multiple empty tail segments.
+    // BUG: ReserveRows deadlocked when EnsureCapacity promoted a fresh archetype
+    // to chunked and GrowChunked created multiple empty tail segments.
     //
-    // Trigger: capacity: 4096 + Component1024 (segCap = 2048).
+    // Trigger at the time: capacity: 4096 + Component1024 (segCap = 2048).
     //   _capacity * 2 (8192) > _segmentCapacity (2048) → first EnsureCapacity
-    //   inside ReserveRows takes the promotion branch:
-    //     1. ConvertToChunked general path creates 1 segment (Count=0).
+    //   inside ReserveRows took the promotion branch:
+    //     1. ConvertToChunked general path created 1 segment (Count=0).
     //     2. requiredCapacity (5000) > Capacity (2048) → GrowChunked(5000)
-    //        creates 3 more empty segments → 4 segments, ALL empty.
+    //        created 3 more empty segments → 4 segments, ALL empty.
     //   ReserveRows' chunked loop then fills ONLY the last segment
     //   (lastSegIdx = _segmentCount - 1 = 3). After filling seg[3] (2048 rows),
     //   remaining = 2952, but seg[3] is full and seg[0..2] are empty. The loop
@@ -707,67 +739,62 @@ public sealed class ArchetypeTests
         public fixed byte Pad[1020];
     }
 
-    // BUG: when non-chunked _capacity > _segmentCapacity at promotion time,
-    // ConvertToChunked wrapped the oversized flat buffer as segment[0].
-    // GetSegmentAndLocal then mapped globalRow >= _segmentCapacity to
-    // non-existent segments, returning zero / corrupt data.
-    //
-    // Path A: constructor capacity overshoots segment capacity.
+    // BUG: the constructor took its capacity unclamped, so a capacity above one
+    // segment produced an oversized flat buffer (which once also corrupted the
+    // row mapping when promoted). Flat capacity is now at most one segment and
+    // rows past it promote to chunked storage with correct row mapping.
     [Fact]
-    public void BUG_capacity_above_segment_capacity_corrupts_row_mapping_on_promote()
+    public void BUG_constructor_capacity_is_clamped_to_one_segment_and_rows_map_after_promotion()
     {
         var registry = new ComponentRegistry();
         var comp = registry.GetOrCreate<Component1024>();
         var archetype = new Archetype(new Signature(comp), [typeof(Component1024)], capacity: 4096);
+        Assert.False(archetype.IsChunked);
+        Assert.Equal(archetype.SegmentCapacity, archetype.Capacity);
 
         for (var i = 0; i < 3000; i++)
         {
             archetype.AddEntity(new Entity(i + 1, 1));
             archetype.SetComponentAtTyped(0, i, new Component1024 { Value = i + 100 });
         }
-        Assert.False(archetype.IsChunked);
-
-        archetype.ForceChunkedForTesting();
         Assert.True(archetype.IsChunked);
+        Assert.Equal(2, archetype.ChunkCount);
 
-        // Rows >= 2048 must land in segment[1] with correct, rebased data.
+        // Rows >= 2048 land in segment[1] with the data written to them.
         Assert.Equal(2148, archetype.GetComponentAt<Component1024>(0, 2048).Value);
         Assert.Equal(3099, archetype.GetComponentAt<Component1024>(0, 2999).Value);
     }
 
-    // BUG path B: EnsureCapacity doubling branch (newCapacity = max(required,
-    // _capacity*2)) can inflate _capacity past _segmentCapacity via a bulk
-    // ReserveRows, leaving an oversized flat buffer that corrupts on promote.
+    // BUG: a bulk AllocateRows above one segment grew the flat buffer to the
+    // requested size (EnsureCapacity took max(required, 2 * capacity) with no
+    // cap); the next growth then copied every row into segments. Bulk
+    // allocation now promotes directly to the segments it needs.
     [Fact]
-    public void BUG_bulk_reserve_above_segment_capacity_corrupts_row_mapping_on_promote()
+    public void BUG_bulk_allocate_above_segment_capacity_promotes_instead_of_growing_flat()
     {
         var registry = new ComponentRegistry();
         var comp = registry.GetOrCreate<Component1024>();
         var archetype = new Archetype(new Signature(comp), [typeof(Component1024)], capacity: 4);
 
-        // Bulk reserve overshoots: EnsureCapacity(3000) → newCapacity=3000.
         archetype.AllocateRows(3000);
+        Assert.True(archetype.IsChunked);
+        Assert.Equal(2, archetype.ChunkCount);
 
         for (var i = 0; i < 3000; i++)
         {
             archetype.WriteEntityAt(i, new Entity(i + 1, 1));
             archetype.SetComponentAtTyped(0, i, new Component1024 { Value = i + 100 });
         }
-        Assert.False(archetype.IsChunked);
-
-        archetype.ForceChunkedForTesting();
-        Assert.True(archetype.IsChunked);
 
         Assert.Equal(2148, archetype.GetComponentAt<Component1024>(0, 2048).Value);
         Assert.Equal(3099, archetype.GetComponentAt<Component1024>(0, 2999).Value);
     }
 
-    // Regression: multi-column offset rebasing during oversized-capacity
-    // promotion. Column byte offsets differ between the flat layout (based on
-    // _capacity) and the segment layout (based on _segmentCapacity). Each
-    // column's data must be independently rebased.
+    // Column byte offsets differ between the flat layout (based on the flat
+    // capacity) and the segment layout (based on _segmentCapacity). Promotion
+    // must rebase each column independently.
     [Fact]
-    public void Promote_above_segment_capacity_preserves_multi_column_offsets()
+    public void Natural_promotion_above_segment_capacity_preserves_multi_column_offsets()
     {
         var registry = new ComponentRegistry();
         var posComp = registry.GetOrCreate<Position>();
@@ -781,7 +808,6 @@ public sealed class ArchetypeTests
             archetype.SetComponentAtTyped(0, i, new Position(i, i + 1));
             archetype.SetComponentAtTyped(1, i, new Component1024 { Value = i + 100 });
         }
-        archetype.ForceChunkedForTesting();
         Assert.True(archetype.IsChunked);
 
         // Row 2048 = first row of segment[1]. Both columns must rebase correctly.
@@ -793,7 +819,7 @@ public sealed class ArchetypeTests
     }
 
     // Previously a BUG: AddEntityChunked always filled the last segment (index _segmentCount-1).
-    // If interior segments were empty, GetSegmentAndLocal's arithmetic mapping would
+    // If interior segments were empty, GetChunkAndLocal's arithmetic mapping would
     // diverge from the flat entity array, causing WriteColumnOrderedTo (Save) and
     // FeedRowData (CanonicalChecksum) to read from the wrong segment.
     //
@@ -825,7 +851,7 @@ public sealed class ArchetypeTests
         // Step 2: add two empty tail segments (seg1, seg2).
         archetype.AddSegmentForTesting();
         archetype.AddSegmentForTesting();
-        Assert.Equal(3, archetype.SegmentCount);
+        Assert.Equal(3, archetype.ChunkCount);
 
         // Step 3: add one entity. With the fix it fills seg1 (first non-full segment,
         // globalRow = segCap), NOT seg2 (last). This keeps flat-index ↔ global-row
@@ -842,7 +868,7 @@ public sealed class ArchetypeTests
         // Flat[segCap] = seg1[0] = the entity we just added. ✓
         Assert.Equal(finalEntity, flatEntities[segCap]);
 
-        // GetSegmentAndLocal(segCap) → (1, 0) = seg1[0] which now has the entity. ✓
+        // GetChunkAndLocal(segCap) → (1, 0) = seg1[0] which now has the entity. ✓
         var viaRow = archetype.GetEntity(segCap);
         Assert.Equal(finalEntity, viaRow);
 
@@ -910,9 +936,8 @@ public sealed class ArchetypeTests
         Assert.True(count > 0);
 
         // Remove middle entity via swap-remove.
-        archetype.RemoveAt(count / 2, out var movedEntity);
+        var movedEntity = archetype.RemoveAt(count / 2, _records);
 
-        // Verify entities via GetEntities() (flat cache).
         var entities = archetype.GetEntities();
         Assert.Equal(count - 1, entities.Length);
 
@@ -921,10 +946,10 @@ public sealed class ArchetypeTests
         Assert.True(movedComponent.Value > 0);
     }
 
-    // CopyColumnsFrom chunked → chunked: cross-archetype column copy where both
-    // sides are chunked. Verifies segment-by-segment copy logic in CopyColumnFrom.
+    // CopyRowsFrom chunked → chunked: cross-archetype row copy where both
+    // sides are chunked. Verifies the chunk-by-chunk copy.
     [Fact]
-    public void CopyColumnsFrom_chunked_to_chunked_preserves_all_data()
+    public void CopyRowsFrom_chunked_to_chunked_preserves_all_rows()
     {
         var registry = new ComponentRegistry();
         var comp = registry.GetOrCreate<Component1024>();
@@ -941,20 +966,21 @@ public sealed class ArchetypeTests
         Assert.True(src.IsChunked);
 
         var dst = new Archetype(sig, [typeof(Component1024)], capacity: 4096);
-        dst.AllocateRows(3000);
-        for (var i = 0; i < 3000; i++)
-            dst.WriteEntityAt(i, new Entity(i + 10001, 1));
         dst.ForceChunkedForTesting();
         Assert.True(dst.IsChunked);
 
-        dst.CopyColumnsFrom(src, 3000);
+        dst.CopyRowsFrom(src);
+        Assert.Equal(3000, dst.EntityCount);
         for (var i = 0; i < 3000; i++)
+        {
+            Assert.Equal(new Entity(i + 1, 1), dst.GetEntity(i));
             Assert.Equal(i + 100, dst.GetComponentAt<Component1024>(0, i).Value);
+        }
     }
 
-    // CopyColumnsFrom flat → chunked: source flat, destination chunked.
+    // CopyRowsFrom flat → chunked: source flat, destination chunked.
     [Fact]
-    public void CopyColumnsFrom_flat_to_chunked_copies_correctly()
+    public void CopyRowsFrom_flat_to_chunked_copies_correctly()
     {
         var registry = new ComponentRegistry();
         var comp = registry.GetOrCreate<Component1024>();
@@ -969,15 +995,16 @@ public sealed class ArchetypeTests
         Assert.False(src.IsChunked);
 
         var dst = new Archetype(sig, [typeof(Component1024)], capacity: 4096);
-        dst.AllocateRows(100);
-        for (var i = 0; i < 100; i++)
-            dst.WriteEntityAt(i, new Entity(i + 10001, 1));
         dst.ForceChunkedForTesting();
         Assert.True(dst.IsChunked);
 
-        dst.CopyColumnsFrom(src, 100);
+        dst.CopyRowsFrom(src);
+        Assert.Equal(100, dst.EntityCount);
         for (var i = 0; i < 100; i++)
+        {
+            Assert.Equal(new Entity(i + 1, 1), dst.GetEntity(i));
             Assert.Equal(i + 100, dst.GetComponentAt<Component1024>(0, i).Value);
+        }
     }
 
     // ──────────────────────────────────────────────
@@ -995,7 +1022,7 @@ public sealed class ArchetypeTests
 
         Assert.Equal(0, archetype.EntityCount);
         Assert.True(archetype.IsChunked);
-        Assert.Equal(1, archetype.SegmentCount);
+        Assert.Equal(1, archetype.ChunkCount);
         Assert.Equal(0, archetype.GetEntities().Length);
 
         var row = archetype.AddEntity(new Entity(1, 1));
@@ -1029,14 +1056,14 @@ public sealed class ArchetypeTests
         archetype.ForceChunkedForTesting();
         Assert.True(archetype.IsChunked);
         Assert.Equal(segCap, archetype.EntityCount);
-        Assert.Equal(1, archetype.SegmentCount);
+        Assert.Equal(1, archetype.ChunkCount);
 
         // Add one more → GrowChunked creates segment[1]
         var row = archetype.AddEntity(new Entity(9999, 1));
         archetype.SetComponentAtTyped(0, row, new Component1024 { Value = 9999 });
 
         Assert.Equal(segCap + 1, archetype.EntityCount);
-        Assert.Equal(2, archetype.SegmentCount);
+        Assert.Equal(2, archetype.ChunkCount);
         Assert.Equal(segCap, row);
         Assert.Equal(new Component1024 { Value = 9999 }, archetype.GetComponentAt<Component1024>(0, segCap));
     }
@@ -1061,14 +1088,14 @@ public sealed class ArchetypeTests
         archetype.ForceChunkedForTesting();
         Assert.True(archetype.IsChunked);
         Assert.Equal(segCap * 2, archetype.EntityCount);
-        Assert.Equal(2, archetype.SegmentCount);
+        Assert.Equal(2, archetype.ChunkCount);
 
         // Add one more → GrowChunked creates segment[2]
         var row = archetype.AddEntity(new Entity(9999, 1));
         archetype.SetComponentAtTyped(0, row, new Component1024 { Value = 9999 });
 
         Assert.Equal(segCap * 2 + 1, archetype.EntityCount);
-        Assert.Equal(3, archetype.SegmentCount);
+        Assert.Equal(3, archetype.ChunkCount);
         Assert.Equal(segCap * 2, row);
         Assert.Equal(new Component1024 { Value = 9999 }, archetype.GetComponentAt<Component1024>(0, segCap * 2));
     }
@@ -1147,12 +1174,12 @@ public sealed class ArchetypeTests
         Assert.True(archetype.IsChunked);
 
         // Remove it — now _count = 0, one segment exists with Count=0
-        archetype.RemoveAt(0, out _);
+        archetype.RemoveAt(0, _records);
         Assert.Equal(0, archetype.EntityCount);
 
         // Add empty segments via EnsureCapacity (GrowChunked creates empty tail segments)
         archetype.EnsureCapacity(archetype.Capacity + 10000);
-        Assert.True(archetype.SegmentCount > 1, "Should have multiple empty segments");
+        Assert.True(archetype.ChunkCount > 1, "Should have multiple empty segments");
 
         // Now all segments have Count=0, _count=0.
         // RemoveAt on any valid row should not crash, and _count must stay 0.
@@ -1175,9 +1202,9 @@ public sealed class ArchetypeTests
         archetype.AddEntity(new Entity(1, 1));
         archetype.SetComponentAtTyped(0, 0, new Component1024 { Value = 42 });
 
-        var moved = archetype.RemoveAt(0, out var movedEntity);
+        var movedEntity = archetype.RemoveAt(0, _records);
 
-        Assert.False(moved);
+        Assert.False(movedEntity.IsValid);
         Assert.Equal(default, movedEntity);
         Assert.Equal(0, archetype.EntityCount);
         Assert.Equal(0, archetype.GetEntities().Length);
@@ -1200,8 +1227,8 @@ public sealed class ArchetypeTests
             archetype.SetComponentAtTyped(0, r, new Component1024 { Value = i * 10 });
         }
 
-        var moved = archetype.RemoveAt(1, out var movedEntity);
-        Assert.True(moved);
+        var movedEntity = archetype.RemoveAt(1, _records);
+        Assert.True(movedEntity.IsValid);
         Assert.Equal(new Entity(5, 1), movedEntity);
         Assert.Equal(4, archetype.EntityCount);
         Assert.Equal(new Component1024 { Value = 40 }, archetype.GetComponentAt<Component1024>(0, 1));
@@ -1232,11 +1259,11 @@ public sealed class ArchetypeTests
         }
         archetype.ForceChunkedForTesting();
         Assert.True(archetype.IsChunked);
-        Assert.Equal(2, archetype.SegmentCount);
+        Assert.Equal(2, archetype.ChunkCount);
 
         // Remove the last entity (from segment[1]) so segment[1] has capacity
         // RemoveAt on last row triggers no-swap path, decrements seg[1].Count
-        archetype.RemoveAt(segCap * 2 - 1, out _);
+        archetype.RemoveAt(segCap * 2 - 1, _records);
         Assert.Equal(segCap * 2 - 1, archetype.EntityCount);
         // seg[1] now has Count = segCap - 1
 
@@ -1265,12 +1292,12 @@ public sealed class ArchetypeTests
         }
         archetype.ForceChunkedForTesting();
         Assert.True(archetype.IsChunked);
-        Assert.Equal(1, archetype.SegmentCount);
+        Assert.Equal(1, archetype.ChunkCount);
         Assert.Equal(segCap, archetype.EntityCount);
 
         // Bulk EnsureCapacity creates trailing empty segments
         archetype.EnsureCapacity(archetype.Capacity + 10000);
-        Assert.True(archetype.SegmentCount > 1);
+        Assert.True(archetype.ChunkCount > 1);
 
         // seg[0] is full, seg[1..N] are empty (Count=0)
         // Remove one entity from seg[0] → seg[0] still full (last entity swapped in)
@@ -1286,7 +1313,7 @@ public sealed class ArchetypeTests
         // Actually the right approach: remove enough from the LAST segment (seg[0])
         // to create capacity, not from the middle.
         // Remove from row segCap-1 (last row of seg[0], no-swap path):
-        archetype.RemoveAt(segCap - 1, out _);
+        archetype.RemoveAt(segCap - 1, _records);
         // Now seg[0].Count = segCap - 1, _count = segCap - 1
         Assert.Equal(segCap - 1, archetype.EntityCount);
 
@@ -1301,14 +1328,11 @@ public sealed class ArchetypeTests
     // defensive and validate entity existence before calling RemoveAt.
     // No test needed — this is a design-level assessment.
     //
-    // H2.5: CopySegmentColumn copies ALL columns (loops over _elementSizes).
+    // H2.5: CopyRowData copies ALL columns (loops over _elementSizes).
     // Verified by inspection and existing multi-component test
     // (Chunked_mode_cross_segment_remove_with_multi_component).
-    //
-    // H2.6: _flatEntitiesGeneration increments on each RemoveAt path.
-    // Verified by the test below.
     [Fact]
-    public void RemoveAt_increments_flat_entities_generation()
+    public void Sequential_RemoveAt_in_chunked_mode_shrinks_the_entity_rows()
     {
         var registry = new ComponentRegistry();
         var comp = registry.GetOrCreate<Component1024>();
@@ -1319,23 +1343,20 @@ public sealed class ArchetypeTests
         for (var i = 0; i < 5; i++)
             archetype.AddEntity(new Entity(i + 1, 1));
 
-        // Record initial generation via GetEntities (triggers rebuild)
-        var gen0 = archetype.GetEntities().Length;
-        Assert.Equal(5, gen0);
+        Assert.Equal(5, archetype.GetEntities().Length);
 
-        // Remove should bump generation, forcing a cache rebuild next GetEntities
-        archetype.RemoveAt(0, out _);
+        archetype.RemoveAt(0, _records);
         var gen1 = archetype.GetEntities();
         Assert.Equal(4, gen1.Length);
 
         // Sequential removes all work correctly
-        archetype.RemoveAt(0, out _);
-        archetype.RemoveAt(0, out _);
-        archetype.RemoveAt(0, out _);
+        archetype.RemoveAt(0, _records);
+        archetype.RemoveAt(0, _records);
+        archetype.RemoveAt(0, _records);
         var gen2 = archetype.GetEntities();
         Assert.Equal(1, gen2.Length);
 
-        archetype.RemoveAt(0, out _);
+        archetype.RemoveAt(0, _records);
         Assert.Equal(0, archetype.EntityCount);
         Assert.Equal(0, archetype.GetEntities().Length);
     }
@@ -1420,13 +1441,13 @@ public sealed class ArchetypeTests
             archetype.WriteEntityAt(i, new Entity(i + 1, 1));
 
         Assert.Equal(segCap, archetype.EntityCount);
-        Assert.Equal(1, archetype.SegmentCount);
+        Assert.Equal(1, archetype.ChunkCount);
 
         // Add one more — must go through available==0 → EnsureCapacity → GrowChunked
         var row = archetype.AllocateRows(1);
         Assert.Equal(segCap, row);
         Assert.Equal(segCap + 1, archetype.EntityCount);
-        Assert.Equal(2, archetype.SegmentCount);
+        Assert.Equal(2, archetype.ChunkCount);
     }
 
     // H3.4: WriteEntityAt does not check row bounds (AssertValidRow not called).
@@ -1435,11 +1456,6 @@ public sealed class ArchetypeTests
     // H3.5: _count + count overflow: in unchecked C#, overflow wraps to negative.
     // However, _count reaches int.MaxValue only with ~2 billion entities, which
     // is impossible due to memory constraints. Verified safe.
-    //
-    // H3.6: WriteEntityAt bumps _flatEntitiesGeneration on each write in chunked
-    // mode. This is by design — the flat cache must be invalidated on any change.
-    // Performance impact is negligible for typical workflows.
-    // Verified by inspection.
     //
     // WriteEntityAt at high volume in chunked mode — correctness verification
     [Fact]
@@ -1474,35 +1490,9 @@ public sealed class ArchetypeTests
     //  Round 4: 缓存一致性深度审查
     // ──────────────────────────────────────────────
 
-    // H4.1: Known latent issue: ConvertToChunked does not bump
-    // _flatEntitiesGeneration. Investigation:
-    //
-    // After ForceChunkedForTesting, GetEntities → GetEntityStorageUnsafe:
-    //   - _cachedFlatEntitiesGeneration starts at -1 (constructor init)
-    //   - _flatEntitiesGeneration starts at 0 (default)
-    //   → Mismatch → rebuild block entered → creates cache → works.
-    //
-    // If GetEntityStorageUnsafe is called a second time after promotion
-    // (with no intervening mutation): generation matches, cache returned.
-    // Since no entities changed, the cached content is correct.
-    //
-    // If GetEntityStorageUnsafe was called in flat mode before promotion:
-    // flat mode returns _entities directly (does NOT update
-    // _cachedFlatEntitiesGeneration), so after promotion the generation
-    // mismatch triggers rebuild → correct.
-    //
-    // If GetEntityStorageUnsafe was called in chunked mode (cache built),
-    // then another Chunked operation happens (e.g., another segment
-    // growth which bumps generation), then GetEntities: mismatch → rebuild.
-    //
-    // CONCLUSION: H4.1 is NOT a reproducible bug. The _cachedFlatEntitiesGeneration
-    // initial value of -1 ensures the first chunked GetEntityStorageUnsafe
-    // call always enters the rebuild path. No NRE or stale-data scenario
-    // was found.
-    //
-    // Test below confirms no NRE and correct data after promotion.
+    // H4.1: entity rows read back correctly after a promotion.
     [Fact]
-    public void GetEntities_after_ConvertToChunked_returns_correct_data()
+    public void Entity_rows_read_back_after_promotion()
     {
         var registry = new ComponentRegistry();
         var comp = registry.GetOrCreate<Component1024>();
@@ -1518,7 +1508,6 @@ public sealed class ArchetypeTests
         archetype.ForceChunkedForTesting();
         Assert.True(archetype.IsChunked);
 
-        // GetEntities must not NRE and must return correct count
         var entities = archetype.GetEntities();
         Assert.Equal(10, entities.Length);
         for (var i = 0; i < 10; i++)
@@ -1526,18 +1515,11 @@ public sealed class ArchetypeTests
             Assert.Equal(new Entity(i + 1, 1), entities[i]);
             Assert.Equal(i * 10, archetype.GetComponentAt<Component1024>(0, i).Value);
         }
-
-        // Second call should use cached path
-        var entities2 = archetype.GetEntities();
-        Assert.Equal(10, entities2.Length);
     }
 
-    // H4.2: RestoreFlatBackup bump generation. If count < previous _count
-    // (shrink restore), cached entity array may be larger than _count.
-    // AssertFlatCacheConsistent checks Length >= total → pass.
-    // This test exercises shrink→restore→GetEntities path.
+    // H4.2: restoring a smaller backup into a larger chunked archetype.
     [Fact]
-    public void RestoreFlatBackup_shrink_leaves_cache_consistent()
+    public void RestorePackedBackup_shrinks_a_chunked_archetype_to_the_backup()
     {
         var registry = new ComponentRegistry();
         var comp = registry.GetOrCreate<Component1024>();
@@ -1553,22 +1535,11 @@ public sealed class ArchetypeTests
         }
         Assert.False(srcArch.IsChunked);
 
-        // Copy the flat backup data
-        var backupEntities = srcArch.GetEntities().ToArray();
-        var backupData = new byte[20 * 1024]; // Component1024 = 1024 bytes each
-        // Use reflection to access internal _data... can't do that easily.
-        // Instead, we capture from the archetype: get column byte range
-        var colOffset = srcArch.ColumnByteOffsets[0];
-        // Copy directly from the flat buffer. Use ReadComponentRaw via a byte buffer
-        var buf = new byte[20 * 1024];
-        unsafe
-        {
-            fixed (byte* ptr = buf)
-            {
-                for (var i = 0; i < 20; i++)
-                    srcArch.ReadComponentRaw(0, i, ptr + i * 1024);
-            }
-        }
+        // Capture the packed backup the way CaptureState does.
+        var offsets = new int[1];
+        var buf = new byte[srcArch.ComputePackedBackupLayout(20, offsets)];
+        var backupEntities = new Entity[20];
+        srcArch.CopyToPackedBackup(backupEntities, buf, offsets);
 
         // Create chunked destination archetype with larger entity count
         var dstArch = new Archetype(sig, [typeof(Component1024)], capacity: 4);
@@ -1583,10 +1554,9 @@ public sealed class ArchetypeTests
         Assert.Equal(50, dstArch.EntityCount);
 
         // Restore the smaller backup (20 entities) into the larger chunked archetype
-        dstArch.RestoreFlatBackup(backupEntities, buf, srcArch.ColumnByteOffsets, 20);
+        dstArch.RestorePackedBackup(backupEntities, buf, offsets, 20);
 
         Assert.Equal(20, dstArch.EntityCount);
-        // RestoreFlatBackup bumps generation, so GetEntities rebuilds cache
         var restoredEntities = dstArch.GetEntities();
         Assert.Equal(20, restoredEntities.Length);
         for (var i = 0; i < 20; i++)
@@ -1595,23 +1565,11 @@ public sealed class ArchetypeTests
             Assert.Equal(i + 100, dstArch.GetComponentAt<Component1024>(0, i).Value);
     }
 
-    // H4.3: GetEntityStorageUnsafe flat path returns `_entities` directly
-    // (internal array). Callers must not mutate it. Verified by inspection:
-    // all callers use ReadOnlySpan<T> via GetEntities() or only read.
-    //
-    // H4.4: AssertFlatCacheConsistent early returns when _cachedFlatEntities is null:
-    // ```
-    // if (!IsChunked || _cachedFlatEntities is null) return;
-    // ```
-    // This is by design — null cache is a valid state (first access or after
-    // cache clear). The check `_cachedFlatEntitiesGeneration != _flatEntitiesGeneration`
-    // handles the "stale cache" case.
-    //
-    // H4.5: Structural writers remain single-threaded, but multiple readers may
-    // concurrently trigger the first chunked flat-cache build. The cache must be
-    // completely populated before its generation is published.
+    // H4.5: Structural writers remain single-threaded, but readers may read
+    // chunked entity storage concurrently. (A shared flat entity cache that
+    // readers rebuilt used to race here; entity reads now go chunk by chunk.)
     [Fact]
-    public async Task BUG_parallel_first_chunked_entity_cache_read_publishes_complete_storage()
+    public async Task Parallel_readers_see_complete_chunked_entity_storage()
     {
         const int count = 262_144;
         const int workerCount = 8;
@@ -1628,13 +1586,17 @@ public sealed class ArchetypeTests
             workers[worker] = Task.Factory.StartNew(() =>
             {
                 start.SignalAndWait();
-                var entities = archetype.GetEntityStorageUnsafe();
-                for (var i = 0; i < count; i++)
+                var row = 0;
+                for (var chunk = 0; chunk < archetype.ChunkCount; chunk++)
                 {
-                    if (entities[i] != new Entity(i + 1, 1))
-                        return i;
+                    foreach (var entity in archetype.GetChunkEntities(chunk))
+                    {
+                        if (entity != new Entity(row + 1, 1))
+                            return row;
+                        row++;
+                    }
                 }
-                return -1;
+                return row == count ? -1 : row;
             }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         }
 
@@ -1648,12 +1610,10 @@ public sealed class ArchetypeTests
     //  Round 5: 跨模式复制矩阵
     // ──────────────────────────────────────────────
 
-    // H5.1: CopyColumnFrom chunked→flat. The while loop correctly uses
-    // `source.IsChunked` guards for src progress (srcSegIdx, srcConsumed).
-    // Already covered by CopyColumnsFrom_chunked_to_chunked test (both chunked).
-    // Add explicit chunked→flat test.
+    // H5.1: CopyRowsFrom chunked→flat: row r is in chunk r >> shift on both
+    // sides, so a chunked source's segment 0 lines up with a flat destination.
     [Fact]
-    public void CopyColumnsFrom_chunked_to_flat_copies_correctly()
+    public void CopyRowsFrom_chunked_to_flat_copies_correctly()
     {
         var registry = new ComponentRegistry();
         var comp = registry.GetOrCreate<Component1024>();
@@ -1670,23 +1630,23 @@ public sealed class ArchetypeTests
         Assert.True(src.IsChunked);
 
         var dst = new Archetype(sig, [typeof(Component1024)], capacity: 4);
-        dst.AllocateRows(100);
-        for (var i = 0; i < 100; i++)
-            dst.WriteEntityAt(i, new Entity(i + 1001, 1));
-        Assert.False(dst.IsChunked);
 
-        dst.CopyColumnsFrom(src, 100);
+        dst.CopyRowsFrom(src);
+        Assert.False(dst.IsChunked);
+        Assert.Equal(100, dst.EntityCount);
         for (var i = 0; i < 100; i++)
+        {
+            Assert.Equal(new Entity(i + 1, 1), dst.GetEntity(i));
             Assert.Equal(i + 100, dst.GetComponentAt<Component1024>(0, i).Value);
+        }
     }
 
-    // H5.2: CopyColumnFrom flat→chunked. Already covered by
-    // CopyColumnsFrom_flat_to_chunked_copies_correctly. No new test needed.
+    // H5.2: CopyRowsFrom flat→chunked. Already covered by
+    // CopyRowsFrom_flat_to_chunked_copies_correctly. No new test needed.
 
-    // H5.3: CopyColumnsFrom with count=0 on empty archetypes.
-    // Must not throw and must be a no-op.
+    // H5.3: CopyRowsFrom from an empty archetype is a no-op.
     [Fact]
-    public void CopyColumnsFrom_zero_count_is_noop()
+    public void CopyRowsFrom_empty_source_is_noop()
     {
         var registry = new ComponentRegistry();
         var comp = registry.GetOrCreate<Component1024>();
@@ -1702,9 +1662,21 @@ public sealed class ArchetypeTests
         Assert.True(dst.IsChunked);
         Assert.Equal(0, dst.EntityCount);
 
-        // count=0: should not throw (count > _count || count > source._count → 0 > 0 is false)
-        dst.CopyColumnsFrom(src, 0);
+        dst.CopyRowsFrom(src);
         Assert.Equal(0, dst.EntityCount);
+    }
+
+    [Fact]
+    public void CopyRowsFrom_rejects_a_non_empty_destination()
+    {
+        var registry = new ComponentRegistry();
+        var sig = new Signature(registry.GetOrCreate<Component1024>());
+        var src = new Archetype(sig, [typeof(Component1024)], capacity: 4);
+        src.AddEntity(new Entity(1, 1));
+        var dst = new Archetype(sig, [typeof(Component1024)], capacity: 4);
+        dst.AddEntity(new Entity(2, 1));
+
+        Assert.Throws<InvalidOperationException>(() => dst.CopyRowsFrom(src));
     }
 
     // H5.4: CopySharedComponentsFrom across modes — cross-archetype copy of
@@ -1749,16 +1721,16 @@ public sealed class ArchetypeTests
         Assert.Equal(new Velocity(6, 9), dstArch.GetComponentAt<Velocity>(1, 2));
     }
 
-    // H5.5: RestoreFlatBackup chunked path — restore a backup larger than
+    // H5.5: RestorePackedBackup chunked path — restore a backup larger than
     // the current chunked capacity. GrowChunked must add new segments.
     [Fact]
-    public void RestoreFlatBackup_large_backup_into_chunked_grows_segments()
+    public void RestorePackedBackup_large_backup_into_chunked_grows_segments()
     {
         var registry = new ComponentRegistry();
         var comp = registry.GetOrCreate<Component1024>();
         var sig = new Signature(comp);
 
-        // Create source (flat, to be our backup)
+        // Source grows past one segment, so capture exercises the chunked path.
         var src = new Archetype(sig, [typeof(Component1024)], capacity: 4);
         for (var i = 0; i < 5000; i++)
         {
@@ -1766,29 +1738,24 @@ public sealed class ArchetypeTests
             var row = src.AddEntity(e);
             src.SetComponentAtTyped(0, row, new Component1024 { Value = i * 10 });
         }
+        Assert.True(src.IsChunked);
 
-        // Read backup data
-        var backupEntities = src.GetEntities().ToArray();
-        var buf = new byte[5000 * 1024];
-        unsafe
-        {
-            fixed (byte* ptr = buf)
-            {
-                for (var i = 0; i < 5000; i++)
-                    src.ReadComponentRaw(0, i, ptr + i * 1024);
-            }
-        }
+        // Capture the packed backup the way CaptureState does.
+        var offsets = new int[1];
+        var buf = new byte[src.ComputePackedBackupLayout(5000, offsets)];
+        var backupEntities = new Entity[5000];
+        src.CopyToPackedBackup(backupEntities, buf, offsets);
 
         // Create small chunked destination
         var dst = new Archetype(sig, [typeof(Component1024)], capacity: 4);
         dst.ForceChunkedForTesting();
         Assert.True(dst.IsChunked);
-        Assert.Equal(1, dst.SegmentCount);
+        Assert.Equal(1, dst.ChunkCount);
 
         // Restore 5000 entities into it — must GrowChunked
-        dst.RestoreFlatBackup(backupEntities, buf, src.ColumnByteOffsets, 5000);
+        dst.RestorePackedBackup(backupEntities, buf, offsets, 5000);
         Assert.Equal(5000, dst.EntityCount);
-        Assert.True(dst.SegmentCount > 2);
+        Assert.True(dst.ChunkCount > 2);
 
         // Verify data
         for (var i = 0; i < 5000; i++)
@@ -1798,7 +1765,7 @@ public sealed class ArchetypeTests
         }
     }
 
-    // H5.6: RestoreFlatBackup segIdx loop — GrowChunked inside the while loop
+    // H5.6: RestorePackedBackup segIdx loop — GrowChunked inside the while loop
     // increases _segmentCount. The loop condition `segIdx >= _segmentCount`
     // is checked on each iteration, with segIdx incremented and _segmentCount
     // increased by GrowChunked. Already safe by inspection.
@@ -1810,10 +1777,10 @@ public sealed class ArchetypeTests
     //  Round 7: 查询适配 + ChunkView
     // ──────────────────────────────────────────────
 
-    // H7.1: Flat→chunked promotion triggers RefreshViewsOnly.
-    // Covered by BUG_query_chunks_refresh_when_archetype_promotes_to_single_chunk_segment.
+    // H7.1: Flat→chunked promotion keeps the archetype's ChunkCount, so views
+    // stay valid. Covered by BUG_query_chunks_refresh_when_archetype_promotes_to_single_chunk_segment.
     //
-    // H7.2: ChunkView.GetSpan with _segmentIndex >= _segmentCount.
+    // H7.2: ChunkView.GetSpan with a chunk index >= ChunkCount.
     // This scenario is impossible in correct usage because segments only grow
     // (never shrink) and ChunkView is created from the current state. If a user
     // retains a stale ChunkView across structural changes, the contract says
@@ -1823,24 +1790,24 @@ public sealed class ArchetypeTests
     // Verified by reading the XML doc.
     //
     // H7.4: RefreshViewsOnly atomicity: the write to _chunkViewCount is
-    // Volatile.Write'd, and the _archetypeExpectedViews update happens after.
-    // If a reader reads stale expected views → enters lock path → safe.
+    // Volatile.Write'd, and the _archetypeChunkCounts update happens after.
+    // If a reader reads stale chunk counts → enters lock path → safe.
     // Verified by inspection.
     //
-    // H7.5: GetSegmentCount / GetSegmentEntities index bounds.
-    // Callers are internal: ChunkView uses segmentIndex from QueryCache which
-    // creates views only for valid segments. Verified by inspection.
+    // H7.5: GetChunk / GetChunkEntities index bounds.
+    // Callers are internal: ChunkView uses a chunk index from QueryCache which
+    // creates views only for valid chunks. Verified by inspection.
     // Test below exercises a query refresh after growth to confirm views remain valid.
     [Fact]
     public void ChunkView_after_segment_growth_returns_valid_spans()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
         var desc = new QueryDescription().With<Position>();
 
         // Create entity, force chunked, create more entities
         var entity = world.Create(new Position(1, 1));
         Assert.True(world.TryGetLocation(entity, out var info));
-        var arch = info.Archetype;
+        var arch = info.Archetype!;
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
 
@@ -1948,7 +1915,7 @@ public sealed class ArchetypeTests
         archetype.ForceChunkedForTesting();
         Assert.True(archetype.IsChunked);
 
-        Assert.True(archetype.SegmentCount >= 3);
+        Assert.True(archetype.ChunkCount >= 3);
         Assert.Equal(segCap * 3, archetype.EntityCount);
 
         // Verify all data
@@ -2004,7 +1971,7 @@ public sealed class ArchetypeTests
     [Fact]
     public void CaptureState_on_chunked_archetype_with_removals()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
         var entities = new List<Entity>();
 
         // Create entities, promote to chunked, then remove some
@@ -2013,7 +1980,7 @@ public sealed class ArchetypeTests
 
         // Force chunked promotion via the archetype
         Assert.True(world.TryGetLocation(entities[0], out var info));
-        info.Archetype.ForceChunkedForTesting();
+        info.Archetype!.ForceChunkedForTesting();
         Assert.True(info.Archetype.IsChunked);
 
         // Remove several entities (creates swap-removed holes)
@@ -2038,7 +2005,7 @@ public sealed class ArchetypeTests
         }
     }
 
-    // H6.2: RestoreFlatBackup ensures capacity first, then copies.
+    // H6.2: RestorePackedBackup ensures capacity first, then copies.
     // Already covered by existing tests (BUG_capture_nonchunked_then_promote).
     //
     // H6.3: Pool reuse - large arrays recycled for smaller archetypes.
@@ -2064,7 +2031,7 @@ public sealed class ArchetypeTests
     [Fact]
     public void CaptureState_restoreState_mixed_modes()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
 
         // All 205 entities share the same Position-only archetype.
         // Position segCap=262144, so 205 entities never promote naturally.
@@ -2075,8 +2042,8 @@ public sealed class ArchetypeTests
 
         // Get the archetype after first entity exists
         var desc = new QueryDescription().With<Position>();
-        var coreQuery = MiniQueryCache.Create(world, in desc);
-        var arch = Assert.Single(coreQuery.MatchedArchetypes);
+        var coreQuery = world.GetOrCreateQueryCache(in desc);
+        var arch = Assert.Single(coreQuery.GetArchetypeSpan().ToArray());
 
         var chunkedEntities = new Entity[200];
         for (var i = 0; i < 200; i++)
@@ -2163,7 +2130,9 @@ public sealed class ArchetypeTests
                     var entities = archetype.GetEntities();
                     var removeIdx = rng.Next(0, entities.Length);
                     var removedId = entities[removeIdx].Id;
-                    archetype.RemoveAt(removeIdx, out var moved);
+                    var moved = archetype.RemoveAt(removeIdx, _records);
+                    if (moved.IsValid)
+                        Assert.Equal(removeIdx, _records[moved.Id].RowIndex);
                     tracker.Remove(removedId);
                     // moved entity's row changed — its Value is now at removeIdx
                     if (moved.IsValid && tracker.ContainsKey(moved.Id))
@@ -2255,7 +2224,9 @@ public sealed class ArchetypeTests
                     var entities = archetype.GetEntities();
                     var removeIdx = rng.Next(0, entities.Length);
                     var removedId = entities[removeIdx].Id;
-                    archetype.RemoveAt(removeIdx, out var moved);
+                    var moved = archetype.RemoveAt(removeIdx, _records);
+                    if (moved.IsValid)
+                        Assert.Equal(removeIdx, _records[moved.Id].RowIndex);
                     tracker.Remove(removedId);
                     if (moved.IsValid && tracker.ContainsKey(moved.Id))
                     {

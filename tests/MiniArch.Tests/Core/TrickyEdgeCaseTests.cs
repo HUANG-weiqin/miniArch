@@ -75,7 +75,7 @@ public sealed class TrickyEdgeCaseTests
     [Fact]
     public void Create_many_then_selective_destroy_then_create_single_verifies_free_list_correctness()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 100);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 100);
         var batch = new Entity[100];
         for (var i = 0; i < batch.Length; i++)
         {
@@ -136,7 +136,7 @@ public sealed class TrickyEdgeCaseTests
         Assert.Equal(new Position(0, 0), p);
 
         Assert.True(world.TryGetLocation(entity, out var info));
-        Assert.Equal(new Position(0, 0), info.Archetype.GetComponentAt<Position>(info.Archetype.GetComponentIndex(positionId), info.RowIndex));
+        Assert.Equal(new Position(0, 0), info.Archetype!.GetComponentAt<Position>(info.Archetype.GetComponentIndex(positionId), info.RowIndex));
     }
 
     [Fact]
@@ -198,7 +198,7 @@ public sealed class TrickyEdgeCaseTests
 
         Assert.True(world.IsAlive(entity));
         Assert.True(world.TryGetLocation(entity, out var finalLocation));
-        Assert.Equal(0, finalLocation.Archetype.Signature.Count);
+        Assert.Equal(0, finalLocation.Archetype!.Signature.Count);
     }
 
     [Fact]
@@ -230,7 +230,7 @@ public sealed class TrickyEdgeCaseTests
         world.Set(entity, new Health(200));
 
         Assert.True(world.TryGetLocation(entity, out var info));
-        Assert.Equal(new Position(10, 20), info.Archetype.GetComponentAt<Position>(info.Archetype.GetComponentIndex(positionId), info.RowIndex));
+        Assert.Equal(new Position(10, 20), info.Archetype!.GetComponentAt<Position>(info.Archetype.GetComponentIndex(positionId), info.RowIndex));
         Assert.Equal(new Velocity(3, 4), info.Archetype.GetComponentAt<Velocity>(info.Archetype.GetComponentIndex(velocityId), info.RowIndex));
         Assert.Equal(new Health(200), info.Archetype.GetComponentAt<Health>(info.Archetype.GetComponentIndex(healthId), info.RowIndex));
     }
@@ -284,10 +284,10 @@ public sealed class TrickyEdgeCaseTests
         var world = new World();
         world.Create(new Position(1, 2));
         var description = new QueryDescription().With<Position>().Without<Position>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
 
-        Assert.Empty(query.MatchedArchetypes);
-        Assert.Empty(query.MatchedArchetypes);
+        Assert.Empty(query.GetArchetypeSpan().ToArray());
+        Assert.Empty(query.GetArchetypeSpan().ToArray());
     }
 
     [Fact]
@@ -296,9 +296,9 @@ public sealed class TrickyEdgeCaseTests
         var world = new World();
         world.CreateEmpty();
         var description = new QueryDescription().WithAny<Position>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
 
-        Assert.Empty(query.MatchedArchetypes);
+        Assert.Empty(query.GetArchetypeSpan().ToArray());
     }
 
     [Fact]
@@ -310,7 +310,7 @@ public sealed class TrickyEdgeCaseTests
         world.Create(new Position(5, 6), new Velocity(7, 8));
         world.CreateEmpty(); // empty entity, should not match
         var description = new QueryDescription().WithAny<Position>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
 
         Assert.Equal(2, CountEntities(query));
     }
@@ -318,7 +318,7 @@ public sealed class TrickyEdgeCaseTests
     [Fact]
     public void Default_foreach_entity_count_matches_advanced_chunk_count()
     {
-        var world = new World(chunkCapacity: 3);
+        var world = new World(initialArchetypeCapacity: 3);
         for (var i = 0; i < 10; i++)
         {
             var entity = world.CreateEmpty();
@@ -328,7 +328,7 @@ public sealed class TrickyEdgeCaseTests
 
         var description = new QueryDescription().With<Position>();
         var defaultQuery = world.Query(in description);
-        var advancedQuery = MiniQueryCache.Create(world, in description);
+        var advancedQuery = world.GetOrCreateQueryCache(in description);
 
         var defaultCount = 0;
         foreach (var _ in defaultQuery) defaultCount++;
@@ -350,7 +350,7 @@ public sealed class TrickyEdgeCaseTests
         }
 
         var description = new QueryDescription().With<Position>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
         Assert.Equal(entities.Length, CountEntities(query));
 
         foreach (var entity in entities) world.Destroy(entity);
@@ -358,14 +358,14 @@ public sealed class TrickyEdgeCaseTests
         Assert.Equal(0, CountEntities(query));
         // The matching archetype's chunk remains in the snapshot even when empty.
         // This is harmless: all iterator paths skip Count == 0 chunks.
-        Assert.Single(query.MatchedArchetypes);
-        Assert.Equal(0, query.MatchedArchetypes[0].EntityCount);
+        Assert.Single(query.GetArchetypeSpan().ToArray());
+        Assert.Equal(0, query.GetArchetypeSpan().ToArray()[0].EntityCount);
     }
 
     [Fact]
     public void Query_across_chunk_boundaries_integrity()
     {
-        var world = new World(chunkCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4);
         var entities = new Entity[10];
         for (var i = 0; i < entities.Length; i++)
         {
@@ -373,7 +373,7 @@ public sealed class TrickyEdgeCaseTests
         }
 
         var description = new QueryDescription().With<Position>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
 
         Assert.Equal(entities.Length, CountEntities(query));
 
@@ -394,14 +394,14 @@ public sealed class TrickyEdgeCaseTests
     {
         var world = new World();
         var description = new QueryDescription().With<Position>();
-        var query1 = MiniQueryCache.Create(world, in description);
-        Assert.Empty(query1.MatchedArchetypes);
+        var query1 = world.GetOrCreateQueryCache(in description);
+        Assert.Empty(query1.GetArchetypeSpan().ToArray());
 
         world.Create(new Position(1, 2));
-        var query2 = MiniQueryCache.Create(world, in description);
+        var query2 = world.GetOrCreateQueryCache(in description);
 
         Assert.Same(query1, query2);
-        Assert.Single(query2.MatchedArchetypes);
+        Assert.Single(query2.GetArchetypeSpan().ToArray());
     }
 
     // ══════════════════════════════════════════════════════—
@@ -430,7 +430,7 @@ public sealed class TrickyEdgeCaseTests
     [Fact]
     public void Entities_spread_across_chunk_boundaries_preserve_set_values()
     {
-        var world = new World(chunkCapacity: 3);
+        var world = new World(initialArchetypeCapacity: 3);
         var entities = new Entity[10];
         var expectedValues = new Dictionary<int, Position>();
 
@@ -456,7 +456,7 @@ public sealed class TrickyEdgeCaseTests
     [Fact]
     public void Chunk_span_contracts_after_entity_removal()
     {
-        var world = new World(chunkCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4);
         var entities = new Entity[4];
         for (var i = 0; i < entities.Length; i++)
         {
@@ -464,7 +464,7 @@ public sealed class TrickyEdgeCaseTests
         }
 
         var description = new QueryDescription().With<Position>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
         Assert.Equal(entities.Length, CountEntities(query));
 
         world.Remove<Position>(entities[0]);
@@ -485,7 +485,7 @@ public sealed class TrickyEdgeCaseTests
     [Fact]
     public void Entity_migration_between_chunks_preserves_components()
     {
-        var world = new World(chunkCapacity: 2);
+        var world = new World(initialArchetypeCapacity: 2);
         var a = world.Create(new Position(1, 2));
         var b = world.Create(new Position(3, 4));
         var c = world.Create(new Position(5, 6));
@@ -515,9 +515,9 @@ public sealed class TrickyEdgeCaseTests
         world.Remove<Position>(entity);
 
         var description = new QueryDescription().With<Position>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
 
-        Assert.NotEmpty(query.MatchedArchetypes);
+        Assert.NotEmpty(query.GetArchetypeSpan().ToArray());
         Assert.Equal(0, CountEntities(query));
     }
 
@@ -573,9 +573,9 @@ public sealed class TrickyEdgeCaseTests
     }
 
     [Fact]
-    public void World_chunkCapacity_one_works_correctly()
+    public void World_initialArchetypeCapacity_one_works_correctly()
     {
-        var world = new World(chunkCapacity: 1);
+        var world = new World(initialArchetypeCapacity: 1);
         var entities = new Entity[10];
         for (var i = 0; i < entities.Length; i++)
         {
@@ -589,7 +589,7 @@ public sealed class TrickyEdgeCaseTests
         }
 
         var description = new QueryDescription().With<Position>();
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
         Assert.Equal(1, query.GetArchetypeSpan().Length);
     }
 
@@ -724,7 +724,7 @@ public sealed class TrickyEdgeCaseTests
     }
 
     [Fact]
-    public void Query_Advanced_property_returns_valid_core_query()
+    public void Query_GetChunks_yields_a_chunk_for_a_matching_entity()
     {
         var world = new World();
         world.Create(new Position(1, 2));
@@ -766,8 +766,10 @@ public sealed class TrickyEdgeCaseTests
     }
 
     // Minimal handler for dispose test
-    private struct DestructiveWatchHandler : IChangeHandler<Position>, ITransitionHandler
+    private struct DestructiveWatchHandler : IChangeHandler<Position, Position>, ITransitionHandler
     {
+        public Position Project(in Position component) => component;
+
         public void OnChange(World world, Entity entity, in Position oldValue, in Position newValue) { }
         public void OnChange(World world, Entity entity, TransitionKind kind) { }
     }
@@ -789,7 +791,7 @@ public sealed class TrickyEdgeCaseTests
 
     private static bool HasComponent(World world, Entity entity, ComponentType type)
     {
-        return world.TryGetLocation(entity, out var info) && info.Archetype.Signature.Contains(type);
+        return world.TryGetLocation(entity, out var info) && info.Archetype!.Signature.Contains(type);
     }
 
 #if DEBUG
@@ -958,7 +960,7 @@ public sealed class TrickyEdgeCaseTests
         world.Dispose();
 
         Assert.Throws<ObjectDisposedException>(() => world.Has<Position>(default));
-        Assert.Throws<ObjectDisposedException>(() => world.Watch<Position, DestructiveWatchHandler>());
+        Assert.Throws<ObjectDisposedException>(() => world.Watch<Position, Position, DestructiveWatchHandler>());
         Assert.Throws<ObjectDisposedException>(() => world.Watch<DestructiveWatchHandler>(new QueryDescription().With<Position>()));
     }
 #endif
@@ -994,8 +996,6 @@ public sealed class TrickyEdgeCaseTests
 
         Assert.Throws<ObjectDisposedException>(() => world.Checksum());
         Assert.Throws<ObjectDisposedException>(() => world.CanonicalChecksum());
-        Assert.Throws<ObjectDisposedException>(() => WorldSnapshot.ComputeChecksum(world));
-        Assert.Throws<ObjectDisposedException>(() => WorldSnapshot.ComputeCanonicalChecksum(world));
     }
 
     [Fact]
@@ -1006,7 +1006,6 @@ public sealed class TrickyEdgeCaseTests
         var liveWorld = new World();
         world.Dispose();
 
-        Assert.Throws<ObjectDisposedException>(() => world.GetStats());
         Assert.Throws<ObjectDisposedException>(() => world.GetArchetypeStats());
         Assert.Throws<ObjectDisposedException>(() => MiniArch.Diagnostics.WorldValidator.Validate(world));
         Assert.Throws<ObjectDisposedException>(() => MiniArch.Diagnostics.WorldDigest.Compute(world));
@@ -1090,6 +1089,52 @@ public sealed class TrickyEdgeCaseTests
         Assert.Equal(TestEnum.Beta, value);
     }
 
+    /// <summary>
+    /// A Sequential struct with an Auto-layout field (a user Auto struct,
+    /// DateTime, ValueTuple, an InlineArray of Auto elements) stores that
+    /// field's host-specific layout in its raw cells, exactly like a top-level
+    /// Auto component. Storage must reject it the same way.
+    /// </summary>
+    [Fact]
+    public void BUG_nested_auto_layout_field_is_rejected_at_storage_like_a_top_level_one()
+    {
+        using var world = new World();
+
+        var nested = Assert.Throws<NotSupportedException>(
+            () => world.Create(new SequentialWithAutoField { Before = 1, Inner = default, After = 2 }));
+        Assert.Contains(nameof(AutoLayoutMixed), nested.Message);
+        Assert.Throws<NotSupportedException>(
+            () => world.Create(new SequentialWithDateTime { Value = 1, When = DateTime.UnixEpoch }));
+        Assert.Throws<NotSupportedException>(
+            () => world.Create(new SequentialWithTuple { Cell = (1, 2) }));
+        Assert.Throws<NotSupportedException>(
+            () => world.Create(new AutoElementInlineArray()));
+        Assert.Throws<NotSupportedException>(
+            () => world.Create(new ComponentWithUnrelatedAutoLayout()));
+        var entity = world.CreateEmpty();
+        Assert.Throws<NotSupportedException>(
+            () => world.Add(entity, new SequentialWithAutoField()));
+
+        Assert.Equal(1, world.EntityCount);
+    }
+
+    [Fact]
+    public void Enum_and_primitive_fields_are_accepted_at_any_depth()
+    {
+        using var world = new World();
+
+        var entity = world.Create(new SequentialWithEnumFields
+        {
+            Mode = TestEnum.Beta,
+            Nested = new EnumHolder { Mode = TestEnum.Alpha, Count = 3 },
+        });
+
+        var stored = world.Get<SequentialWithEnumFields>(entity);
+        Assert.Equal(TestEnum.Beta, stored.Mode);
+        Assert.Equal(TestEnum.Alpha, stored.Nested.Mode);
+        Assert.Equal(3, stored.Nested.Count);
+    }
+
     // ── Test types for LayoutKind.Auto vulnerability ──
 
     private enum TestEnum
@@ -1122,6 +1167,42 @@ public sealed class TrickyEdgeCaseTests
         public int B;
         public short C;
         public SequentialLayoutMixed(byte a, int b, short c) { A = a; B = b; C = c; }
+    }
+
+    private struct SequentialWithAutoField
+    {
+        public byte Before;
+        public AutoLayoutMixed Inner;
+        public int After;
+    }
+
+    private struct SequentialWithDateTime
+    {
+        public int Value;
+        public DateTime When;
+    }
+
+    private struct SequentialWithTuple
+    {
+        public (int, int) Cell;
+    }
+
+    [System.Runtime.CompilerServices.InlineArray(2)]
+    private struct AutoElementInlineArray
+    {
+        public AutoLayoutMixed Element;
+    }
+
+    private struct EnumHolder
+    {
+        public TestEnum Mode;
+        public int Count;
+    }
+
+    private struct SequentialWithEnumFields
+    {
+        public TestEnum Mode;
+        public EnumHolder Nested;
     }
 }
 

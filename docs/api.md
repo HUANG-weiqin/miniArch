@@ -8,12 +8,12 @@
 
 | Method | Description |
 |---|---|
+| `new World(int initialArchetypeCapacity = 128, int entityCapacity = 64)` | Create a world. `initialArchetypeCapacity` (1 to 2^20) is the rows each new archetype allocates up front, capped at one segment; segment (chunk) size comes from component sizes. It is stored in the v5 snapshot header and covered by `CanonicalChecksum()`. `entityCapacity` is the number of entity slots allocated up front |
 | `CreateEmpty()` | Create entity with no components |
 | `Create<T1..T16>(...)` | Create entity with 1–16 components |
 | `Destroy(Entity)` | Remove only the specified entity |
 | `Destroy(ReadOnlySpan<Entity>)` | Remove the specified entities in a batch |
-| `Destroy(in QueryDescription)` | Clear matching archetypes directly; same path as `Clear` |
-| `Clear(in QueryDescription)` | Clear matching archetypes directly; same behavior as query-based `Destroy` |
+| `Destroy(in QueryDescription)` | Destroy every entity in the matching archetypes, resetting each archetype in one step |
 | `IsAlive(Entity)` | Validate entity handle |
 | `EnsureCapacity(int)` | Pre-allocate entity slots |
 | `Add<T>(Entity, T)` | Add a component |
@@ -28,12 +28,14 @@
 | `Query(in QueryDescription)` | Create a query |
 | `Clone(Entity)` | Copy only the specified entity's components into a new entity |
 | `Clone()` | Materialize a new independent world (branching / checkpoint) |
-| `Watch<TComponent,THandler>(QueryDescription?)` | Create a value-change watch for component `TComponent`; returns `ChangeWatch<TComponent, THandler>` |
-| `Watch<TComponent,TValue,THandler>(QueryDescription?)` | Create a projected value-change watch; returns `ChangeWatch<TComponent, TValue, THandler>` |
+| `Watch<TComponent,TValue,THandler>(QueryDescription?)` | Create a value-change watch over the `TValue` that `THandler` projects from `TComponent` (use `TValue = TComponent` with an identity `Project` to watch the whole component); returns `ChangeWatch<TComponent, TValue, THandler>` |
 | `Watch<THandler>(QueryDescription)` | Create a structural-transition watch; returns `TransitionWatch<THandler>` |
 | `CaptureState()` | Save mutable state into an opaque handle for in-place rollback |
 | `RestoreState(WorldStateSnapshot)` | Revert world to a previously captured state |
-| `GetStats()` | Returns `WorldStats` |
+| `EntityCount` | Property: number of alive entities (O(1)) |
+| `EntityCapacity` | Property: number of entity slots allocated (grows by doubling; `EnsureCapacity` pre-sizes it) |
+| `Checksum()` | SHA-256 rollback/lockstep projection: slot versions, then non-empty archetypes in physical row order (entity ids and field values); excludes the initial archetype capacity, empty archetypes and the free list |
+| `CanonicalChecksum()` | SHA-256 over the exact v5 `WorldSnapshot.Save` payload without its CRC trailer: initial archetype capacity, slot versions, non-empty archetypes and their schemas, ordered free list |
 | `GetArchetypeStats()` | Returns per-archetype statistics |
 | `Dispose()` | Release resources |
 
@@ -82,9 +84,7 @@ public readonly record struct Entity(int Id, int Version)
 | `ForEachChunkParallel<TForEach>(TForEach)` | Multi-threaded via struct job |
 | `OrderByEntityId()` | Sorted ascending by entity ID |
 | `OrderByEntityIdDescending()` | Sorted descending by entity ID |
-| `OrderByComponent<T>(Comparison<T>)` | Sorted by component value (batch-linear scan) |
-| `OrderByComponentDescending<T>(Comparison<T>)` | Descending variant |
-| `RefreshCount` | Times the cached result has been invalidated |
+| `OrderByComponent<T>(Comparison<T>)` | Sorted by component value, equal values by entity ID; reverse the comparison for descending order |
 
 > **See also:** [IChunkForEach](#ichunkforeach-zero-alloc-chunk-iteration) for the struct-generic pattern.
 
@@ -98,45 +98,18 @@ public readonly record struct Entity(int Id, int Version)
 public int Count { get; }
 public ReadOnlySpan<Entity> GetEntities()
 public Span<T> GetSpan<T>() where T : unmanaged
-public bool TryGetComponentIndex<T>(out int columnIndex) where T : unmanaged
-public Span<T> UnsafeGetComponentSpanAt<T>(int columnIndex) where T : unmanaged
+public bool TryGetSpan<T>(out Span<T> span) where T : unmanaged
 ```
 
-`UnsafeGetComponentSpanAt<T>` is an opt-in hot-path API. The index must come from
-`TryGetComponentIndex<T>` on the same chunk/archetype and is invalid after any
-structural change. Debug builds reject a mismatched index; Release builds leave it
-unchecked. Prefer `GetSpan<T>` unless profiling proves the cached-index path matters.
+`GetSpan<T>` requires the chunk's archetype to contain `T`: Debug builds assert it,
+Release builds leave it unchecked and fail with `IndexOutOfRangeException`. Use
+`TryGetSpan<T>` for a component that only some matched archetypes have.
 
 ---
 
-## ChangeWatch\<TComponent, THandler\>
+## ChangeWatch\<TComponent, TValue, THandler\>
 
-[`MiniArch`] A pull-based watch that tracks value changes for component type `TComponent` by comparing the current world state against the last `Snapshot`. Obtained via `World.Watch<TComponent, THandler>()`.
-
-```csharp
-public sealed class ChangeWatch<TComponent, THandler>
-    where TComponent : unmanaged, IEquatable<TComponent>
-    where THandler : struct, IChangeHandler<TComponent>
-{
-    public ref THandler Handler { get; }
-    public void Snapshot(World world);
-    public void Diff(World world);
-}
-```
-
-| Member | Description |
-|---|---|
-| `Handler` | Gets/sets the handler struct. Mutations affect subsequent `Diff` calls. |
-| `Snapshot(World)` | Records a baseline of all matching entities' component values. Must be called before `Diff`. |
-| `Diff(World)` | Scans the world; for each entity whose value differs from baseline, collects the diff into an internal buffer, then dispatches `IChangeHandler.OnChange` callbacks (two-phase safety). |
-
-A baseline belongs to the full `(Entity.Id, Entity.Version)` identity. A replacement entity that reuses an id receives `default` as its old value.
-
----
-
-## ChangeWatch\<TComponent, TValue, THandler\> (Projected)
-
-[`MiniArch`] A pull-based watch that tracks *projected* value changes — the handler both projects component data into a tracked value and receives change callbacks. Obtained via `World.Watch<TComponent, TValue, THandler>()`.
+[`MiniArch`] A pull-based watch that tracks value changes — the handler both projects component data into a tracked value and receives change callbacks. To watch the whole component, use `TValue = TComponent` and return the component from `Project`. Obtained via `World.Watch<TComponent, TValue, THandler>()`.
 
 ```csharp
 public sealed class ChangeWatch<TComponent, TValue, THandler>
@@ -150,7 +123,13 @@ public sealed class ChangeWatch<TComponent, TValue, THandler>
 }
 ```
 
-Same Snapshot/Diff lifecycle as the non-projected variant, but comparison is done on the projected `TValue` rather than the raw `TComponent`.
+| Member | Description |
+|---|---|
+| `Handler` | Gets/sets the handler struct. Mutations affect subsequent `Diff` calls. |
+| `Snapshot(World)` | Records a baseline of all matching entities' projected values. Must be called before `Diff`. |
+| `Diff(World)` | Scans the world; for each entity whose projected value differs from baseline, collects the diff into an internal buffer, then dispatches `IChangeHandler.OnChange` callbacks (two-phase safety). |
+
+A baseline belongs to the full `(Entity.Id, Entity.Version)` identity. An entity without one (new, or a replacement that reuses an id) is compared against `default` and reported only when its projected value differs from `default`.
 
 ---
 
@@ -178,23 +157,9 @@ Membership uses the full `(Entity.Id, Entity.Version)` identity. Reusing an id r
 
 ---
 
-## IChangeHandler\<TComponent\>
-
-[`MiniArch`] Handler interface for `ChangeWatch<TComponent, THandler>`.
-
-```csharp
-public interface IChangeHandler<TComponent>
-    where TComponent : unmanaged, IEquatable<TComponent>
-{
-    void OnChange(World world, Entity entity, in TComponent oldValue, in TComponent newValue);
-}
-```
-
----
-
 ## IChangeHandler\<TComponent, TValue\>
 
-[`MiniArch`] Handler interface for projected `ChangeWatch<TComponent, TValue, THandler>`.
+[`MiniArch`] Handler interface for `ChangeWatch<TComponent, TValue, THandler>`.
 
 ```csharp
 public interface IChangeHandler<TComponent, TValue>
@@ -202,11 +167,11 @@ public interface IChangeHandler<TComponent, TValue>
     where TValue : unmanaged, IEquatable<TValue>
 {
     TValue Project(in TComponent component);
-    void OnChange(World world, Entity entity, TValue oldValue, TValue newValue);
+    void OnChange(World world, Entity entity, in TValue oldValue, in TValue newValue);
 }
 ```
 
-- `Project` — transforms a component into the tracked value (e.g. extract a single field)
+- `Project` — transforms a component into the tracked value (e.g. extract a single field, or return the component itself)
 - `OnChange` — called during `Diff` for each entity whose projected value changed
 
 ---
@@ -243,11 +208,12 @@ Key properties:
 |---|---|
 | **No per-write cost** | Watch types do not intercept `Set`/`Add`/`Remove`. Zero cost when not used. |
 | **Two-phase callback safety** | `Diff` collects all changes into a buffer before dispatching any callbacks. A handler that mutates the world during `OnChange` (e.g. spawning a health bar entity) does not corrupt the diff iteration. |
-| **Stale slot semantics** | An entity slot that was never populated at `Snapshot` time reports `default` as the old value. Entities removed/destroyed after `Snapshot` are not reported (the current scan cannot find them). |
+| **Stale slot semantics** | An entity without a `Snapshot` baseline is compared against `default`: it is reported (old value `default`) only when its current value differs from `default`. Entities removed/destroyed after `Snapshot` are not reported (the current scan cannot find them). |
 | **No automatic baseline advance** | Multiple `Diff` calls against the same `Snapshot` repeat the same callbacks. Call `Snapshot` again to advance the baseline. |
 | **Handler mutation via `ref`** | Access `ref watch.Handler` to mutate the handler struct between `Snapshot`/`Diff` calls (e.g. toggle an accumulation flag). |
 | **Allocation** | Internal arrays grow as needed; after warm-up, steady-state `Snapshot`+`Diff` cycles allocate zero heap memory (no per-call GC allocations). |
-| **Dense epoch membership** | `TransitionWatch` uses dense epoch marks (`int[]` indexed by entity.Id) for O(1) membership checks, avoiding per-Diff clearing. |
+| **Dense version membership** | Baselines and `TransitionWatch` membership use a dense version array indexed by `Entity.Id` (0 = absent) for O(1) checks; the member list resets it at the next `Snapshot`/`Diff`. |
+| **Not bound to a world** | A watch scans whichever `World` is passed to `Snapshot`/`Diff`; entities are matched by `(Entity.Id, Entity.Version)`. |
 | **Filter flexibility** | `ChangeWatch` accepts an optional `QueryDescription` for multi-component filtering. `TransitionWatch` requires a non-empty `QueryDescription` filter (throws `ArgumentException` for empty). |
 
 ---
@@ -260,7 +226,7 @@ appended to typed stores and consumed as one deterministic batch.
 | Member | Description |
 |---|---|
 | `Create()` | Record entity creation |
-| `Track(Entity)` | Returns `EntitySlot` that auto-resolves placeholder→real on Submit/Replay |
+| `Track(Entity)` | Returns `EntitySlot` that resolves placeholder→real on Submit, or on `Replay(ownDelta, resolveSlots: true)` after `Snapshot()` + `Clear()` |
 | `Add<T>(Entity, T)` | Record component addition; existing-entity liveness is decided when the stream is consumed |
 | `Set<T>(Entity, T)` | Record component value change; existing-entity liveness is decided when the stream is consumed |
 | `Remove<T>(Entity)` | Record component removal; existing-entity liveness is decided when the stream is consumed |
@@ -270,11 +236,11 @@ appended to typed stores and consumed as one deterministic batch.
 | `Submit()` | Apply recorded changes synchronously; apply-time contract failures may leave earlier commands applied |
 | `Snapshot()` | Produce a budget-valid `FrameDelta` without applying; semantic validation is opt-in |
 | `SnapshotInto(FrameDelta)` | Produce into a reusable target; mandatory guard/budget failure leaves the target unchanged |
-| `Replay(FrameDelta, Boolean)` | Apply a delta to produce identical state; `true` resolves tracked `EntitySlot`s |
+| `Replay(FrameDelta, Boolean)` | Apply a delta to produce identical state; `true` resolves the `EntitySlot`s this stream tracked in the frame its last `Snapshot()` + `Clear()` produced. Pass `true` only for that own delta: placeholder numbers restart at 0 on every stream, so on a peer's delta it binds your slots to the peer's entities |
 | `SubmitAndSnapshotAsync()` | Submit synchronously and build a real-id delta in a worker; mandatory guards/budget run before handoff |
 | `SubmitAndSnapshotIntoAsync(FrameDelta)` | Reusable-target variant; after worker handoff, target content is undefined on failure |
 | `Clear()` | Discard recorded commands without applying |
-| `DeferredEntities` | Enable placeholder entity IDs for lockstep mode |
+| `new CommandStream(World, Boolean deferredEntities = false)` | Bind a stream to a world; `deferredEntities: true` fixes it to placeholder entity IDs for lockstep mode |
 
 **Rollback contract.** `CaptureState()` rejects outstanding real-id reservations, not every
 recorded frame. A successful `RestoreState()` invalidates any still-recorded frame from the old
@@ -284,11 +250,8 @@ timeline; consumption and further reservation/Clone/pending cancellation reject 
 `Submit`, `Snapshot`, and the async consume APIs do **not** implicitly run
 component-presence validation. Call `Validate()` explicitly before
 consuming when fail-before-mutation semantics are required for that contract.
-`Validate()` does not cover CreateMany group consistency, pending-slot invariants, or
-FrameDelta budgets; those remain consume-time checks. Modified CreateMany groups and duplicate
-writer component types are checked by every consume path before materialization, component
-application, deferred-id resolution or reusable-target clearing; fully cancelled groups need
-no live archetype. Failed Submit/async calls still discard the frame and can release real-id
+`Validate()` does not cover pending-slot invariants or FrameDelta budgets; those remain
+consume-time checks. Failed Submit/async calls still discard the frame and can release real-id
 reservations made during recording; this is not a promise of allocator rollback. The resulting typed apply and wire emit
 share the same prepared Create → Component Ops → Destroy ordering. Mandatory
 explicit/embedded Entity-reference, layout, and frame-budget guards still run before
@@ -312,13 +275,16 @@ Entity-bearing `LayoutKind.Auto` graphs remain unsupported and fail fast. Exact 
 public readonly struct EntitySlot
 {
     public Entity Value { get; }
-    public bool HasValue { get; }
     public static implicit operator Entity(EntitySlot slot) => slot.Value;
 }
 ```
 
-Obtained via `CommandStream.Track(Entity)`. Before Submit, `Value` returns the placeholder;
-after Submit or Replay, `Value` returns the resolved real entity.
+Obtained via `CommandStream.Track(Entity)`. Before resolution, `Value` returns the placeholder.
+`Submit` resolves it to the real entity. `Replay` resolves it only when called as
+`Replay(delta, resolveSlots: true)` on the same stream with that stream's own delta (the one
+its last `Snapshot()` + `Clear()` produced); `Replay` with the default `resolveSlots: false`
+leaves it a placeholder. Never pass `true` for a peer's delta: every stream numbers its
+placeholders from 0, so the slots would bind to the peer's entities and lose their registration.
 
 Each tracked placeholder owns a slot registration. `EntitySlot` is an external handle;
 it cannot be stored as an ECS component.
@@ -333,12 +299,10 @@ it cannot be stored as an ECS component.
 |---|---|
 | `MaxFrameBytes` | Maximum produced or accepted wire size (16 MiB) |
 | `MaxOpsPerFrame` | Maximum produced or accepted operation count (1,000,000) |
-| `DeltaCount` | Total number of delta entries |
-| `HasEntity(Entity)` | Check if an entity is referenced |
+| `OperationCount` | Total number of operations (bounded by `MaxOpsPerFrame`) |
 | `IsEmpty` | Whether the delta has no entries |
 | `AsSpan()` | Expose the packed wire bytes without copying |
 | `Deserialize(ReadOnlySpan<byte>)` | Validate and copy wire bytes into a reusable delta |
-| `FromWire(ReadOnlySpan<byte>)` | Allocate a delta from wire bytes |
 | `Validate()` | Validate an untrusted delta's internal state machine and payloads |
 
 ---
@@ -411,8 +375,8 @@ or `EntitySlot.Value` safe to reuse across the rollback. A `Snapshot()` → `Cle
 |---|---|
 | `Save(Stream, World)` | Write a canonical version-5 snapshot followed by CRC32 |
 | `Load(Stream)` | Strictly validate a v5 snapshot and return a new `World` |
-| `ComputeChecksum(World)` | Compute the legacy physical-row rollback projection hash, preserving entity-component association |
-| `ComputeCanonicalChecksum(World)` | Compute SHA-256 over the exact v5 payload, excluding its CRC trailer; the payload covers non-empty archetypes only |
+
+`World.Checksum()` and `World.CanonicalChecksum()` are the checksum entry points.
 
 Version 5 encodes unmanaged component **fields**, not raw CLR struct memory. Primitive
 values use fixed-width little-endian encoding; padding, offsets, alignment, declaration
@@ -429,7 +393,7 @@ canonical field shape must match the local component type.
 The canonical payload describes **non-empty archetypes only**: an archetype left empty by
 `Destroy` or by `RestoreState` contributes neither an archetype entry nor a schema entry, so
 two worlds that differ only by such leftovers produce the same `CanonicalChecksum()` and the
-same `Save` bytes. Chunk capacity, every slot version, a hierarchy-count field fixed at zero,
+same `Save` bytes. The initial archetype capacity, every slot version, a hierarchy-count field fixed at zero,
 and the ordered free list are still part of the payload. Older v5 files with a zero hierarchy
 count remain readable; files with nonzero hierarchy counts are rejected rather than silently
 losing relations. Older FrameDelta `0x04`/`0x05` relationship operations are likewise rejected
@@ -450,7 +414,7 @@ archetypes.
 var accessor = world.Access(entity);
 ref var pos = ref accessor.Get<Position>();
 ref var vel = ref accessor.Get<Velocity>();
-accessor.Set(new Health(100));
+accessor.Get<Health>() = new Health(100); // Get returns a writable ref
 bool hasArmor = accessor.Has<Armor>();
 ```
 
@@ -478,7 +442,7 @@ if (!fp.AsSpan().SequenceEqual(peerFp))
 
 [`MiniArch`] Implement `OnChunk(ChunkView)` on a `struct`; the JIT specialises the call site, removing delegate allocations. Parallel iteration also reuses its dispatch state: cached delegates and struct jobs allocate no library objects after warming the calling thread, job type, nesting depth, and capacities. First use, growth, exceptions, and allocations made by callbacks or their execution-context notifications are not covered.
 
-Parallel calls normally flow and restore execution context. With explicit `ExecutionContext.SuppressFlow()`, callback changes on the calling thread can remain visible, as with the previous TPL path. The single-partition entity-split fast path also invokes directly. Nested queries may execute inline on the current callback thread.
+`ForEachChunkParallel` splits the matched rows into ranges of at most `ceil(rows / ProcessorCount)` and never calls back on an empty chunk, so a callback may receive a row range of a chunk rather than the whole chunk. Every call flows and restores the captured execution context, and callback failures always surface as `AggregateException`, even for a single partition. With explicit `ExecutionContext.SuppressFlow()`, callback changes on the calling thread can remain visible. A parallel query started from inside a parallel callback runs inline on that callback thread.
 
 ```csharp
 var job = new MoveJob();
@@ -519,8 +483,8 @@ struct SumJob : IChunkForEach
 
 - `default(Entity)` is invalid; real entities start at `Version = 1`
 - `World.IsAlive(entity)` is the authoritative validity check
-- `Destroy(Entity)` removes only that entity; bulk `Destroy` and `Clear(query)` remove their explicitly selected entities, not entities reached through component `Entity` references
-- `UnsafeGetComponentSpanAt<T>` trusts a same-archetype cached column index in Release and must be locally justified by profiling
+- `Destroy(Entity)` removes only that entity; bulk `Destroy(span)` and `Destroy(query)` remove their explicitly selected entities, not entities reached through component `Entity` references
+- `ChunkView.GetSpan<T>` does not check in Release that the chunk has `T`; use `TryGetSpan<T>` for optional components
 - `CommandStream.Add<T>` is strict at consume time: adding a component already present on a surviving entity throws when that operation is applied; earlier commands in the same submit may already have mutated the World (call `Validate()` first for component-presence preflight)
 - `Set<T>()` throws if the entity does not have the component; use `Add<T>()` to add a new component
 - `WorldSnapshot` only supports unmanaged component types

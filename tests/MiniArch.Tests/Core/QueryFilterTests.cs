@@ -1,5 +1,3 @@
-using System.Collections;
-using System.Reflection;
 using MiniArch.Core;
 using MiniQueryCache = MiniArch.Core.QueryCache;
 
@@ -22,7 +20,7 @@ public sealed class QueryFilterTests
             .WithAny<TagA>()
             .WithAny<TagB>();
 
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
 
         var position = ComponentRegistry.Shared.GetOrCreate<Position>();
         var velocity = ComponentRegistry.Shared.GetOrCreate<Velocity>();
@@ -45,8 +43,8 @@ public sealed class QueryFilterTests
         var firstDescription = new QueryDescription().WithAny<TagA>().WithAny<TagB>();
         var secondDescription = new QueryDescription().WithAny<TagB>().WithAny<TagA>();
 
-        var first = MiniQueryCache.Create(world, in firstDescription);
-        var second = MiniQueryCache.Create(world, in secondDescription);
+        var first = world.GetOrCreateQueryCache(in firstDescription);
+        var second = world.GetOrCreateQueryCache(in secondDescription);
 
         Assert.Same(first, second);
     }
@@ -60,9 +58,9 @@ public sealed class QueryFilterTests
             .WithAny<TagA>()
             .WithAny<TagB>();
 
-        Assert.Equal(new[] { typeof(Position) }, description.RequiredTypes);
-        Assert.Equal(new[] { typeof(Velocity) }, description.ExcludedTypes);
-        Assert.Equal(new[] { typeof(TagA), typeof(TagB) }, description.AnyTypes);
+        Assert.Equal(new[] { typeof(Position) }, description.GetRequiredTypes().ToArray());
+        Assert.Equal(new[] { typeof(Velocity) }, description.GetExcludedTypes().ToArray());
+        Assert.Equal(new[] { typeof(TagA), typeof(TagB) }, description.GetAnyTypes().ToArray());
     }
 
     [Fact]
@@ -92,9 +90,9 @@ public sealed class QueryFilterTests
             .Without<Velocity>()
             .WithAny<TagA>();
 
-        Assert.Equal(new[] { typeof(Position) }, description.RequiredTypes);
-        Assert.Equal(new[] { typeof(Velocity) }, description.ExcludedTypes);
-        Assert.Equal(new[] { typeof(TagA) }, description.AnyTypes);
+        Assert.Equal(new[] { typeof(Position) }, description.GetRequiredTypes().ToArray());
+        Assert.Equal(new[] { typeof(Velocity) }, description.GetExcludedTypes().ToArray());
+        Assert.Equal(new[] { typeof(TagA) }, description.GetAnyTypes().ToArray());
     }
 
     [Fact]
@@ -104,8 +102,8 @@ public sealed class QueryFilterTests
         var firstDescription = new QueryDescription().With<Position>();
         var secondDescription = new QueryDescription().With<Position>();
 
-        var first = MiniQueryCache.Create(world, in firstDescription);
-        var second = MiniQueryCache.Create(world, in secondDescription);
+        var first = world.GetOrCreateQueryCache(in firstDescription);
+        var second = world.GetOrCreateQueryCache(in secondDescription);
 
         Assert.Same(first, second);
     }
@@ -117,13 +115,13 @@ public sealed class QueryFilterTests
         var withA = root.With<TagA>();
         var withB = root.With<TagB>();
 
-        Assert.Empty(root.RequiredTypes);
-        Assert.Equal(new[] { typeof(TagA) }, withA.RequiredTypes);
-        Assert.Equal(new[] { typeof(TagB) }, withB.RequiredTypes);
+        Assert.Empty(root.GetRequiredTypes().ToArray());
+        Assert.Equal(new[] { typeof(TagA) }, withA.GetRequiredTypes().ToArray());
+        Assert.Equal(new[] { typeof(TagB) }, withB.GetRequiredTypes().ToArray());
     }
 
     [Fact]
-    public void Description_query_is_materialized_only_when_requested()
+    public void Equal_complex_descriptions_share_one_cached_query()
     {
         var world = new World();
         var description = new QueryDescription()
@@ -131,11 +129,13 @@ public sealed class QueryFilterTests
             .Without<Velocity>()
             .WithAny<TagA>()
             .WithAny<TagB>();
+        var reordered = new QueryDescription()
+            .WithAny<TagB>()
+            .Without<Velocity>()
+            .WithAny<TagA>()
+            .With<Position>();
 
-        Assert.Equal(0, GetCachedQueryCount(world));
-
-        _ = MiniQueryCache.Create(world, in description);
-        Assert.Equal(1, GetCachedQueryCount(world));
+        Assert.Same(world.GetOrCreateQueryCache(in description), world.GetOrCreateQueryCache(in reordered));
     }
 
     [Fact]
@@ -148,7 +148,7 @@ public sealed class QueryFilterTests
             .WithAny<TagB>()
             .Exact();
 
-        var query = MiniQueryCache.Create(world, in description);
+        var query = world.GetOrCreateQueryCache(in description);
 
         Assert.Equal(0, query.Filter.Any.Count);
         Assert.True(query.Filter.Exact);
@@ -161,8 +161,8 @@ public sealed class QueryFilterTests
         var exactDesc = new QueryDescription().With<Position>().Exact();
         var nonExactDesc = new QueryDescription().With<Position>();
 
-        var exactQuery = MiniQueryCache.Create(world, in exactDesc);
-        var nonExactQuery = MiniQueryCache.Create(world, in nonExactDesc);
+        var exactQuery = world.GetOrCreateQueryCache(in exactDesc);
+        var nonExactQuery = world.GetOrCreateQueryCache(in nonExactDesc);
 
         Assert.NotSame(exactQuery, nonExactQuery);
     }
@@ -185,16 +185,7 @@ public sealed class QueryFilterTests
 
         Assert.Equal(exact, exactThenAny);
         Assert.Equal(exact.GetHashCode(), exactThenAny.GetHashCode());
-        Assert.Empty(exactThenAny.AnyTypes);
-    }
-
-    private static int GetCachedQueryCount(World world)
-    {
-        var field = typeof(World).GetField("_queries", BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.NotNull(field);
-        var value = field.GetValue(world);
-        var dictionary = Assert.IsAssignableFrom<IDictionary>(value);
-        return dictionary.Count;
+        Assert.Empty(exactThenAny.GetAnyTypes().ToArray());
     }
 }
 

@@ -22,7 +22,7 @@ public sealed class KnownLimitationTests
     public void Deferred_destroy_twice_on_same_placeholder_cancels_cleanly()
     {
         using var scratch = new World();
-        var recorder = new CommandStream(scratch) { DeferredEntities = true };
+        var recorder = new CommandStream(scratch, deferredEntities: true);
 
         var p = recorder.Create();
         recorder.Add(p, new Position(1, 1));
@@ -52,7 +52,7 @@ public sealed class KnownLimitationTests
     public void Deferred_add_then_destroy_same_placeholder_cancels_cleanly()
     {
         using var scratch = new World();
-        var recorder = new CommandStream(scratch) { DeferredEntities = true };
+        var recorder = new CommandStream(scratch, deferredEntities: true);
 
         var p = recorder.Create();
         recorder.Add(p, new Position(1, 1));

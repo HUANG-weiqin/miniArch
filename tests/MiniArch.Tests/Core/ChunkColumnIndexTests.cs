@@ -9,36 +9,57 @@ public sealed class ChunkColumnIndexTests
     private readonly record struct Health(int Value);
 
     [Fact]
-    public void UnsafeGetComponentSpanAt_reads_a_matching_pre_resolved_column()
+    public void TryGetSpan_returns_the_component_rows_of_a_flat_chunk()
     {
         using var world = new World();
         world.Create(new Position(1, 2), new Velocity(3, 4));
-        var query = world.Query(new QueryDescription().With<Position>().With<Velocity>());
-        var chunks = query.GetChunks();
-        Assert.Equal(1, chunks.Length);
-        var chunk = chunks[0];
+        var chunks = world.Query(new QueryDescription().With<Position>()).GetChunks();
+        var chunk = Assert.Single(chunks.ToArray());
 
-        Assert.True(chunk.TryGetComponentIndex<Position>(out var positionColumn));
-        var positions = chunk.UnsafeGetComponentSpanAt<Position>(positionColumn);
-
+        Assert.True(chunk.TryGetSpan<Position>(out var positions));
         Assert.Equal(new Position(1, 2), Assert.Single(positions.ToArray()));
+        Assert.False(chunk.TryGetSpan<Health>(out var missing));
+        Assert.True(missing.IsEmpty);
     }
 
-#if DEBUG
     [Fact]
-    public void UnsafeGetComponentSpanAt_rejects_a_mismatched_type_in_debug()
+    public void TryGetSpan_returns_the_component_rows_of_each_segment()
     {
         using var world = new World();
-        world.Create(new Position(1, 2), new Velocity(3, 4));
-        var query = world.Query(new QueryDescription().With<Position>().With<Velocity>());
-        var chunk = query.GetChunks()[0];
+        var first = world.Create(new Position(1, 2), new Velocity(3, 4));
+        var archetype = world.GetOrCreateQueryCache(new QueryDescription().With<Position>()).GetArchetypeSpan()[0];
+        archetype.ForceChunkedForTesting();
+        archetype.AddSegmentForTesting();
+        world.Create(new Position(5, 6), new Velocity(7, 8));
 
-        Assert.True(chunk.TryGetComponentIndex<Position>(out var positionColumn));
+        var chunks = world.Query(new QueryDescription().With<Position>()).GetChunks();
+        Assert.Equal(2, chunks.Length);
 
-        Assert.Throws<InvalidOperationException>(() =>
-        {
-            _ = chunk.UnsafeGetComponentSpanAt<Velocity>(positionColumn);
-        });
+        Assert.True(chunks[0].TryGetSpan<Velocity>(out var velocities));
+        Assert.Equal(new[] { new Velocity(3, 4), new Velocity(7, 8) }, velocities.ToArray());
+        Assert.True(chunks[1].TryGetSpan<Velocity>(out var emptySegment));
+        Assert.True(emptySegment.IsEmpty);
+        Assert.False(chunks[0].TryGetSpan<Health>(out _));
+        Assert.Equal(first, chunks[0].GetEntities()[0]);
+    }
+
+#if !DEBUG
+    // GetSpan is unchecked in Release (Debug asserts first): a missing
+    // component fails the same way whether the chunk is flat or a segment.
+    [Fact]
+    public void GetSpan_of_a_missing_component_throws_IndexOutOfRange_in_both_storage_modes()
+    {
+        using var world = new World();
+        world.Create(new Health(1));
+        world.Create(new Position(1, 2));
+        var description = new QueryDescription().With<Position>();
+
+        var flat = world.Query(in description).GetChunks()[0];
+        Assert.Throws<IndexOutOfRangeException>(() => { _ = flat.GetSpan<Health>(); });
+
+        world.GetOrCreateQueryCache(in description).GetArchetypeSpan()[0].ForceChunkedForTesting();
+        var segment = world.Query(in description).GetChunks()[0];
+        Assert.Throws<IndexOutOfRangeException>(() => { _ = segment.GetSpan<Health>(); });
     }
 #endif
 

@@ -8,29 +8,22 @@ internal static class ParallelQueryRunner
     [ThreadStatic]
     private static int t_callbackDepth;
 
-    internal static void Run<TForEach>(ChunkView[] chunks, int count, TForEach forEach)
+    internal static void Run<TForEach>(ReadOnlySpan<ChunkView> views, TForEach forEach)
         where TForEach : struct, IChunkForEach
     {
-        if (count == 0)
+        if (views.IsEmpty)
             return;
 
         var state = Cache<TForEach>.Rent();
         try
         {
             var threads = Environment.ProcessorCount;
-            var partitionCount = state.Build(chunks, count, threads);
+            var partitionCount = state.Build(views, threads);
             if (partitionCount == 0)
                 return;
-            // Only the split route called one partition directly; even one
-            // direct chunk previously went through Parallel.For.
-            if (count < threads && partitionCount == 1)
-            {
-                forEach.OnChunk(state.Partitions[0]);
-                return;
-            }
 
             var workerCount = 0;
-            // Nested callbacks stay on their current thread when the pool is saturated.
+            // Nested callbacks run inline (0 workers) regardless of pool state.
             if (t_callbackDepth == 0)
             {
                 ThreadPool.GetAvailableThreads(out var availableWorkers, out _);
@@ -115,7 +108,6 @@ internal static class ParallelQueryRunner
         private static readonly ContextCallback s_runCaller = static state => ((RunState<TForEach>)state!).RunCallerCallbacks();
         private readonly ManualResetEventSlim _done = new(false);
         private ChunkView[] _partitions = [];
-        private ChunkView[] _splitBuffer = [];
         private Worker[] _workers = [];
         private TForEach _forEach;
         private ExecutionContext? _context;
@@ -128,34 +120,34 @@ internal static class ParallelQueryRunner
 
         internal bool InUse { get; set; }
         internal RunState<TForEach>? Next { get; set; }
-        internal ChunkView[] Partitions => _partitions;
         internal Worker[] Workers => _workers;
 
-        internal int Build(ChunkView[] chunks, int count, int threads)
+        /// <summary>
+        /// Cuts the views into row ranges of at most ceil(rows / threads) rows, so the
+        /// work splits by rows rather than by storage shape. Empty views produce no
+        /// partition; the count is bounded by threads + views.Length.
+        /// </summary>
+        internal int Build(ReadOnlySpan<ChunkView> views, int threads)
         {
-            if (count >= threads)
-            {
-                _partitions = chunks;
-                _partitionCount = count;
-                return count;
-            }
+            var rows = 0;
+            foreach (var view in views)
+                rows += view.Count;
+            if (rows == 0)
+                return 0;
 
-            if (_splitBuffer.Length < threads)
-                _splitBuffer = new ChunkView[threads];
-            _partitions = _splitBuffer;
-            var subPerChunk = Math.Max(1, threads / count);
-            for (var i = 0; i < count; i++)
+            var grain = rows / threads + (rows % threads == 0 ? 0 : 1);
+            var capacity = threads + views.Length;
+            if (_partitions.Length < capacity)
+                _partitions = new ChunkView[capacity];
+
+            foreach (var view in views)
             {
-                var entities = chunks[i].Count;
-                var per = entities / subPerChunk;
-                var remainder = entities % subPerChunk;
-                var start = 0;
-                for (var j = 0; j < subPerChunk; j++)
+                var count = view.Count;
+                for (var start = 0; start < count;)
                 {
-                    var size = per + (j < remainder ? 1 : 0);
-                    if (size > 0)
-                        _partitions[_partitionCount++] = chunks[i].Slice(start, size);
-                    start += size;
+                    var length = Math.Min(grain, count - start);
+                    _partitions[_partitionCount++] = view.Slice(start, length);
+                    start += length;
                 }
             }
 
@@ -270,10 +262,8 @@ internal static class ParallelQueryRunner
 
         internal void Clear()
         {
-            // Direct chunks belong to QueryCache; clear only our split copies.
-            if (ReferenceEquals(_partitions, _splitBuffer))
-                Array.Clear(_splitBuffer, 0, _partitionCount);
-            _partitions = [];
+            // Drop archetype references so a pooled state does not keep a World alive.
+            Array.Clear(_partitions, 0, _partitionCount);
             for (var i = 0; i < _workerCount; i++)
                 _workers[i].Error = null;
             _forEach = default;

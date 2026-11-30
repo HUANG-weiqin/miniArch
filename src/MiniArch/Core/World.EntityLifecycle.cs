@@ -1,4 +1,4 @@
-﻿using System.Diagnostics.CodeAnalysis;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -40,13 +40,8 @@ public sealed partial class World
         }
     }
 
-    private void EnsureEntityCapacity(int requiredCount)
-    {
-        if (requiredCount <= _records.Length) return;
-        const int maxArray = 0x7FFFFFC7;
-        var newLength = Math.Max(requiredCount, Math.Min(_records.Length * 2, maxArray));
-        Array.Resize(ref _records, newLength);
-    }
+    private void EnsureEntityCapacity(int requiredCount) =>
+        ArrayGrowth.EnsureLength(ref _records, requiredCount, 0);
 
     /// <summary>
     /// Destroys only the specified entity.
@@ -55,7 +50,7 @@ public sealed partial class World
     /// <para><b>When to use:</b> destroying a single entity.</para>
     /// <para><b>When NOT to use:</b> destroying many entities — use
     /// <see cref="Destroy(ReadOnlySpan{Entity})"/> for batch optimization,
-    /// or <see cref="Clear(in QueryDescription)"/> for archetype-level teardown.</para>
+    /// or <see cref="Destroy(in QueryDescription)"/> for archetype-level teardown.</para>
     /// </remarks>
     public void Destroy(Entity entity)
     {
@@ -66,7 +61,7 @@ public sealed partial class World
 
     internal void DestroyIfAlive(Entity entity)
     {
-        if (!TryGetAliveRecord(entity, out var info))
+        if (!TryGetLocation(entity, out var info))
             return;
 
         DestroyAliveEntity(entity, info);
@@ -103,9 +98,8 @@ public sealed partial class World
     /// clears use unordered hole-fill compaction.
     /// </para>
     /// <para><b>When to use:</b> you have a batch of entity handles to destroy and want the
-    /// grouped storage work. Performance depends on density and scratch warmup. For query-based destroy,
-    /// see <see cref="Destroy(in QueryDescription)"/>. For archetype-level teardown,
-    /// see <see cref="Clear(in QueryDescription)"/>.</para>
+    /// grouped storage work. Performance depends on density and scratch warmup. To destroy every
+    /// entity of the matching archetypes, use <see cref="Destroy(in QueryDescription)"/>.</para>
     /// </remarks>
     public void Destroy(ReadOnlySpan<Entity> entities)
     {
@@ -154,26 +148,15 @@ public sealed partial class World
     /// Destroys all entities matching <paramref name="description"/> by clearing their archetypes.
     /// </summary>
     /// <remarks>
-    /// Matching archetypes use the same direct reset path as <see cref="Clear(in QueryDescription)"/>.
+    /// Entities in matching archetypes have their versions advanced and IDs recycled
+    /// in query order, then each archetype is reset in one step. No per-entity
+    /// validation or grouping is performed.
     /// </remarks>
     public void Destroy(in QueryDescription description)
     {
-        Clear(in description);
-    }
-
-    /// <summary>
-    /// Clears all entities from every archetype matching <paramref name="description"/>.
-    /// </summary>
-    /// <remarks>
-    /// This is also the path used by <see cref="Destroy(in QueryDescription)"/>:
-    /// entities in matching archetypes have their versions advanced and IDs recycled
-    /// before each archetype is reset. No per-entity validation is performed.
-    /// </remarks>
-    public void Clear(in QueryDescription description)
-    {
         AssertNotDisposed();
 
-        var query = GetAdvancedQuery(in description);
+        var query = GetOrCreateQueryCache(in description);
         var archetypes = query.GetArchetypeSpan();
         if (archetypes.Length == 0)
             return;
@@ -188,56 +171,28 @@ public sealed partial class World
 
         EnsureFreeIdCapacity(_freeIdCount + totalKill);
 
-        for (var ai = 0; ai < archetypes.Length; ai++)
+        foreach (var archetype in archetypes)
         {
-            var archetype = archetypes[ai];
-            var entities = archetype.GetEntities();
-
-            KillEntityRecords(entities);
+            for (var chunk = 0; chunk < archetype.ChunkCount; chunk++)
+                KillEntityRecords(archetype.GetChunkEntities(chunk));
             archetype.ResetCount();
         }
     }
 
-    internal bool TryGetLocation(Entity entity, out EntityInfo info)
-    {
-        AssertNotDisposed();
-        if (entity.Id < 0 || entity.Id >= _entitySlotCount)
-        {
-            info = default;
-            return false;
-        }
-
-        ref var record = ref _records[entity.Id];
-        if (!record.IsOccupied || record.Version != entity.Version)
-        {
-            info = default;
-            return false;
-        }
-
-        info = new EntityInfo(record.Version, record.Archetype, record.RowIndex);
-        return true;
-    }
+    /// <summary>
+    /// Returns whether an entity is alive. Returns false after Dispose (a
+    /// disposed World has no entities) instead of throwing.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsAlive(Entity entity) => TryGetLocation(entity, out _);
 
     /// <summary>
-    /// Returns whether an entity is alive.
+    /// Copies the record of a live entity. The single liveness check: the id
+    /// is a created slot, the slot is occupied and the versions match. It does
+    /// not check disposal: a disposed World has no slots, so nothing is found.
     /// </summary>
-    /// <remarks>
-    /// Intentionally omits <see cref="AssertNotDisposed"/>: after Dispose,
-    /// <c>_entitySlotCount</c> is 0 so the bounds check returns false for all
-    /// IDs — semantically correct (nothing is alive) without the branch overhead.
-    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool IsAlive(Entity entity)
-    {
-        if ((uint)entity.Id >= (uint)_entitySlotCount)
-            return false;
-
-        ref var record = ref _records[entity.Id];
-        return record.IsOccupied && record.Version == entity.Version;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal bool TryGetAliveRecord(Entity entity, out EntityRecord record)
+    internal bool TryGetLocation(Entity entity, out EntityRecord record)
     {
         if ((uint)entity.Id >= (uint)_entitySlotCount)
         {
@@ -245,24 +200,53 @@ public sealed partial class World
             return false;
         }
 
-        ref var data = ref MemoryMarshal.GetArrayDataReference(_records);
-        record = Unsafe.Add(ref data, entity.Id);
+        // _entitySlotCount <= _records.Length, so the slot is in the array.
+        record = Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_records), entity.Id);
         return record.IsOccupied && record.Version == entity.Version;
     }
 
-    private void AssertValidEntityId(int id, Entity entity)
+    /// <summary>
+    /// <see cref="TryGetLocation"/> for callers that require a live entity:
+    /// throws <see cref="InvalidOperationException"/> when it is not.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private EntityRecord RequireLocation(Entity entity)
     {
-        if ((uint)id >= (uint)_entitySlotCount)
-            ThrowInvalidEntity(entity);
+        if (!TryGetLocation(entity, out var record))
+            ThrowNotAlive(entity);
+        return record;
+    }
+
+    // Cold path of RequireLocation: works out which liveness check failed.
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ThrowNotAlive(Entity entity)
+    {
+        if ((uint)entity.Id >= (uint)_entitySlotCount)
+        {
+            throw new InvalidOperationException(
+                $"Entity {entity} does not exist: id {entity.Id} is outside the {_entitySlotCount} created slots. " +
+                "It was never created, or the handle is corrupt.");
+        }
+
+        var current = _records[entity.Id];
+        if (!current.IsOccupied)
+        {
+            throw new InvalidOperationException(
+                $"Entity {entity} is no longer alive: slot {entity.Id} is empty. " +
+                "It was destroyed, or it is a CommandStream reservation that has not been submitted.");
+        }
+
+        throw new InvalidOperationException(
+            $"Entity {entity} is no longer alive: slot {entity.Id} now holds version {current.Version}. " +
+            "The handle is stale: the entity was destroyed and its slot reused.");
     }
 
     /// <summary>
-    /// Unchecked direct record access for hot paths that have already validated
-    /// entity existence. Caller guarantees <c>entity.Id</c> is in range and the
-    /// entity is alive (slot occupied, version matches).
-    /// <para/>
-    /// Used by <c>ComponentStore&lt;T&gt;.ApplyToWorld</c> where the Submit order
-    /// ensures <c>ApplyComponentStores</c> runs before <c>ApplyDestroys</c>.
+    /// Record read without the occupancy/version check; disposal and the id
+    /// range are still checked. Callers are the <c>ComponentStore&lt;T&gt;</c>
+    /// preflight and apply loops, which run after consume-time stale pruning
+    /// and before any destroy of the frame, so every entity read here is alive.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal EntityRecord GetRecordFast(Entity entity)
@@ -275,53 +259,19 @@ public sealed partial class World
         return Unsafe.Add(ref data, entity.Id);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private EntityRecord RequireLocation(Entity entity)
-    {
-        var id = entity.Id;
-        AssertValidEntityId(id, entity);
-
-        ref var record = ref _records[id];
-        if (!record.IsOccupied || record.Version != entity.Version)
-        {
-            ThrowStaleEntity(entity);
-        }
-
-        return record;
-    }
-
-    [DoesNotReturn]
-    private static void ThrowInvalidEntity(Entity entity)
-    {
-        throw new InvalidOperationException($"Entity {entity} does not exist. The entity may have never been created, or its id is invalid.");
-    }
-
-    [DoesNotReturn]
-    private static void ThrowStaleEntity(Entity entity)
-    {
-        throw new InvalidOperationException($"Entity {entity} is no longer alive. It may have been destroyed in a previous frame or the handle is stale.");
-    }
-
     private void DestroySingle(Entity entity, EntityRecord info)
     {
-        var arch = info.Archetype!;
-
-        arch.RemoveAt(info.RowIndex, out var movedEntity);
+        // Reserve the free-list slot before touching storage, like the batch paths.
+        EnsureFreeIdCapacity(_freeIdCount + 1);
+        info.Archetype!.RemoveAt(info.RowIndex, _records);
         KillEntityRecord(entity);
-
-        if (movedEntity.IsValid)
-        {
-            ref var movedRecord = ref _records[movedEntity.Id];
-            movedRecord.Archetype = info.Archetype;
-            movedRecord.RowIndex = info.RowIndex;
-        }
     }
 
     private void BeginDestroyCollection(int candidateCapacity)
     {
         _destroyOrderScratch.Clear();
         _destroyOrderScratch.EnsureCapacity(candidateCapacity);
-        EnsureDestroyVisitedCapacity(_entitySlotCount);
+        ArrayGrowth.EnsureLength(ref _destroyVisitedGen, _entitySlotCount, 0);
 
         if (++_destroyCurrentGen == 0)
         {
@@ -447,11 +397,8 @@ public sealed partial class World
 
         KillEntityRecords(CollectionsMarshal.AsSpan(_destroyOrderScratch));
 
-        // Clear archetype references so they can be GC'd if the archetype is
-        // later removed from the world. Value-type arrays (int/bool) are
-        // overwritten on next use and don't need clearing.
-        Array.Clear(groupArchetypes, 0, groupCount);
-
+        // Group slots are rewritten before they are read, and archetypes live as
+        // long as the World, so the scratch keeps its references.
         _destroyOrderScratch.Clear();
     }
 
@@ -496,9 +443,9 @@ public sealed partial class World
             var removeCount = groupCounts[groupIndex];
 
             // Sparse: per-entity RemoveAt using current entity record lookups.
-            // O(R) — no archetype scan, no sort. Same algorithm as guarded
-            // for-loop: look up current row from record, RemoveAt, update
-            // moved entity's record. Each RemoveAt is O(1) swap-remove.
+            // O(R) — no archetype scan, no sort. Each RemoveAt is an O(1)
+            // swap-remove that also updates the moved entity's record, so a
+            // later candidate's row is read fresh from its record.
             //
             // Crossover at R ≈ M/5: per-entity costs R×~40 cycles (RemoveAt +
             // record lookup + update), dense scan costs M×~2 cycles + R×~30.
@@ -506,17 +453,7 @@ public sealed partial class World
             if (UseSparseDestroy(removeCount, entityCount))
             {
                 for (var ci = groupFirstCandidateIndices[groupIndex]; ci >= 0; ci = candidateNextIndices[ci])
-                {
-                    ref var record = ref _records[_destroyOrderScratch[ci].Id];
-                    var row = record.RowIndex;
-                    archetype.RemoveAt(row, out var movedEntity);
-                    if (movedEntity.IsValid)
-                    {
-                        ref var movedRecord = ref _records[movedEntity.Id];
-                        movedRecord.Archetype = archetype;
-                        movedRecord.RowIndex = row;
-                    }
-                }
+                    archetype.RemoveAt(_records[_destroyOrderScratch[ci].Id].RowIndex, _records);
                 continue;
             }
 
@@ -543,27 +480,23 @@ public sealed partial class World
         return _destroyRowMarkGen;
     }
 
-    // Bulk callers reserve the full free-list capacity before mutating storage.
+    // Ends the slot's current life: resets the record to unoccupied, advances
+    // the version and pushes the id on the free list. Callers reserve the
+    // free-list capacity (EnsureFreeIdCapacity) before they mutate storage, so
+    // nothing allocates after the first mutation.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void KillEntityRecord(Entity entity)
+    {
+        ref var record = ref _records[entity.Id];
+        record = default;
+        record.Version = NextEntityVersion(entity);
+        _freeIds[_freeIdCount++] = entity.Id;
+    }
+
     private void KillEntityRecords(ReadOnlySpan<Entity> entities)
     {
         for (var i = 0; i < entities.Length; i++)
-        {
-            var entity = entities[i];
-            var nextVersion = NextEntityVersion(entity);
-            ref var record = ref _records[entity.Id];
-            record = default;
-            record.Version = nextVersion;
-            _freeIds[_freeIdCount++] = entity.Id;
-        }
-    }
-
-    private void KillEntityRecord(Entity entity)
-    {
-        var nextVersion = NextEntityVersion(entity);
-        ref var record = ref _records[entity.Id];
-        record = default;
-        record.Version = nextVersion;
-        PushFreeIdUnsafe(entity.Id);
+            KillEntityRecord(entities[i]);
     }
 
     private Entity CreateInArchetype(Archetype archetype, out int rowIndex)
@@ -577,7 +510,7 @@ public sealed partial class World
         try
         {
 #endif
-        var id = AcquireEntityIdUnsafe(out var version);
+        var id = AcquireEntityId(out var version);
         entity = new Entity(id, version);
         rowIndex = archetype.AddEntity(entity);
         ref var record = ref _records[id];
@@ -595,13 +528,12 @@ public sealed partial class World
         return entity;
     }
 
-    private readonly object _entityIdLock = new();
-
-    private int AcquireEntityIdUnsafe(out int version)
+    // Takes the most recently freed id (LIFO) or appends a fresh slot.
+    private int AcquireEntityId(out int version)
     {
         if (_freeIdCount > 0)
         {
-            var recycledId = PopFreeIdUnsafe();
+            var recycledId = _freeIds[--_freeIdCount];
             version = _records[recycledId].Version;
             return recycledId;
         }
@@ -614,138 +546,75 @@ public sealed partial class World
         return id;
     }
 
-    private void PushFreeIdUnsafe(int id)
-    {
-        if (_freeIdCount == _freeIds.Length)
-        {
-            const int maxArray = 0x7FFFFFC7;
-            var newCapacity = Math.Min(
-                _freeIds.Length == 0 ? 4 : _freeIds.Length * 2, maxArray);
-            Array.Resize(ref _freeIds, newCapacity);
-        }
-
-        _freeIds[_freeIdCount++] = id;
-    }
-
-    private void EnsureFreeIdCapacity(int required)
-    {
-        if (_freeIds.Length >= required)
-            return;
-
-        const int maxArray = 0x7FFFFFC7;
-        var newCapacity = _freeIds.Length;
-        if (newCapacity == 0)
-            newCapacity = 4;
-        while (newCapacity < required)
-        {
-            if (newCapacity > maxArray / 2) { newCapacity = maxArray; break; }
-            newCapacity *= 2;
-        }
-        Array.Resize(ref _freeIds, newCapacity);
-    }
-
-    private int PopFreeIdUnsafe()
-    {
-        return _freeIds[--_freeIdCount];
-    }
+    private void EnsureFreeIdCapacity(int required) =>
+        ArrayGrowth.EnsureLength(ref _freeIds, required, 4);
 
     /// <summary>
-    /// Moves the free-list entry for <c>id</c> to the end, preserving the
-    /// relative order of other entries. Only moves the expected generation;
-    /// if the slot was reused or is absent from the free list, this is a no-op.
+    /// Moves the free-list entry of slot <c>id</c> at <paramref name="expectedVersion"/>
+    /// to the end, keeping the order of the other entries. A no-op when that slot
+    /// generation is not on the free list (for example, the slot was reused).
     /// </summary>
     /// <remarks>
-    /// Used by <see cref="CommandStream.Submit"/> to align the free-list order
-    /// of cancelled pending entities with the batch-order Release ops emitted in
-    /// the wire. See B6 in <c>kb-code-review-findings.md</c>.
-    /// <para/>
-    /// <b>Performance note:</b> O(N) scan + O(N) shift. Same rationale as
-    /// <see cref="TryRemoveFromFreeList"/> —a Dictionary index was evaluated but
-    /// rejected. Realistic cancel batch size per frame is &lt;1000; beyond that
-    /// the frame itself is already too heavy. Keep as-is.
+    /// <see cref="CommandStream.Submit"/> uses it to align the free-list order of
+    /// cancelled pending entities with the batch-order Release ops emitted in the
+    /// wire (B6 in <c>kb-code-review-findings.md</c>). Cost: see
+    /// <see cref="TryRemoveFromFreeList"/>.
     /// </remarks>
     internal void RepushFreeEntry(int id, int expectedVersion)
     {
-        if ((uint)id >= (uint)_entitySlotCount || _records[id].Version != expectedVersion)
-            return;
-
-        for (var i = 0; i < _freeIdCount; i++)
-        {
-            if (_freeIds[i] == id)
-            {
-                // Remove from current position (shift survivors left).
-                _freeIdCount--;
-                Array.Copy(_freeIds, i + 1, _freeIds, i, _freeIdCount - i);
-                // Re-append at end.
-                PushFreeIdUnsafe(id);
-                return;
-            }
-        }
-    }
-
-    internal Entity ReserveDeferredEntity()
-    {
-        lock (_entityIdLock)
-        {
-            return ReserveDeferredEntityUnsafe();
-        }
+        if (TryRemoveFromFreeList(new Entity(id, expectedVersion)))
+            _freeIds[_freeIdCount++] = id; // the removal left room
     }
 
     /// <summary>
-    /// Reserves an entity id without taking the world-level allocator lock.
-    /// The caller must guarantee no other thread is reserving or mutating this world.
+    /// Reserves an entity id for a <see cref="CommandStream"/> create or a replayed
+    /// placeholder: takes the next id from the allocator and counts it as reserved
+    /// until it is materialized or released. Single-threaded like every World write.
     /// </summary>
-    internal Entity ReserveDeferredEntityUnsafe()
+    internal Entity ReserveEntity()
     {
-        var id = AcquireEntityIdUnsafe(out var version);
+        var id = AcquireEntityId(out var version);
         _reservedCount++;
         return new Entity(id, version);
     }
 
     internal void ReleaseReservedEntity(Entity entity)
     {
-        if (entity.Id < 0 || entity.Id >= _entitySlotCount)
-        {
-            throw new InvalidOperationException($"Entity {entity} is not a valid deferred entity. The entity handle may be invalid or already materialized.");
-        }
+        if (!TryReleaseReserved(entity))
+            ThrowNotReserved(entity);
+    }
 
-        ref var record = ref _records[entity.Id];
-        if (record.IsOccupied || record.Version != entity.Version)
-        {
-            throw new InvalidOperationException($"Entity {entity} is not a deferred reserved entity. It may have already been materialized or was never reserved via CommandStream.");
-        }
-
-        var nextVersion = NextEntityVersion(entity);
-        record.Version = nextVersion;
-        PushFreeIdUnsafe(entity.Id);
-        _reservedCount--;
-        ReservedReleaseEpoch++;
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowNotReserved(Entity entity)
+    {
+        throw new InvalidOperationException(
+            $"Entity {entity} is not a reserved entity: it was never reserved, " +
+            "or it has already been materialized or released.");
     }
 
     /// <summary>
-    /// Releases the reserved id if (and only if) <paramref name="entity"/> is still
-    /// in the reserved (not yet materialized, not yet released) state. Returns false
-    /// for alive/free/destroyed entities without throwing —use this on cleanup paths
-    /// where the entity state is not known a priori.
+    /// Releases a reservation: when <paramref name="entity"/> matches an unoccupied
+    /// slot at its current version, the slot goes back to the free list with the
+    /// next version. Returns false otherwise (alive, already released, or stale),
+    /// so cleanup paths can call it without knowing the entity's state.
     /// </summary>
+    /// <remarks>
+    /// A reserved record is always unoccupied with the reserved version, so the
+    /// release is exactly <see cref="KillEntityRecord"/>. The check cannot tell a
+    /// reservation from a free slot addressed at its next, not yet issued version;
+    /// callers pass only handles that were reserved.
+    /// </remarks>
     internal bool TryReleaseReserved(Entity entity)
     {
-        if ((uint)entity.Id >= (uint)_entitySlotCount) return false;
-        ref var record = ref _records[entity.Id];
-        if (record.IsOccupied || record.Version != entity.Version) return false;
+        if (!IsSlotReserved(entity))
+            return false;
 
-        var nextVersion = NextEntityVersion(entity);
-        record.Version = nextVersion;
-        PushFreeIdUnsafe(entity.Id);
+        EnsureFreeIdCapacity(_freeIdCount + 1);
+        KillEntityRecord(entity);
         _reservedCount--;
         ReservedReleaseEpoch++;
         return true;
-    }
-
-    private void EnsureDestroyVisitedCapacity(int slotCount)
-    {
-        if (_destroyVisitedGen.Length < slotCount)
-            Array.Resize(ref _destroyVisitedGen, Math.Max(slotCount, _destroyVisitedGen.Length * 2));
     }
 
     private void EnsureDestroyBatchCapacity(int count)
@@ -754,8 +623,7 @@ public sealed partial class World
         var groupCapacity = Math.Min(count, _archetypes.Count);
         if (_destroyGroupArchetypes.Length < groupCapacity)
         {
-            var newLen = Math.Max(groupCapacity, _destroyGroupArchetypes.Length * 2);
-            if (newLen < 16) newLen = 16;
+            var newLen = ArrayGrowth.NextLength(_destroyGroupArchetypes.Length, groupCapacity, 16);
 
             Array.Resize(ref _destroyGroupArchetypes, newLen);
             Array.Resize(ref _destroyGroupCounts, newLen);
@@ -765,8 +633,7 @@ public sealed partial class World
 
         if (_destroyCandidateNext.Length < count)
         {
-            var newLen = Math.Max(count, _destroyCandidateNext.Length * 2);
-            if (newLen < 16) newLen = 16;
+            var newLen = ArrayGrowth.NextLength(_destroyCandidateNext.Length, count, 16);
 
             Array.Resize(ref _destroyCandidateNext, newLen);
             Array.Resize(ref _destroyCandidateRows, newLen);
@@ -774,17 +641,20 @@ public sealed partial class World
         }
     }
 
+    /// <summary>
+    /// Reserves a real-id Replay endpoint. Only two allocator states accept it:
+    /// a free-list slot with the same version, or the next fresh slot at
+    /// version 1. Anything else (including a slot already reserved on this
+    /// world) fails before any allocator mutation.
+    /// </summary>
     private void EnsureReplayReservation(Entity entity)
     {
         if ((uint)entity.Id < (uint)_entitySlotCount &&
             !_records[entity.Id].IsOccupied &&
-            _records[entity.Id].Version == entity.Version)
+            _records[entity.Id].Version == entity.Version &&
+            TryRemoveFromFreeList(entity))
         {
-            // A source host may replay its own Snapshot before clearing the
-            // producer stream. In that case this exact slot is already reserved
-            // and therefore absent from the free list; do not count it twice.
-            if (TryRemoveFromFreeList(entity))
-                _reservedCount++;
+            _reservedCount++;
             return;
         }
 
@@ -796,8 +666,10 @@ public sealed partial class World
         }
 
         throw new InvalidOperationException(
-            $"Replay failed: entity {entity} cannot be reserved from the target world's current allocator state. " +
-            "The source and target worlds may be out of sync.");
+            $"Replay failed: entity {entity} cannot be reserved from the target world's current allocator state; " +
+            "it is neither a matching free slot nor the next fresh slot. The source and target worlds may be " +
+            "out of sync, or the slot is an outstanding reservation on the target: a real-id producer applies " +
+            "its own frame with Submit, not Replay.");
     }
 
     private void ReserveReplayFreshSlot(Entity entity)
@@ -807,63 +679,43 @@ public sealed partial class World
         _entitySlotCount = entity.Id + 1;
     }
 
+    /// <summary>
+    /// Removes the free-list entry of <paramref name="entity"/>'s slot when that
+    /// slot is free at exactly the handle's version; returns whether it did.
+    /// </summary>
     /// <remarks>
-    /// Scans from the tail because the common case is removing the most
-    /// recently pushed entry (stack-top, the entity just reserved).
-    /// Reverse scan makes that a single iteration.
+    /// Survivors are shifted left (not swap-removed) to keep free-list order:
+    /// <see cref="AcquireEntityId"/> pops from the end (LIFO), so a swap-remove
+    /// would reorder survivors and make Replay's free list diverge from Submit's
+    /// when Reserve and Release interleave within one frame (cancelled pending
+    /// entities). The scan starts at the tail because the usual target is the
+    /// entry pushed last.
     /// <para/>
-    /// Survivors are shifted left (not swap-removed) to preserve free-list
-    /// order. This is essential: Submit's Create pops from the end via
-    /// <see cref="PopFreeIdUnsafe"/> (LIFO), so a swap-remove here would
-    /// reorder survivors and diverge from Submit's free-list state when
-    /// Reserve+Release are interleaved within one frame (cancelled pending
-    /// entities). Shift keeps Replay's free-list order identical to Submit's.
-    /// <para/>
-    /// <b>Performance note:</b> O(N) scan + O(N) Array.Copy shift. This is
-    /// intentionally NOT optimized with a Dictionary index —the callers
-    /// (Replay Reserve ops, Submit cancel) are batch operations where
-    /// realistic batch size is &lt;1000 per frame. At 100K entries the shift
-    /// is ~0.5ms (memmove), but 100K Reserve ops in one frame is itself
-    /// impractical. A Dictionary index would add O(1) overhead to the hot
-    /// Push/Pop paths for marginal benefit. Keep as-is.
+    /// <b>Cost:</b> O(free count) scan plus shift, paid once per replayed Reserve
+    /// op or realigned cancel; realistic per-frame counts stay below 1000. A
+    /// Dictionary index was rejected because it would tax every push and pop.
     /// See .knowledge/kb-hardening-roadmap.md §M2.3.
     /// </remarks>
     private bool TryRemoveFromFreeList(Entity entity)
     {
+        if ((uint)entity.Id >= (uint)_entitySlotCount || _records[entity.Id].Version != entity.Version)
+            return false;
+
         for (var i = _freeIdCount - 1; i >= 0; i--)
         {
-            if (_freeIds[i] == entity.Id && _records[entity.Id].Version == entity.Version)
-            {
-                _freeIdCount--;
-                Array.Copy(_freeIds, i + 1, _freeIds, i, _freeIdCount - i);
-                return true;
-            }
+            if (_freeIds[i] != entity.Id)
+                continue;
+
+            _freeIdCount--;
+            Array.Copy(_freeIds, i + 1, _freeIds, i, _freeIdCount - i);
+            return true;
         }
 
         return false;
     }
 
     /// <summary>
-    /// Places a previously-reserved entity into an archetype at an already-allocated
-    /// row. Used by the CommandStream CreateMany bulk materialization fast path,
-    /// which pre-allocates all rows via <see cref="Archetype.AllocateRows"/> and
-    /// then fills them in a tight loop. Performs the same record update and
-    /// reserved-count guard as <see cref="PlaceEntityInArchetype"/>.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void MaterializeReservedEntityAt(Entity entity, Archetype archetype, int rowIndex)
-    {
-        archetype.WriteEntityAt(rowIndex, entity);
-        ref var record = ref _records[entity.Id];
-        if (!record.IsOccupied && record.Version == entity.Version)
-            _reservedCount--;
-        record.Archetype = archetype;
-        record.RowIndex = rowIndex;
-    }
-
-    /// <summary>
     /// Returns <c>entity.Version + 1</c>, wrapping to 1 on overflow past <see cref="int.MaxValue"/>.
-    /// Must be called before any mutation (archetype RemoveAt or record write).
     /// </summary>
     private static int NextEntityVersion(Entity entity)
     {

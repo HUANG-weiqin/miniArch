@@ -25,7 +25,7 @@ readonly record struct OwnerTag(int HostId);
 /// Multi-host placeholder lockstep correctness verifier.
 ///
 /// N independent hosts each record random ops into their own CommandStream
-/// (DeferredEntities=true), Snapshot() a placeholder delta, Clear(), then
+/// (deferredEntities: true), Snapshot() a placeholder delta, Clear(), then
 /// ALL hosts replay ALL N deltas in fixed hostId order. Cross-host
 /// CanonicalChecksum byte-level convergence is verified at the configured
 /// interval and always on the final frame.
@@ -78,7 +78,7 @@ sealed class LockstepSoakRunner
         {
             HostId = hostId;
             World = new World();
-            Stream = new CommandStream(World) { DeferredEntities = true };
+            Stream = new CommandStream(World, deferredEntities: true);
             Rng = new Random(cfg.Seed * 1000003 + hostId);
         }
     }

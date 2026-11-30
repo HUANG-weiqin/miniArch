@@ -441,7 +441,7 @@ PerfResult MeasureBucketQuery(int P, Func<World, ComponentBucketQuery<CardZone>,
 
 long CountOnly_Bucket(World _, ComponentBucketQuery<CardZone> query, Entity[] _buffer, int P)
 {
-    return query.Count(new CardZone(0));
+    return query.Get(new CardZone(0), default);
 }
 
 long Read2_Bucket(World world, ComponentBucketQuery<CardZone> query, Entity[] buffer, int P)
@@ -496,7 +496,7 @@ long AutoFreshness_Bucket(World world, ComponentBucketQuery<CardZone> query, Ent
         world.Set(entity, newZone);
 
     // Phase 2: read through query (triggers auto-freshness).
-    return query.Count(new CardZone(0));
+    return query.Get(new CardZone(0), default);
 }
 
 // ════════════════════════════════════════════════════════════════

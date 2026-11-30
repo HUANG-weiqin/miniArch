@@ -12,7 +12,7 @@ public sealed class WorldCloneTests
     [Fact]
     public void Clone_preserves_entity_metadata_values_and_archetype_membership()
     {
-        var world = new World(chunkCapacity: 2);
+        var world = new World(initialArchetypeCapacity: 2);
 
         var first = world.CreateEmpty();
         var second = world.CreateEmpty();
@@ -29,18 +29,18 @@ public sealed class WorldCloneTests
 
         Assert.True(cloned.TryGetLocation(first, out var firstLocation));
         Assert.Equal(first.Version, firstLocation.Version);
-        Assert.Equal(1, firstLocation.Archetype.Signature.Count);
+        Assert.Equal(1, firstLocation.Archetype!.Signature.Count);
         Assert.Equal(new Position(1, 2), GetComponent<Position>(cloned, first));
 
         Assert.True(cloned.TryGetLocation(second, out var secondLocation));
         Assert.Equal(second.Version, secondLocation.Version);
-        Assert.Equal(2, secondLocation.Archetype.Signature.Count);
+        Assert.Equal(2, secondLocation.Archetype!.Signature.Count);
         Assert.Equal(new Position(3, 4), GetComponent<Position>(cloned, second));
         Assert.Equal(new Velocity(5, 6), GetComponent<Velocity>(cloned, second));
 
         Assert.True(cloned.TryGetLocation(third, out var thirdLocation));
         Assert.Equal(third.Version, thirdLocation.Version);
-        Assert.Equal(2, thirdLocation.Archetype.Signature.Count);
+        Assert.Equal(2, thirdLocation.Archetype!.Signature.Count);
         Assert.Equal(new Position(11, 12), GetComponent<Position>(cloned, third));
         Assert.Equal(new Velocity(9, 10), GetComponent<Velocity>(cloned, third));
     }
@@ -48,7 +48,7 @@ public sealed class WorldCloneTests
     [Fact]
     public void Clone_preserves_multiple_archetypes_and_multiple_chunks()
     {
-        var world = new World(chunkCapacity: 2);
+        var world = new World(initialArchetypeCapacity: 2);
 
         var positionOnly = new Entity[3];
         var moving = new Entity[3];
@@ -78,7 +78,7 @@ public sealed class WorldCloneTests
         foreach (var entity in positionOnly)
         {
             Assert.True(cloned.TryGetLocation(entity, out var location));
-            Assert.Equal(1, location.Archetype.Signature.Count);
+            Assert.Equal(1, location.Archetype!.Signature.Count);
             Assert.Equal(new Position(entity.Id, entity.Id + 10), GetComponent<Position>(cloned, entity));
         }
 
@@ -86,7 +86,7 @@ public sealed class WorldCloneTests
         {
             var entity = moving[i];
             Assert.True(cloned.TryGetLocation(entity, out var location));
-            Assert.Equal(2, location.Archetype.Signature.Count);
+            Assert.Equal(2, location.Archetype!.Signature.Count);
             Assert.Equal(new Position(i + 100, i + 110), GetComponent<Position>(cloned, entity));
             Assert.Equal(new Velocity(i + 120, i + 130), GetComponent<Velocity>(cloned, entity));
         }
@@ -95,7 +95,7 @@ public sealed class WorldCloneTests
         {
             var entity = living[i];
             Assert.True(cloned.TryGetLocation(entity, out var location));
-            Assert.Equal(1, location.Archetype.Signature.Count);
+            Assert.Equal(1, location.Archetype!.Signature.Count);
             Assert.Equal(new Health(i + 200), GetComponent<Health>(cloned, entity));
         }
 
@@ -149,7 +149,7 @@ public sealed class WorldCloneTests
     [Fact]
     public void Clone_produces_independent_copy()
     {
-        var world = new World(chunkCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4);
         var entity = world.CreateEmpty();
         world.Add(entity, new Position(1, 2));
 
@@ -207,14 +207,14 @@ public sealed class WorldCloneTests
 
     // BUG ( witness for ReserveRows deadlock, via the public World.Clone API ):
     // Clone() calls dstArch.ReserveRows(entities.Length) on a freshly created
-    // archetype whose _capacity == chunkCapacity (default 128). For a component
-    // large enough that _segmentCapacity <= chunkCapacity, the first
+    // archetype whose _capacity == initialArchetypeCapacity (default 128). For a component
+    // large enough that _segmentCapacity <= initialArchetypeCapacity, the first
     // EnsureCapacity inside ReserveRows promotes the archetype to chunked and
     // GrowChunked creates multiple empty tail segments. ReserveRows only fills
     // the LAST segment and deadlocks once it is full.
     //
     // Here Component16k (16384 bytes) → _segmentCapacity = 128. With the default
-    // chunkCapacity of 128, _capacity * 2 (256) > _segmentCapacity (128) triggers
+    // initialArchetypeCapacity of 128, _capacity * 2 (256) > _segmentCapacity (128) triggers
     // promotion. Cloning an archetype holding 200 (> 128) such entities hangs.
     //
     // Same root cause as ArchetypeTests.BUG_reserverows_deadlocks_when_promotion_creates_multiple_empty_segments;
@@ -250,14 +250,14 @@ public sealed class WorldCloneTests
     [Fact]
     public void Clone_preserves_chunked_archetype_data()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
 
         // Create entities, force the archetype to be chunked
         for (var i = 0; i < 20; i++)
             world.Create(new Position(i, i * 10));
 
         Assert.True(world.TryGetLocation(new Entity(1, 1), out var info));
-        var arch = info.Archetype;
+        var arch = info.Archetype!;
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
 
@@ -290,7 +290,7 @@ public sealed class WorldCloneTests
         Assert.True(world.TryGetLocation(entity, out var location));
 
         var componentType = ComponentRegistry.Shared.GetOrCreate<T>();
-        return location.Archetype.GetComponentAt<T>(location.Archetype.GetComponentIndex(componentType), location.RowIndex);
+        return location.Archetype!.GetComponentAt<T>(location.Archetype.GetComponentIndex(componentType), location.RowIndex);
     }
 }
 

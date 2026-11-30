@@ -29,9 +29,9 @@ public sealed class WorldLifecycleTests
     private readonly record struct C16(int Value);
 
     [Fact]
-    public void BUG_single_byte_archetype_promotes_past_chunk_capacity()
+    public void BUG_single_byte_archetype_grows_past_initial_capacity()
     {
-        using var world = new World(chunkCapacity: 128);
+        using var world = new World(initialArchetypeCapacity: 128);
         var entities = new Entity[129];
 
         for (var i = 0; i < entities.Length; i++)
@@ -46,9 +46,9 @@ public sealed class WorldLifecycleTests
     }
 
     [Fact]
-    public void BUG_bool_archetype_promotes_past_chunk_capacity()
+    public void BUG_bool_archetype_grows_past_initial_capacity()
     {
-        using var world = new World(chunkCapacity: 128);
+        using var world = new World(initialArchetypeCapacity: 128);
         var entities = new Entity[129];
 
         for (var i = 0; i < entities.Length; i++)
@@ -63,9 +63,9 @@ public sealed class WorldLifecycleTests
     }
 
     [Fact]
-    public void BUG_single_byte_tag_archetype_promotes_past_chunk_capacity()
+    public void BUG_single_byte_tag_archetype_grows_past_initial_capacity()
     {
-        using var world = new World(chunkCapacity: 128);
+        using var world = new World(initialArchetypeCapacity: 128);
         var entities = new Entity[129];
 
         for (var i = 0; i < entities.Length; i++)
@@ -144,8 +144,8 @@ public sealed class WorldLifecycleTests
         Assert.True(world.TryGetLocation(entity, out var info));
         var positionId = ComponentRegistry.Shared.GetOrCreate<Position>();
         var velocityId = ComponentRegistry.Shared.GetOrCreate<Velocity>();
-        Assert.Contains(positionId, info.Archetype.Signature);
-        Assert.Contains(velocityId, info.Archetype.Signature);
+        Assert.Contains(positionId, info.Archetype!.Signature.AsSpan().ToArray());
+        Assert.Contains(velocityId, info.Archetype.Signature.AsSpan().ToArray());
         Assert.Equal(0, info.RowIndex);
     }
 
@@ -158,15 +158,15 @@ public sealed class WorldLifecycleTests
         var velocityId = ComponentRegistry.Shared.GetOrCreate<Velocity>();
 
         Assert.True(world.TryGetLocation(entity, out var info));
-        Assert.Equal(2, info.Archetype.Signature.Count);
-        Assert.Contains(positionId, info.Archetype.Signature);
-        Assert.Contains(velocityId, info.Archetype.Signature);
+        Assert.Equal(2, info.Archetype!.Signature.Count);
+        Assert.Contains(positionId, info.Archetype.Signature.AsSpan().ToArray());
+        Assert.Contains(velocityId, info.Archetype.Signature.AsSpan().ToArray());
 
         Assert.Equal(new Position(1, 2), info.Archetype.GetComponentAt<Position>(info.Archetype.GetComponentIndex(positionId), info.RowIndex));
         Assert.Equal(new Velocity(3, 4), info.Archetype.GetComponentAt<Velocity>(info.Archetype.GetComponentIndex(velocityId), info.RowIndex));
 
         var positionQuery = CreateQuery<Position>(world);
-        var matchedArchetypes = positionQuery.MatchedArchetypes;
+        var matchedArchetypes = positionQuery.GetArchetypeSpan().ToArray();
         Assert.Single(matchedArchetypes);
         Assert.Same(info.Archetype, matchedArchetypes[0]);
     }
@@ -195,12 +195,12 @@ public sealed class WorldLifecycleTests
         var c16 = ComponentRegistry.Shared.GetOrCreate<C16>();
 
         Assert.True(world.TryGetLocation(entity, out var info));
-        Assert.Equal(16, info.Archetype.Signature.Count);
+        Assert.Equal(16, info.Archetype!.Signature.Count);
 
         Assert.Equal(new C1(1), info.Archetype.GetComponentAt<C1>(info.Archetype.GetComponentIndex(c1), info.RowIndex));
         Assert.Equal(new C16(16), info.Archetype.GetComponentAt<C16>(info.Archetype.GetComponentIndex(c16), info.RowIndex));
 
-        var matchedArchetypes = CreateQuery<C1>(world).MatchedArchetypes;
+        var matchedArchetypes = CreateQuery<C1>(world).GetArchetypeSpan().ToArray();
         Assert.Single(matchedArchetypes);
         Assert.Same(info.Archetype, matchedArchetypes[0]);
     }
@@ -234,7 +234,7 @@ public sealed class WorldLifecycleTests
     }
 
     [Fact]
-    public void Default_world_scales_chunk_capacity_for_dense_component_archetypes()
+    public void Default_world_keeps_dense_component_rows_in_one_chunk()
     {
         var world = new World();
 
@@ -243,38 +243,40 @@ public sealed class WorldLifecycleTests
             world.Create(new Position(i, i + 1), new Velocity(i + 2, i + 3));
         }
 
-        var query = CreateQuery<Position, Velocity>(world);
+        var chunks = CreateQuery<Position, Velocity>(world).GetChunkViewSpan();
 
-        Assert.Single(query.MatchedArchetypes);
-        Assert.Equal(1, query.GetArchetypeSpan().Length);
+        Assert.Equal(1, chunks.Length);
+        Assert.Equal(256, chunks[0].Count);
     }
 
+    // The initial archetype capacity sizes the first allocation only; chunk
+    // size comes from component sizes, so outgrowing it does not split a chunk.
     [Fact]
-    public void Explicit_chunk_capacity_keeps_fixed_chunk_boundaries()
+    public void Outgrowing_the_initial_archetype_capacity_keeps_one_chunk()
     {
-        var world = new World(chunkCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4);
 
         for (var i = 0; i < 5; i++)
         {
             world.Create(new Position(i, i + 1), new Velocity(i + 2, i + 3));
         }
 
-        var query = CreateQuery<Position, Velocity>(world);
+        var chunks = CreateQuery<Position, Velocity>(world).GetChunkViewSpan();
 
-        Assert.Single(query.MatchedArchetypes);
-        Assert.Equal(1, query.GetArchetypeSpan().Length);
+        Assert.Equal(1, chunks.Length);
+        Assert.Equal(5, chunks[0].Count);
     }
 
     private static MiniQueryCache CreateQuery<T>(World world) where T : unmanaged
     {
         var description = new QueryDescription().With<T>();
-        return MiniQueryCache.Create(world, in description);
+        return world.GetOrCreateQueryCache(in description);
     }
 
     private static MiniQueryCache CreateQuery<T1, T2>(World world) where T1 : unmanaged where T2 : unmanaged
     {
         var description = new QueryDescription().With<T1>().With<T2>();
-        return MiniQueryCache.Create(world, in description);
+        return world.GetOrCreateQueryCache(in description);
     }
 
     [Fact]
@@ -398,16 +400,7 @@ public sealed class WorldLifecycleTests
         var actual = BuildDestroyProofWorld(out _);
         var description = new QueryDescription().With<Position>();
 
-        var targets = new List<Entity>();
-        foreach (var entity in expected.Query(in description))
-            targets.Add(entity);
-
-        foreach (var entity in targets)
-        {
-            if (expected.IsAlive(entity))
-                expected.Destroy(entity);
-        }
-
+        DestroyEachMatching(expected, in description);
         actual.Destroy(in description);
 
         AssertWorldsIdentical(expected, actual);
@@ -420,23 +413,14 @@ public sealed class WorldLifecycleTests
         var actual = BuildMultiSegmentWideWorld(out _, out _);
         var description = new QueryDescription().With<C1>();
 
-        var targets = new List<Entity>();
-        foreach (var entity in expected.Query(in description))
-            targets.Add(entity);
-
-        foreach (var entity in targets)
-        {
-            if (expected.IsAlive(entity))
-                expected.Destroy(entity);
-        }
-
+        DestroyEachMatching(expected, in description);
         actual.Destroy(in description);
 
         AssertWorldsIdentical(expected, actual);
     }
 
     [Fact]
-    public void Clear_destroys_all_matched_and_preserves_survivors()
+    public void Destroy_query_preserves_survivors_and_matches_materialized_loop()
     {
         var expected = new World(entityCapacity: 64);
         var actual = new World(entityCapacity: 64);
@@ -456,14 +440,14 @@ public sealed class WorldLifecycleTests
             actual.Create(new Velocity(i + 100, i + 200));
         }
 
-        expected.Destroy(in desc);
-        actual.Clear(in desc);
+        DestroyEachMatching(expected, in desc);
+        actual.Destroy(in desc);
 
         AssertWorldsIdentical(expected, actual);
     }
 
     [Fact]
-    public void Clear_multi_archetype_matches_safe_destroy()
+    public void Destroy_query_multi_archetype_matches_materialized_loop()
     {
         var expected = new World(entityCapacity: 256);
         var actual = new World(entityCapacity: 256);
@@ -489,23 +473,23 @@ public sealed class WorldLifecycleTests
             }
         }
 
-        expected.Destroy(in desc);
-        actual.Clear(in desc);
+        DestroyEachMatching(expected, in desc);
+        actual.Destroy(in desc);
 
         AssertWorldsIdentical(expected, actual);
     }
 
     [Fact]
-    public void Clear_allows_id_recycling()
+    public void Destroy_query_allows_id_recycling()
     {
         var world = new World(entityCapacity: 32);
         var desc = new QueryDescription().With<Position>();
 
         var first = world.Create(new Position(1, 2));
         world.Create(new Position(3, 4));
-        world.Clear(in desc);
+        world.Destroy(in desc);
 
-        // After dispose, IDs should be recycled.
+        // After destroy, IDs should be recycled.
         var recycled = world.Create(new Position(5, 6));
         Assert.True(recycled.Id <= first.Id + 1,
             $"Expected ID recycling, got {recycled.Id} after first entity had ID {first.Id}");
@@ -513,13 +497,13 @@ public sealed class WorldLifecycleTests
     }
 
     [Fact]
-    public void Clear_with_no_matches_is_noop()
+    public void Destroy_query_with_no_matches_is_noop()
     {
         var world = new World();
         var velocityEntity = world.Create(new Velocity(1, 2));
 
         var desc = new QueryDescription().With<Position>();
-        world.Clear(in desc); // no match, should not throw
+        world.Destroy(in desc); // no match, should not throw
 
         Assert.True(world.TryGetLocation(velocityEntity, out _));
     }
@@ -530,7 +514,7 @@ public sealed class WorldLifecycleTests
         RunOnDedicatedThread(() =>
         {
             const int EntityCount = 256;
-            var world = new World(chunkCapacity: EntityCount + 1, entityCapacity: EntityCount + 1);
+            var world = new World(initialArchetypeCapacity: EntityCount + 1, entityCapacity: EntityCount + 1);
             world.EnsureCapacity(EntityCount + 1);
             world.Create(new Position(-1, -1), new Velocity(-2, -2));
 
@@ -584,7 +568,7 @@ public sealed class WorldLifecycleTests
 
     private static World BuildDestroyProofWorld(out Entity[] entities)
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 32);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 32);
 
         var root = world.Create(new Position(1, 10));
         var child = world.Create(new Velocity(2, 20));
@@ -630,7 +614,7 @@ public sealed class WorldLifecycleTests
 
     private static World BuildFlatPositionWorld(out Entity[] positions)
     {
-        var world = new World(chunkCapacity: 128, entityCapacity: 64);
+        var world = new World(initialArchetypeCapacity: 128, entityCapacity: 64);
         positions = new Entity[32];
         for (var i = 0; i < positions.Length; i++)
             positions[i] = world.Create(new Position(i, i * 10));
@@ -641,13 +625,13 @@ public sealed class WorldLifecycleTests
 
     private static World BuildChunkedPositionWorld(out Entity[] positions)
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 32);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 32);
         positions = new Entity[12];
         for (var i = 0; i < positions.Length; i++)
             positions[i] = world.Create(new Position(i, i * 10));
 
         Assert.True(world.TryGetLocation(positions[0], out var info));
-        info.Archetype.ForceChunkedForTesting();
+        info.Archetype!.ForceChunkedForTesting();
         Assert.True(info.Archetype.IsChunked);
         return world;
     }
@@ -657,7 +641,7 @@ public sealed class WorldLifecycleTests
         var world = new World(entityCapacity: 1);
         var first = CreateWideEntity(world, 0);
         Assert.True(world.TryGetLocation(first, out var info));
-        var archetype = info.Archetype;
+        var archetype = info.Archetype!;
         segmentCapacity = archetype.SegmentCapacity;
 
         var count = segmentCapacity + 128;
@@ -669,7 +653,7 @@ public sealed class WorldLifecycleTests
             entities[i] = CreateWideEntity(world, i);
 
         Assert.True(archetype.IsChunked);
-        Assert.True(archetype.SegmentCount > 1);
+        Assert.True(archetype.ChunkCount > 1);
         return world;
     }
 
@@ -680,6 +664,20 @@ public sealed class WorldLifecycleTests
             new C5(value + 5), new C6(value + 6), new C7(value + 7), new C8(value + 8),
             new C9(value + 9), new C10(value + 10), new C11(value + 11), new C12(value + 12),
             new C13(value + 13), new C14(value + 14), new C15(value + 15), new C16(value + 16));
+    }
+
+    /// <summary>Oracle for query destroy: snapshot the matches, then destroy one by one.</summary>
+    private static void DestroyEachMatching(World world, in QueryDescription description)
+    {
+        var targets = new List<Entity>();
+        foreach (var entity in world.Query(in description))
+            targets.Add(entity);
+
+        foreach (var entity in targets)
+        {
+            if (world.IsAlive(entity))
+                world.Destroy(entity);
+        }
     }
 
     private static void AssertWorldsIdentical(World expected, World actual)
@@ -803,13 +801,13 @@ public sealed class WorldLifecycleTests
     public void TryReleaseReserved_releases_reserved_entity_and_returns_true()
     {
         var world = new World();
-        var reserved = world.ReserveDeferredEntity();
+        var reserved = world.ReserveEntity();
 
         var released = world.TryReleaseReserved(reserved);
 
         Assert.True(released);
         // The id must be back in the free list: the next reserve reuses it.
-        var next = world.ReserveDeferredEntity();
+        var next = world.ReserveEntity();
         Assert.Equal(reserved.Id, next.Id);
         Assert.NotEqual(reserved.Version, next.Version);
     }
@@ -829,7 +827,7 @@ public sealed class WorldLifecycleTests
     public void TryReleaseReserved_returns_false_for_already_released()
     {
         var world = new World();
-        var reserved = world.ReserveDeferredEntity();
+        var reserved = world.ReserveEntity();
 
         var first = world.TryReleaseReserved(reserved);
         var second = world.TryReleaseReserved(reserved);

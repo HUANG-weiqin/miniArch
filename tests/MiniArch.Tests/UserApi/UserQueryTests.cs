@@ -10,6 +10,7 @@ public sealed class UserQueryTests
     private readonly record struct Velocity(int X, int Y);
     private readonly record struct TagA;
     private readonly record struct TagB;
+    private readonly record struct SortKey(int Value);
 
     [Fact]
     public void Description_based_single_component_query_can_be_enumerated_directly_with_foreach()
@@ -159,19 +160,114 @@ public sealed class UserQueryTests
         Assert.Equal(new[] { first, middle, last }, seen);
     }
 
+    // BUG: OrderByComponent sorted only the keys, so entities with equal keys
+    // came out in physical row order shuffled by an unstable sort: the order
+    // depended on storage history although the query contract says it does not.
     [Fact]
-    public void Query_can_order_entities_with_component_comparer()
+    public void BUG_OrderByComponent_ties_do_not_depend_on_storage_history()
     {
-        var world = new World();
+        const int n = 100;
+        var description = new QueryDescription().With<SortKey>();
+        using var plain = new World();
+        using var churned = new World();
+        var churnedEntities = new Entity[n];
+        for (var i = 0; i < n; i++)
+        {
+            plain.Create(new SortKey(0));
+            churnedEntities[i] = churned.Create(new SortKey(0));
+        }
+
+        // Same ids, versions and keys; only the row order differs.
+        churned.Add(churnedEntities[0], new TagA());
+        churned.Remove<TagA>(churnedEntities[0]);
+
+        var expected = Enumerable.Range(0, n).ToArray();
+        Assert.Equal(expected, OrderedIdsByKey(plain, description));
+        Assert.Equal(expected, OrderedIdsByKey(churned, description));
+    }
+
+    // BUG: a loaded world stores rows in id order, so before ties broke by id
+    // the same snapshot sorted differently on the source and on the loaded world.
+    [Fact]
+    public void BUG_OrderByComponent_ties_match_between_source_and_loaded_world()
+    {
+        var description = new QueryDescription().With<SortKey>();
+        using var source = new World();
+        var entities = new Entity[10];
+        for (var i = 0; i < entities.Length; i++)
+            entities[i] = source.Create(new SortKey(i % 2));
+
+        // Moves entity 0 to the last row: rows are no longer in id order.
+        source.Add(entities[0], new TagA());
+        source.Remove<TagA>(entities[0]);
+
+        using var buffer = new MemoryStream();
+        MiniArch.Core.WorldSnapshot.Save(buffer, source);
+        buffer.Position = 0;
+        using var loaded = MiniArch.Core.WorldSnapshot.Load(buffer);
+
+        var expected = new[] { 0, 2, 4, 6, 8, 1, 3, 5, 7, 9 };
+        Assert.Equal(expected, OrderedIdsByKey(source, description));
+        Assert.Equal(expected, OrderedIdsByKey(loaded, description));
+    }
+
+    // BUG: the "every matched archetype has T" check also looked at empty
+    // archetypes. A host that once had an entity without SortKey threw, while a
+    // loaded world or a lockstep replica without that empty archetype did not.
+    [Fact]
+    public void BUG_OrderByComponent_ignores_empty_archetypes_without_the_key()
+    {
         var description = new QueryDescription().With<Position>();
-        var last = world.Create(new Position(3, 0));
-        var first = world.Create(new Position(1, 0));
-        var middle = world.Create(new Position(2, 0));
+        using var source = new World();
+        var keyed = source.Create(new Position(1, 1), new SortKey(5));
+        var unkeyed = source.Create(new Position(2, 2));
+        source.Destroy(unkeyed); // leaves an empty {Position} archetype
+
+        using var buffer = new MemoryStream();
+        MiniArch.Core.WorldSnapshot.Save(buffer, source);
+        buffer.Position = 0;
+        using var loaded = MiniArch.Core.WorldSnapshot.Load(buffer);
+
+        foreach (var world in new[] { source, loaded })
+        {
+            var ids = new List<int>();
+            foreach (var entity in world.Query(in description).OrderByComponent<SortKey>((a, b) => a.Value.CompareTo(b.Value)))
+                ids.Add(entity.Id);
+            Assert.Equal(new[] { keyed.Id }, ids);
+        }
+
+        // A live entity without the key still fails fast.
+        source.Create(new Position(3, 3));
+        Assert.Throws<InvalidOperationException>(() =>
+        {
+            foreach (var _ in source.Query(in description).OrderByComponent<SortKey>((a, b) => a.Value.CompareTo(b.Value))) { }
+        });
+    }
+
+    [Fact]
+    public void Reenumerating_an_ordered_component_query_does_not_allocate()
+    {
+        using var world = new World();
+        var description = new QueryDescription().With<Position>();
+        for (var i = 0; i < 64; i++)
+            world.Create(new Position(64 - i, 0));
 
         var ordered = world.Query(in description).OrderByComponent<Position>(
-            Comparer<Position>.Create((a, b) => a.X.CompareTo(b.X)));
+            static (a, b) => a.X.CompareTo(b.X));
+        var warmup = Capture(ordered);
+        Assert.Equal(64, warmup.Length);
 
-        Assert.Equal(new[] { first, middle, last }, Capture(ordered));
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var sum = 0;
+        for (var round = 0; round < 10; round++)
+        {
+            foreach (var entity in ordered)
+                sum += entity.Id;
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(10 * (63 * 64 / 2), sum);
+        Assert.Equal(0, allocated);
     }
 
     [Fact]
@@ -210,10 +306,9 @@ public sealed class UserQueryTests
     [Fact]
     public void Ordered_component_query_in_comparison_does_not_corrupt_outer_sort()
     {
-        // Regression: the ThreadStatic mutable IComparer<T> pattern let an
-        // inner sort (triggered from the outer sort's comparison callback)
-        // overwrite the shared comparer's Comparison field / Descending flag,
-        // producing wrong order in the outer sort.
+        // Regression: a shared mutable comparer let an inner sort (triggered
+        // from the outer sort's comparison callback) overwrite the outer
+        // sort's comparison, producing wrong order in the outer sort.
         var world = new World();
         var desc = new QueryDescription().With<Position>();
         // Entities with X = 0, 1, 2, 3, 4, 5 (creation order is reversed
@@ -384,5 +479,17 @@ public sealed class UserQueryTests
         }
 
         return entities.ToArray();
+    }
+
+    private static int[] OrderedIdsByKey(World world, QueryDescription description)
+    {
+        var ids = new List<int>();
+        foreach (var entity in world.Query(in description).OrderByComponent<SortKey>(
+            static (a, b) => a.Value.CompareTo(b.Value)))
+        {
+            ids.Add(entity.Id);
+        }
+
+        return ids.ToArray();
     }
 }

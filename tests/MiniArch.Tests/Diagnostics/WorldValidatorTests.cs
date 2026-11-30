@@ -21,21 +21,35 @@ public class WorldValidatorTests
     [Fact]
     public void BUG_ValidationResult_keeps_its_issues_after_later_validation()
     {
+        using var corrupted = new World();
+        var entity = corrupted.Create(new Position(1, 1));
+        corrupted.Destroy(entity);
+        var snapshot = corrupted.CaptureState();
+        snapshot.Payload.FreeIds[0] = 99;
+        corrupted.RestoreState(snapshot);
+
+        var first = WorldValidator.Validate(corrupted);
+        Assert.Single(first.Issues);
+
+        using var clean = new World();
+        var second = WorldValidator.Validate(clean);
+
+        Assert.True(second.IsValid);
+        Assert.False(first.IsValid);
+        Assert.Equal(ValidationCode.FreeListOutOfRange, Assert.Single(first.Issues).Code);
+    }
+
+    [Fact]
+    public void Pending_reservations_are_legal_state()
+    {
         using var world = new World();
         var stream = new CommandStream(world);
         stream.Create();
 
-        var withReservation = WorldValidator.Validate(world);
-        Assert.False(withReservation.IsValid);
-        var reservationIssue = Assert.Single(withReservation.Issues);
-        Assert.Equal(ValidationSeverity.Warning, reservationIssue.Severity);
+        var result = WorldValidator.Validate(world);
 
+        Assert.True(result.IsValid, string.Join(Environment.NewLine, result.Issues));
         stream.Clear();
-        var quiescent = WorldValidator.Validate(world);
-
-        Assert.True(quiescent.IsValid);
-        Assert.Single(withReservation.Issues);
-        Assert.Equal(ValidationCode.SlotCapacityWarning, withReservation.Issues[0].Code);
     }
 
     [Fact]
@@ -128,7 +142,7 @@ public class WorldValidatorTests
         var result = WorldValidator.Validate(world);
 
         Assert.False(result.IsValid);
-        Assert.Contains(result.Issues, issue => issue.Code == ValidationCode.OrphanedSlot);
+        Assert.Contains(result.Issues, issue => issue.Code == ValidationCode.FreeListOutOfRange);
     }
 
     [Fact]
@@ -144,11 +158,11 @@ public class WorldValidatorTests
         var result = WorldValidator.Validate(world);
 
         Assert.False(result.IsValid);
-        Assert.Contains(result.Issues, issue => issue.Code == ValidationCode.OrphanedSlot);
+        Assert.Contains(result.Issues, issue => issue.Code == ValidationCode.FreeListInvalidVersion);
     }
 
     [Fact]
-    public void BUG_WorldValidator_classifies_duplicate_free_id_as_error()
+    public void BUG_WorldValidator_reports_duplicate_free_id()
     {
         using var world = new World();
         var first = world.Create(new Position(1, 1));
@@ -161,8 +175,8 @@ public class WorldValidatorTests
 
         var result = WorldValidator.Validate(world);
 
-        var issue = Assert.Single(result.Issues, issue => issue.Code == ValidationCode.FreeListDuplicate);
-        Assert.Equal(ValidationSeverity.Error, issue.Severity);
+        Assert.False(result.IsValid);
+        Assert.Single(result.Issues, issue => issue.Code == ValidationCode.FreeListDuplicate);
     }
 
     [Fact]
@@ -176,8 +190,8 @@ public class WorldValidatorTests
 
         var result = WorldValidator.Validate(world);
 
-        var issue = Assert.Single(result.Issues, issue => issue.Code == ValidationCode.SlotCapacityWarning);
-        Assert.Equal(ValidationSeverity.Error, issue.Severity);
+        Assert.False(result.IsValid);
+        Assert.Equal(ValidationCode.ReservedCountMismatch, Assert.Single(result.Issues).Code);
     }
 
     [Fact]
@@ -196,7 +210,6 @@ public class WorldValidatorTests
         var result = WorldValidator.Validate(world);
 
         Assert.False(result.IsValid);
-        Assert.Contains(result.Issues, issue => issue.Code == ValidationCode.OrphanedSlot);
+        Assert.Contains(result.Issues, issue => issue.Code == ValidationCode.RecordRowMismatch);
     }
-
 }

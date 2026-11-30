@@ -35,8 +35,10 @@ public sealed class CrossFeatureParityTests
         }
     }
 
-    private struct PositionHandler : IChangeHandler<Position>
+    private struct PositionHandler : IChangeHandler<Position, Position>
     {
+        public Position Project(in Position component) => component;
+
         public System.Collections.Generic.List<(Entity, Position, Position)> Changes;
 
         public PositionHandler(int _)
@@ -129,7 +131,7 @@ public sealed class CrossFeatureParityTests
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // Cell 2: CommandStream + DeferredEntities
+    // Cell 2: CommandStream + deferredEntities
     // ═══════════════════════════════════════════════════════════════
 
     [Fact]
@@ -137,7 +139,7 @@ public sealed class CrossFeatureParityTests
     {
         // Use Track() to get auto-updating entity slots.
         var world = new World();
-        var stream = new CommandStream(world) { DeferredEntities = true };
+        var stream = new CommandStream(world, deferredEntities: true);
 
         var slotA = stream.Track(stream.Create());
         stream.Add(slotA.Value, new Position(1, 2));
@@ -170,7 +172,7 @@ public sealed class CrossFeatureParityTests
         // Snapshot creates placeholder delta for cross-world Replay.
         // Verify Replay into shadow works.
         var source = new World();
-        var stream = new CommandStream(source) { DeferredEntities = true };
+        var stream = new CommandStream(source, deferredEntities: true);
 
         var slotA = stream.Track(stream.Create());
         stream.Add(slotA.Value, new Health(42));
@@ -209,7 +211,7 @@ public sealed class CrossFeatureParityTests
 
         // Set up Watch before CommandStream operations
         var handler = new PositionHandler(0);
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = handler;
         watch.Snapshot(world);
 
@@ -235,7 +237,7 @@ public sealed class CrossFeatureParityTests
         var entity = world.CreateEmpty(); // no Position initially
 
         var handler = new PositionHandler(0);
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = handler;
         watch.Snapshot(world);
 
@@ -395,15 +397,15 @@ public sealed class CrossFeatureParityTests
     }
 
     // ═══════════════════════════════════════════════════════════════
-    // Cell 7: DeferredEntities + flat replay
+    // Cell 7: deferredEntities + flat replay
     // ═══════════════════════════════════════════════════════════════
 
     [Fact]
     public void X_Deferred_Flat_TrackThenReplay()
     {
-        // Use DeferredEntities=true with Track() for auto-updating handles.
+        // Use deferredEntities: true with Track() for auto-updating handles.
         var source = new World();
-        var stream = new CommandStream(source) { DeferredEntities = true };
+        var stream = new CommandStream(source, deferredEntities: true);
 
         var slotParent = stream.Track(stream.Create());
         stream.Add(slotParent.Value, new Position(100, 200));
@@ -441,7 +443,7 @@ public sealed class CrossFeatureParityTests
     {
         // Track three independent pending entities.
         var source = new World();
-        var stream = new CommandStream(source) { DeferredEntities = true };
+        var stream = new CommandStream(source, deferredEntities: true);
 
         var slotRoot = stream.Track(stream.Create());
         var slotMid = stream.Track(stream.Create());
@@ -485,7 +487,7 @@ public sealed class CrossFeatureParityTests
         var e = world.Create(new Position(10, 20));
 
         var handler = new PositionHandler(0);
-        var watch = world.Watch<Position, PositionHandler>();
+        var watch = world.Watch<Position, Position, PositionHandler>();
         watch.Handler = handler;
 
         // Capture state, snapshot watch baseline, mutate, verify diff

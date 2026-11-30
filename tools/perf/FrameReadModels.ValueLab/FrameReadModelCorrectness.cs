@@ -164,7 +164,7 @@ internal static class FrameReadModelCorrectness
 
         for (var i = 0; i < BulkN; i++)
         {
-            var e = world.Create();
+            var e = world.CreateEmpty();
             world.Add(e, new Team(5));
         }
 
@@ -207,7 +207,7 @@ internal static class FrameReadModelCorrectness
 
         for (var i = 0; i < BulkN; i++)
         {
-            var e = world.Create();
+            var e = world.CreateEmpty();
             world.Add(e, new Team(i % 2));
         }
 
@@ -259,7 +259,7 @@ internal static class FrameReadModelCorrectness
         var query = new QueryDescription().With<Team>();
         _ = world.Query(query).GetChunks();
 
-        var e = world.Create();
+        var e = world.CreateEmpty();
         world.Add(e, new Team(42));
 
         switch (layout)
@@ -303,7 +303,7 @@ internal static class FrameReadModelCorrectness
         var query = new QueryDescription().With<Team>();
         _ = world.Query(query).GetChunks();
 
-        var e = world.Create();
+        var e = world.CreateEmpty();
         world.Add(e, new Team(0));
 
         switch (layout)
@@ -336,7 +336,7 @@ internal static class FrameReadModelCorrectness
 
         for (var i = 0; i < BulkN; i++)
         {
-            var e = world.Create();
+            var e = world.CreateEmpty();
             world.Add(e, new Team(1));
         }
 
@@ -388,7 +388,7 @@ internal static class FrameReadModelCorrectness
 
         for (var i = 0; i < BulkN; i++)
         {
-            var e = world.Create();
+            var e = world.CreateEmpty();
             world.Add(e, new Cell(i % 4));
         }
 
@@ -454,12 +454,12 @@ internal static class FrameReadModelCorrectness
         var half = BulkN / 2;
         for (var i = 0; i < half; i++)
         {
-            var e = world.Create();
+            var e = world.CreateEmpty();
             world.Add(e, new Team(1));
         }
         for (var i = 0; i < half; i++)
         {
-            var e = world.Create();
+            var e = world.CreateEmpty();
             world.Add(e, new Team(2));
             world.Add(e, new Health(i));
         }
@@ -505,7 +505,7 @@ internal static class FrameReadModelCorrectness
         var count = Math.Max(_n, 1000);
         for (var i = 0; i < count; i++)
         {
-            var e = world.Create();
+            var e = world.CreateEmpty();
             world.Add(e, new Position(i, i * 2));
         }
 
@@ -559,7 +559,7 @@ internal static class FrameReadModelCorrectness
 
         for (var i = 0; i < BulkN; i++)
         {
-            var e = world.Create();
+            var e = world.CreateEmpty();
             world.Add(e, new Health(i));
         }
 
@@ -615,7 +615,7 @@ internal static class FrameReadModelCorrectness
 
         for (var i = 0; i < BulkN; i++)
         {
-            var e = world.Create();
+            var e = world.CreateEmpty();
             world.Add(e, new Health(i));
         }
 
@@ -675,7 +675,7 @@ internal static class FrameReadModelCorrectness
 
         for (var i = 0; i < BulkN; i++)
         {
-            var e = world.Create();
+            var e = world.CreateEmpty();
             world.Add(e, new Health(i));
         }
 
@@ -733,12 +733,12 @@ internal static class FrameReadModelCorrectness
         var half = BulkN / 2;
         for (var i = 0; i < half; i++)
         {
-            var e = world.Create();
+            var e = world.CreateEmpty();
             world.Add(e, new Team(1));
         }
         for (var i = 0; i < half; i++)
         {
-            var e = world.Create();
+            var e = world.CreateEmpty();
             world.Add(e, new Team(1));
             world.Add(e, new Health(i));
         }
@@ -813,7 +813,7 @@ internal static class FrameReadModelCorrectness
 
         for (var i = 0; i < BulkN; i++)
         {
-            var e = world.Create();
+            var e = world.CreateEmpty();
             world.Add(e, new Health(i * 10));
         }
 
@@ -1114,7 +1114,7 @@ internal static class FrameReadModelCorrectness
         var count = Math.Max(BulkN, 32);
         for (var i = 0; i < count; i++)
         {
-            var e = world.Create();
+            var e = world.CreateEmpty();
             world.Add(e, new Team(i));
         }
 
@@ -1163,7 +1163,7 @@ internal static class FrameReadModelCorrectness
 
         for (var i = 0; i < BulkN; i++)
         {
-            var e = world.Create();
+            var e = world.CreateEmpty();
             world.Add(e, new Team(i % 3));
         }
 
@@ -1234,13 +1234,13 @@ internal static class FrameReadModelCorrectness
 
         for (var i = 0; i < 32; i++)
         {
-            var e = world1.Create();
+            var e = world1.CreateEmpty();
             world1.Add(e, new Team(1));
         }
 
         for (var i = 0; i < 48; i++)
         {
-            var e = world2.Create();
+            var e = world2.CreateEmpty();
             world2.Add(e, new Team(2));
         }
 
@@ -1293,7 +1293,7 @@ internal static class FrameReadModelCorrectness
 
         for (var i = 0; i < 30; i++)
         {
-            var e = world.Create();
+            var e = world.CreateEmpty();
             world.Add(e, new Team(i));
         }
 
@@ -1351,7 +1351,7 @@ internal static class FrameReadModelCorrectness
 
         for (var i = 0; i < 100; i++)
         {
-            var e = world.Create();
+            var e = world.CreateEmpty();
             world.Add(e, new Team(1));
         }
 
@@ -1415,7 +1415,7 @@ internal static class FrameReadModelCorrectness
         // Create all entities first (single world, reused across layouts).
         for (var i = 0; i < count; i++)
         {
-            var e = world.Create();
+            var e = world.CreateEmpty();
             world.Add(e, new Position(i, i * 2));
         }
 

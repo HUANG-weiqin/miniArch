@@ -31,9 +31,7 @@ public sealed partial class CommandStream
     /// message.
     /// </para>
     /// <para>
-    /// <b>Not covered.</b> CreateMany group consistency (a group modified with
-    /// Set/Add/Remove after the CreateMany call, or duplicate writer component
-    /// types), slot-reservation state, and the FrameDelta budget
+    /// <b>Not covered.</b> Slot-reservation state and the FrameDelta budget
     /// (<see cref="FrameDelta.MaxFrameBytes"/>/<see cref="FrameDelta.MaxOpsPerFrame"/>)
     /// are checked by the consume path, not by
     /// <see cref="Validate"/>.
@@ -69,8 +67,8 @@ public sealed partial class CommandStream
     /// <para>
     /// Mandatory producer checks reject invalid Destroy endpoints and component
     /// references to a cancelled/unknown deferred placeholder,
-    /// genuinely unresolvable component layouts (for example Entity-bearing
-    /// LayoutKind.Auto), and inconsistent CreateMany groups.
+    /// and genuinely unresolvable component layouts (for example Entity-bearing
+    /// LayoutKind.Auto).
     /// These are rejected in the consume path before deferred id reservation,
     /// free-list realignment and materialization. Failure cleanup still releases
     /// real ids reserved during recording; no allocator rollback is promised.
@@ -103,7 +101,7 @@ public sealed partial class CommandStream
             // Replay on replica without diverging for combined command patterns.
             //
             // Component-presence validation is opt-in via Validate(). Mandatory
-            // slot, entity-reference and CreateMany checks run before free-list
+            // slot and entity-reference checks run before free-list
             // alignment, deferred resolution, then materialize/apply/destroy.
             //
             // Before any free-list mutations, align the cancelled-batch entries to
@@ -113,7 +111,7 @@ public sealed partial class CommandStream
             // below corrects this divergence so the source's free-list matches the
             // shadow's after Replay.
             //
-            // Entity-reference / layout rejection (T2.7) is flag-driven: the
+            // Entity-reference / layout rejection is flag-driven: the
             // record path probes component values and explicit endpoints, setting
             // a frame flag only when a reference may need validation (or a component
             // layout is unresolvable). The scan below runs the full last-wins
@@ -122,11 +120,8 @@ public sealed partial class CommandStream
             // failure cleanup for reservations made during recording.
             PreValidatePendingSlots();
             PreflightEntityReferences();
-            ValidateCreateManyGroups(_frozen);
             AlignCancelledBatchFreeListOrder();
             ResolveDeferredCreates();
-            PreValidatePendingSlots();
-            _submitEpoch = _world.ReservedReleaseEpoch;
             ApplyPrepared(_frozen);
             submitted = true;
         }
@@ -199,23 +194,26 @@ public sealed partial class CommandStream
     /// This is defense-in-depth. In normal use, reserved slots stay reserved until
     /// materialized. The check guards against external corruption or internal
     /// inconsistency (e.g. a slot released by mistake between recording and submit).
-    /// Cancelled batches are intentionally skipped —their reservations may have
+    /// Cancelled batches are intentionally skipped; their reservations may have
     /// been released by design.
+    /// <para>
+    /// Each consume entry runs it once, first: between this check and
+    /// materialization the stream only realigns the free list and reserves
+    /// fresh ids for placeholders, neither of which can release a pending slot.
+    /// </para>
     /// </remarks>
-    private void PreValidatePendingSlots() => PreValidatePendingSlots(_frozen);
-
-    private void PreValidatePendingSlots(FrozenState frozen)
+    private void PreValidatePendingSlots()
     {
         // Fast path: no release has happened since our last epoch sync,
         // so all pending slots are still guaranteed to be reserved.
         if (_world.ReservedReleaseEpoch == _submitEpoch)
             return;
 
-        for (var i = 0; i < frozen.PendingBatchCount; i++)
+        for (var i = 0; i < _frozen.PendingBatchCount; i++)
         {
-            if (frozen.BatchCanceled[i]) continue;
-            var entity = frozen.BatchEntities[i];
-            if (entity.Id < 0) continue; // deferred placeholder —not yet resolved
+            if (_frozen.BatchCanceled[i]) continue;
+            var entity = _frozen.BatchEntities[i];
+            if (entity.Id < 0) continue; // deferred placeholder, not yet resolved
             if (!_world.IsSlotReserved(entity))
             {
                 throw new InvalidOperationException(
@@ -223,6 +221,8 @@ public sealed partial class CommandStream
                     "Cannot materialize a slot that is not reserved.");
             }
         }
+
+        _submitEpoch = _world.ReservedReleaseEpoch;
     }
 
     private void PreflightComponentStores(FrozenState frozen)
@@ -232,7 +232,7 @@ public sealed partial class CommandStream
         var required = _world.EntitySlotCount;
         if (_preflightGenerations.Length < required)
         {
-            var newLength = Math.Max(required, Math.Max(16, _preflightGenerations.Length * 2));
+            var newLength = ArrayGrowth.NextLength(_preflightGenerations.Length, required, 16);
             Array.Resize(ref _preflightGenerations, newLength);
             Array.Resize(ref _preflightPresence, newLength);
         }
@@ -285,7 +285,7 @@ public sealed partial class CommandStream
     }
 
     /// <summary>
-    /// T2.7 record-path probe: sets the frame flag when a written component value
+    /// Record-path probe: sets the frame flag when a written component value
     /// may contain a placeholder ref (or its layout cannot be verified), so the
     /// submit/snapshot scan skips its full pass for placeholder-free frames. Never
     /// throws; layout-verification failures surface at the scan's original timing,
@@ -298,7 +298,7 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void FlagFrameIfMayContainPlaceholder<T>(in T data) where T : unmanaged
     {
-        // T2.8: single readonly static field read per written value. Types without
+        // A single readonly static field read per written value. Types without
         // Entity fields (the common case) pay one load + one perfectly predicted
         // branch. Types with Entity fields probe each field for a placeholder and
         // set the frame flag (monotonic, so probing stops after the first hit).
@@ -384,7 +384,7 @@ public sealed partial class CommandStream
         }
     }
 
-    // ── Consume-side entity-reference / layout rejection (T2.5) ──────
+    // ── Consume-side entity-reference / layout rejection ─────────────
     //
     // Runs in the consume path (Submit / Snapshot / SnapshotInto / async handoff)
     // before any id reservation, free-list realignment, materialization, delta
@@ -394,18 +394,7 @@ public sealed partial class CommandStream
     // layout cannot be resolved (for example Entity-bearing LayoutKind.Auto) —
     // the same contract and message text as Validate(). Because it runs before
     // ResolveDeferredCreates, a rejection consumes no allocator id/version
-    // (the pre-T2.5 preflight boundary) and prevents source/replica divergence.
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void EnsureScanFieldKind(int id)
-    {
-        var arr = _scanFieldKind;
-        if ((uint)id < (uint)arr.Length)
-            return;
-        var newLen = arr.Length == 0 ? 64 : arr.Length;
-        while (newLen <= id) newLen *= 2;
-        Array.Resize(ref _scanFieldKind, newLen);
-    }
+    // and prevents source/replica divergence.
 
     /// <summary>
     /// True when <paramref name="embedded"/> is a placeholder created by this
@@ -449,119 +438,50 @@ public sealed partial class CommandStream
 
     /// <summary>
     /// Scans every non-cancelled pending batch's effective last-wins component
-    /// values, rejecting cancelled/unknown embedded placeholder refs and
-    /// unresolvable layouts. Only Entity-field-bearing component types are
-    /// value-scanned (per-type verdict cached in <see cref="_scanFieldKind"/>);
-    /// the batch chain is walked head-first so only the newest non-removed value
-    /// of each type is examined —matching materialize/emit last-wins semantics
-    /// without a second dedup pass. Shared by <see cref="PreflightEntityReferences"/>
-    /// (Validate) and the consume entry points (Submit/Snapshot/async handoff).
+    /// values (<see cref="DeduplicateBatchChain"/>), rejecting cancelled/unknown
+    /// embedded placeholder refs and unresolvable layouts. Superseded values are
+    /// dead batch data and are not scanned. Runs from
+    /// <see cref="PreflightEntityReferences"/> only for flagged frames and for
+    /// Validate, so it is off the placeholder-free hot path.
     /// </summary>
-    /// <remarks>
-    /// Performance: the hot loop is fully inlined (no helper calls per component)
-    /// — one bounds-checked byte read for the per-type verdict, then a value scan
-    /// only for Entity-field-bearing types. The verdict array is monotonic, so the
-    /// steady-state cost is one L1 read + one branch per batch component.
-    /// </remarks>
     private void RejectBatchEmbeddedPlaceholders()
     {
-        var pending = _frozen.Pending;
-        var comps = pending.Comps;
-        var buf = pending.Buf;
-        var batchCanceled = pending.Canceled;
-        var batchEntities = pending.Entities;
-        var kinds = _scanFieldKind;
+        var maxRawCount = MaxLiveBatchComponentCount();
+        if (maxRawCount == 0)
+            return;
 
-        for (var batchIdx = 0; batchIdx < pending.Count; batchIdx++)
+        int[]? pooledIndices = null;
+        Span<int> indices = maxRawCount <= 64
+            ? stackalloc int[maxRawCount]
+            : (pooledIndices = ArrayPool<int>.Shared.Rent(maxRawCount)).AsSpan(0, maxRawCount);
+        try
         {
-            if (batchCanceled[batchIdx])
-                continue;
-
-            var entity = batchEntities[batchIdx];
-            var current = pending.Heads[batchIdx];
-
-            // Last-wins: the chain head is the newest write; the first
-            // non-removed value of each Entity-field-bearing type is the
-            // effective one —older duplicates are superseded.
-            ulong s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0, s6 = 0, s7 = 0;
-            while (current >= 0)
+            for (var i = 0; i < _frozen.PendingBatchCount; i++)
             {
-                ref var comp = ref comps[current];
-                if (!comp.Removed)
+                if (_frozen.BatchCanceled[i])
+                    continue;
+
+                var count = DeduplicateBatchChain(
+                    _frozen.BatchComps, _frozen.BatchHeads[i], indices[.._frozen.BatchCompCounts[i]]);
+                for (var j = 0; j < count; j++)
                 {
-                    var id = comp.Type.Value;
-                    var kind = (uint)id < (uint)kinds.Length ? kinds[id] : (byte)0;
-                    if (kind == 0)
-                    {
-                        kind = JudgeAndCacheFieldKind(id, ref kinds);
-                        kinds = _scanFieldKind;
-                    }
-
-                    if (kind == 2)
-                    {
-                        if (id < 512)
-                        {
-                            if (IsSeen(ref s0, ref s1, ref s2, ref s3,
-                                       ref s4, ref s5, ref s6, ref s7, id))
-                            {
-                                current = comp.Next;
-                                continue;
-                            }
-                        }
-                        else if (HasNewerEffectiveComponentType(
-                                     comps, pending.Heads[batchIdx], current, id))
-                        {
-                            current = comp.Next;
-                            continue;
-                        }
-
-                        // Inline value scan: only Entity-field-bearing values reach
-                        // here; real references (the hot case) cost one read + one
-                        // branch before the continue.
-                        var offsets = EntityFieldResolver.GetOffsets(comp.Type);
-                        var data = buf.AsSpan(comp.Offset, comp.Size);
-                        foreach (var off in offsets)
-                        {
-                            var embedded = MemoryMarshal.Read<Entity>(data[off..]);
-                            if (!embedded.IsPlaceholder)
-                                continue;
-                            if (IsValidDeferredPlaceholder(embedded))
-                                continue;
-                            throw new InvalidOperationException(
-                                $"Component type id {comp.Type.Value} on entity {entity} references " +
-                                $"cancelled or unknown placeholder {embedded}.");
-                        }
-                    }
+                    ref var component = ref _frozen.BatchComps[indices[j]];
+                    // Throws for an unresolvable Entity-bearing layout (for
+                    // example LayoutKind.Auto), the same contract as Validate().
+                    var offsets = EntityFieldResolver.GetOffsets(component.Type);
+                    if (offsets.IsEmpty)
+                        continue;
+                    RejectEmbeddedPlaceholders(
+                        new ReadOnlySpan<byte>(_frozen.BatchBuf, component.Offset, component.Size),
+                        component.Type, offsets, _frozen.BatchEntities[i]);
                 }
-                current = comp.Next;
             }
         }
-    }
-
-    private byte JudgeAndCacheFieldKind(int id, ref byte[] kinds)
-    {
-        // GetOffsets resolves and caches all nested Entity offsets; it throws
-        // only when an Entity-bearing layout cannot be resolved (for example
-        // LayoutKind.Auto), with the same contract as Validate().
-        var kind = EntityFieldResolver.GetOffsets(new ComponentType(id)).IsEmpty ? (byte)1 : (byte)2;
-        EnsureScanFieldKind(id);
-        _scanFieldKind[id] = kind;
-        kinds = _scanFieldKind;
-        return kind;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool IsSeen(ref ulong s0, ref ulong s1, ref ulong s2, ref ulong s3,
-        ref ulong s4, ref ulong s5, ref ulong s6, ref ulong s7, int id)
-    {
-        if (id < 64)      { var bit = 1UL << id;        if ((s0 & bit) != 0) return true; s0 |= bit; return false; }
-        if (id < 128)     { var bit = 1UL << (id - 64);  if ((s1 & bit) != 0) return true; s1 |= bit; return false; }
-        if (id < 192)     { var bit = 1UL << (id - 128); if ((s2 & bit) != 0) return true; s2 |= bit; return false; }
-        if (id < 256)     { var bit = 1UL << (id - 192); if ((s3 & bit) != 0) return true; s3 |= bit; return false; }
-        if (id < 320)     { var bit = 1UL << (id - 256); if ((s4 & bit) != 0) return true; s4 |= bit; return false; }
-        if (id < 384)     { var bit = 1UL << (id - 320); if ((s5 & bit) != 0) return true; s5 |= bit; return false; }
-        if (id < 448)     { var bit = 1UL << (id - 384); if ((s6 & bit) != 0) return true; s6 |= bit; return false; }
-        var b7 = 1UL << (id - 448);                      if ((s7 & b7) != 0) return true; s7 |= b7; return false;
+        finally
+        {
+            if (pooledIndices is not null)
+                ArrayPool<int>.Shared.Return(pooledIndices);
+        }
     }
 
     // ── Snapshot / SubmitAndSnapshotAsync ─────────────────────────────
@@ -572,121 +492,71 @@ public sealed partial class CommandStream
     /// </summary>
     /// <remarks>
     /// <para>
-    /// When <see cref="DeferredEntities"/> is <c>false</c> (default), deferred
-    /// placeholders are first resolved into host-local real ids, producing a
-    /// <b>real-id delta</b>. This is the original single-host behavior.
+    /// A stream constructed with <c>deferredEntities: false</c> (default) emits a
+    /// <b>real-id delta</b>: entities carry the ids this host reserved while recording.
+    /// A stream constructed with <c>deferredEntities: true</c> emits a
+    /// <b>placeholder delta</b>: each replaying host assigns its own local ids in
+    /// deterministic order, which is the lockstep-safe path for multi-host scenarios.
     /// </para>
     /// <para>
-    /// When <see cref="DeferredEntities"/> is <c>true</c>, the delta contains
-    /// <b>placeholder</b> entities (negative ids). Each replaying host assigns
-    /// its own local ids in deterministic order, making this the lockstep-safe
-    /// code path for multi-host scenarios.
+    /// Relay-only use (produce a delta without applying it locally): call
+    /// <c>Snapshot()</c> then <c>Clear()</c>. On a placeholder stream, <c>Clear()</c>
+    /// keeps this frame's <see cref="Track"/> registrations; call
+    /// <c>Replay(delta, resolveSlots: true)</c> on this stream before its next
+    /// <c>Clear</c> or consume call to resolve them. The delta's object identity does
+    /// not matter: a deserialized copy with the same bytes resolves identically.
+    /// Peers replay with <c>resolveSlots: false</c>. A real-id stream applies its own
+    /// frame with <see cref="Submit"/> or <see cref="SubmitAndSnapshotAsync"/>, not by
+    /// replaying its own delta.
     /// </para>
     /// <para>
-    /// For the relay-only flow (produce delta, do not apply locally),
-    /// call <c>Snapshot()</c> then <c>Clear()</c>. The source host must
-    /// replay the <b>local</b> delta object (the one returned by
-    /// <c>Snapshot</c>) —not a deserialized copy received via network.
-    /// Only the local object retains the internal marker that triggers
-    /// tracked <see cref="EntitySlot"/> resolution. Peer hosts receive
-    /// serialized copies (which lose the marker) and have no tracked
-    /// slots to resolve. World-state convergence is identical either way:
-    /// <see cref="Replay(FrameDelta, Boolean)"/> processes the same byte payload.
-    /// </para>
-    /// <para>
-    /// <b>Zero validation by default —with one opt-out.</b> <see cref="Snapshot"/>
-    /// no longer runs the component store presence preflight. A violating frame
-    /// may therefore emit a delta whose replay fails on
-    /// a receiving host. Call <see cref="Validate"/> before <see cref="Snapshot"/>
-    /// to check the semantic contracts it covers up front.
-    /// </para>
-    /// <para>
-    /// One class of errors is still rejected atomically before emission: component
-    /// values referencing a cancelled or unknown deferred placeholder, and
-    /// genuinely unresolvable component layouts (for example Entity-bearing
-    /// LayoutKind.Auto). These are rejected in the consume path —before any
-    /// deferred resolution, target clear or delta emission — so a
-    /// violating frame never produces a delta a replaying host would reject.
+    /// Snapshot does not check component presence (an Add of an existing component,
+    /// a Set of a missing one), so a violating frame can emit a delta whose replay
+    /// fails on a receiving host. Call <see cref="Validate"/> first to reject those
+    /// up front. Every rejection listed under the exception happens before the
+    /// delta is written and without mutating the <see cref="World"/>.
     /// </para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">
-    /// The recorded frame exceeds <see cref="FrameDelta.MaxFrameBytes"/> or
-    /// <see cref="FrameDelta.MaxOpsPerFrame"/>, or a deferred placeholder cannot be
-    /// resolved in non-deferred mode.
+    /// The frame was recorded before <see cref="World.RestoreState"/>; a Destroy
+    /// targets an invalid entity handle; a component value references a cancelled
+    /// or unknown placeholder; an Entity-bearing component layout cannot be
+    /// resolved (for example <c>LayoutKind.Auto</c>); or the frame exceeds
+    /// <see cref="FrameDelta.MaxFrameBytes"/> or <see cref="FrameDelta.MaxOpsPerFrame"/>.
     /// </exception>
     public FrameDelta Snapshot()
     {
-        ThrowIfStaleFrame();
-        PrepareStores();
-        if (_deferredEntities)
-            ThrowIfSnapshotHasImmediateEntities();
-
-        // Entity-reference / layout rejection (T2.7) is flag-driven: the record
-        // path flags component values or explicit endpoints that may need checking;
-        // the scan below runs only for flagged frames — before any
-        // deferred resolution or delta emission (no divergence).
-        PreflightEntityReferences();
-        ValidateCreateManyGroups(_frozen);
-        PreflightFrameDeltaBudget(_deferredEntities);
-        if (!_deferredEntities)
-            ResolveDeferredCreates();
-
         var delta = new FrameDelta();
-        delta.EnsureCapacity(GetSnapshotCapacityHint());
-        EmitPrepared(delta, _frozen, _deferredEntities);
-        _pendingReplay = true;
+        SnapshotInto(delta);
         return delta;
     }
 
     /// <summary>
     /// Writes the current snapshot into an existing <see cref="FrameDelta"/>,
     /// reusing its internal buffer. After warmup (buffer sized), repeated
-    /// calls are zero-allocation —no new <see cref="FrameDelta"/> object header.
+    /// calls are zero-allocation.
     /// </summary>
     /// <remarks>
-    /// Prefer this over <see cref="Snapshot"/> in hot loops where you hold a
-    /// persistent <c>FrameDelta</c> instance. Behavior is identical to
-    /// <see cref="Snapshot"/> except the result is written into <paramref name="target"/>.
-    /// <para/>
-    /// The caller must not mutate <paramref name="target"/> concurrently.
-    /// <para>
-    /// <b>Zero validation by default —with one opt-out.</b> <see cref="SnapshotInto"/>
-    /// no longer runs the component store presence preflight. Call
-    /// <see cref="Validate"/> before <see cref="SnapshotInto"/> to
-    /// check the semantic contracts it covers up front.
-    /// </para>
-    /// <para>
-    /// One class of errors is still rejected atomically before emission: component
-    /// values referencing a cancelled or unknown deferred placeholder, and
-    /// unresolvable component layouts — so a violating frame never produces a delta
-    /// a replaying host would reject, and <paramref name="target"/> is left
-    /// untouched.
-    /// </para>
+    /// Same output, validation and exceptions as <see cref="Snapshot"/>; on
+    /// rejection <paramref name="target"/> is left unchanged. The caller must not
+    /// mutate <paramref name="target"/> concurrently.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="target"/> is <c>null</c>.</exception>
-    /// <exception cref="InvalidOperationException">
-    /// The recorded frame exceeds <see cref="FrameDelta.MaxFrameBytes"/> or
-    /// <see cref="FrameDelta.MaxOpsPerFrame"/>, or a deferred placeholder cannot be
-    /// resolved in non-deferred mode.
-    /// </exception>
+    /// <exception cref="InvalidOperationException">Same conditions as <see cref="Snapshot"/>.</exception>
     public void SnapshotInto(FrameDelta target)
     {
         ArgumentNullException.ThrowIfNull(target);
         ThrowIfStaleFrame();
         PrepareStores();
-        if (_deferredEntities)
-            ThrowIfSnapshotHasImmediateEntities();
 
-        // Entity-reference / layout rejection (T2.7) is flag-driven: the scan
-        // below runs only for flagged frames — before any deferred resolution,
-        // target clear or delta emission.
+        // Entity-reference / layout rejection is flag-driven: the record path
+        // flags component values or explicit endpoints that may need checking;
+        // the scan runs only for flagged frames, before the target is touched.
         PreflightEntityReferences();
-        ValidateCreateManyGroups(_frozen);
         PreflightFrameDeltaBudget(_deferredEntities);
-        if (!_deferredEntities)
-            ResolveDeferredCreates();
 
         target.Clear();
+        target.EnsureCapacity(GetSnapshotCapacityHint());
         EmitPrepared(target, _frozen, _deferredEntities);
         _pendingReplay = true;
     }
@@ -699,16 +569,12 @@ public sealed partial class CommandStream
     /// <param name="delta">The delta to replay.</param>
     /// <param name="resolveSlots">When <c>true</c>, resolves all tracked
     /// <see cref="EntitySlot"/>s using the placeholder map produced by this
-    /// replay. Pass <c>true</c> only for your own delta —the delta whose
+    /// replay. Pass <c>true</c> only for your own delta, the delta whose
     /// placeholders you registered via <c>Track</c>.</param>
     /// <remarks>
     /// In a lockstep setup, replay all peer deltas with
     /// <paramref name="resolveSlots"/> = <c>false</c> (the default), and
     /// replay your own delta with <c>true</c>.
-    /// <para>
-    /// Note: <see cref="World"/> no longer exposes a public Replay method.
-    /// Use this method to replay deltas.
-    /// </para>
     /// </remarks>
     public void Replay(FrameDelta delta, bool resolveSlots = false)
     {
@@ -717,19 +583,6 @@ public sealed partial class CommandStream
 
         if (resolveSlots)
             ResolveTrackedSlotsFromReplay();
-    }
-
-    private void ThrowIfSnapshotHasImmediateEntities()
-    {
-        for (var i = 0; i < _frozen.PendingBatchCount; i++)
-        {
-            // Cancelled immediate batches still advanced the source allocator;
-            // a placeholder delta cannot omit their Reserve+Release history.
-            if (_frozen.BatchEntities[i].Id >= 0)
-                throw new InvalidOperationException(
-                    "Snapshot() with DeferredEntities=true contains immediate entities. " +
-                    "Use Submit() / SubmitAndSnapshotAsync() for single-host real-id scenarios.");
-        }
     }
 
     /// <summary>
@@ -745,14 +598,22 @@ public sealed partial class CommandStream
     /// clients that must maintain id synchronization with the server.
     /// </para>
     /// <para>
-    /// Always produces a <b>real-id delta</b> —deferred placeholders are
-    /// resolved into the host's own ids before building the delta,
-    /// regardless of <see cref="DeferredEntities"/>. Mirror clients
-    /// replaying this delta must have an id allocator synchronized with
-    /// the server (e.g. by replaying every frame from frame 0). For
-    /// multi-host lockstep where each peer owns an independent world,
-    /// use <see cref="Snapshot"/> with
-    /// <see cref="DeferredEntities"/> set to <c>true</c> instead.
+    /// Always produces a <b>real-id delta</b>: on a placeholder stream the
+    /// placeholders are resolved into the host's own ids before building the
+    /// delta. Mirror clients replaying this delta must have an id allocator
+    /// synchronized with the server (e.g. by replaying every frame from frame 0).
+    /// For multi-host lockstep where each peer owns an independent world,
+    /// use <see cref="Snapshot"/> on a stream constructed with
+    /// <c>deferredEntities: true</c> instead.
+    /// </para>
+    /// <para>
+    /// <b>Await the returned task before the next async submit.</b> The background
+    /// worker owns this frame's command buffers until the task completes. The next
+    /// <see cref="SubmitAndSnapshotAsync"/> / <see cref="SubmitAndSnapshotIntoAsync"/>
+    /// call recycles those buffers only if the task has already completed; otherwise
+    /// it allocates a fresh, empty buffer set that must regrow, and the old set is
+    /// left to the GC. Calling again every frame while the worker is slower than a
+    /// frame therefore allocates every frame.
     /// </para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">
@@ -770,23 +631,7 @@ public sealed partial class CommandStream
         if (!HasAnyCommands())
             return Task.FromResult(new FrameDelta());
 
-        PrepareAsyncHandoff();
-        var frozen = SwapOutState();
-#if DEBUG
-        _world._deferredEpoch++;
-        _pendingBatchDeferredEpoch = [];
-#endif
-        // Static delegate + state parameter avoids the per-call closure allocation
-        // that Task.Run(() => ...) would create. FrozenState is a reference type,
-        // so passing it as `object` is a free upcast —no boxing.
-        var task = Task.Factory.StartNew(
-            s_buildFromFrozen, frozen, CancellationToken.None,
-            TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
-
-        _pendingFrozen = frozen;
-        _pendingTask = task;
-        SubmitFrozenWhileWorkerOwnsState(frozen, task);
-        return task;
+        return SubmitAndEmitAsync(new FrameDelta());
     }
 
     /// <summary>
@@ -798,22 +643,31 @@ public sealed partial class CommandStream
     /// </summary>
     /// <remarks>
     /// <para>
-    /// After warmup, repeated calls avoid allocating a new
-    /// <see cref="FrameDelta"/> object header —only one small boxed tuple is
-    /// allocated per call (the frozen state and target passed to the background
-    /// worker).
+    /// After warmup, repeated calls reuse <paramref name="target"/> instead of
+    /// allocating a new <see cref="FrameDelta"/>. Each call still allocates the
+    /// returned <see cref="Task"/> and one small boxed tuple (the frozen state and
+    /// target passed to the background worker).
+    /// </para>
+    /// <para>
+    /// <b>Await the returned task before the next async submit.</b> The background
+    /// worker owns this frame's command buffers until the task completes. The next
+    /// <see cref="SubmitAndSnapshotAsync"/> / <see cref="SubmitAndSnapshotIntoAsync"/>
+    /// call recycles those buffers only if the task has already completed; otherwise
+    /// it allocates a fresh, empty buffer set that must regrow, and the old set is
+    /// left to the GC. Calling again every frame while the worker is slower than a
+    /// frame therefore allocates every frame.
     /// </para>
     /// <para>
     /// The caller must not mutate <paramref name="target"/> until the returned
     /// <see cref="Task"/> completes.
     /// </para>
     /// <para>
-    /// The delta always uses real (non-placeholder) entity ids, regardless of
-    /// <see cref="DeferredEntities"/>. Mirror clients replaying this delta must
+    /// The delta always uses real (non-placeholder) entity ids, whatever the
+    /// stream's entity-id mode. Mirror clients replaying this delta must
     /// have an id allocator synchronized with the server (e.g. by replaying
     /// every frame from frame 0). For multi-host lockstep where each peer owns
     /// an independent world, use <see cref="Snapshot"/> / <see cref="SnapshotInto"/>
-    /// with <see cref="DeferredEntities"/> set to <c>true</c> instead.
+    /// on a stream constructed with <c>deferredEntities: true</c> instead.
     /// </para>
     /// <para>
     /// <b>On failure, <paramref name="target"/> content is undefined.</b>
@@ -849,14 +703,22 @@ public sealed partial class CommandStream
             return Task.CompletedTask;
         }
 
+        return SubmitAndEmitAsync(target);
+    }
+
+    /// <summary>
+    /// Shared core of the two async entries: prepares and swaps out the frame,
+    /// starts the worker that clears <paramref name="target"/> and emits the
+    /// frame into it, then applies the frame on the calling thread.
+    /// </summary>
+    private Task<FrameDelta> SubmitAndEmitAsync(FrameDelta target)
+    {
         PrepareAsyncHandoff();
         var frozen = SwapOutState();
-#if DEBUG
-        _world._deferredEpoch++;
-        _pendingBatchDeferredEpoch = [];
-#endif
+        // Static delegate + state parameter avoids a per-call closure; the
+        // (frozen, target) state tuple is the only boxing.
         var task = Task.Factory.StartNew(
-            s_buildFromFrozenInto, (frozen, target), CancellationToken.None,
+            s_emitFrozen, (frozen, target), CancellationToken.None,
             TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
 
         _pendingFrozen = frozen;
@@ -869,17 +731,15 @@ public sealed partial class CommandStream
     {
         try
         {
-            // validation is opt-in (Validate()) — the default async path runs zero
-            // preflight contract checks. What must still happen on the calling
-            // thread before the worker owns the state: the slot-reservation
-            // invariant check (defense-in-depth), the flag-driven embedded-
-            // placeholder / layout scan (T2.7, only for flagged frames — before
-            // any id reservation), the FrameDelta budget check (so an oversized
+            // Component-presence validation is opt-in (Validate()). What must
+            // still happen on the calling thread before the worker owns the
+            // state: the slot-reservation invariant check (defense-in-depth), the
+            // flag-driven embedded-placeholder / layout scan (only for flagged
+            // frames, before any id reservation), the FrameDelta budget check (so an oversized
             // frame fails before free-list realignment, real-id reservation, state
             // swap and worker start), free-list alignment, and deferred resolution.
             PreValidatePendingSlots();
             PreflightEntityReferences();
-            ValidateCreateManyGroups(_frozen);
 
             // Reject an oversized frame before free-list realignment or real-id
             // reservation. Unresolved placeholder endpoints are conservatively
@@ -890,7 +750,6 @@ public sealed partial class CommandStream
             // placeholders are resolved into authoritative real ids.
             AlignCancelledBatchFreeListOrder();
             ResolveDeferredCreates();
-            PreValidatePendingSlots();
         }
         catch
         {
@@ -903,7 +762,7 @@ public sealed partial class CommandStream
     {
         try
         {
-            SubmitFromFrozen(frozen);
+            ApplyPrepared(frozen);
         }
         catch
         {
@@ -923,19 +782,19 @@ public sealed partial class CommandStream
         }
     }
 
-    private static readonly Func<object?, FrameDelta> s_buildFromFrozen =
-        state => BuildFromFrozen((FrozenState)state!);
-
-    private static readonly Action<object?> s_buildFromFrozenInto = state =>
+    private static readonly Func<object?, FrameDelta> s_emitFrozen = state =>
     {
         var (frozen, target) = ((FrozenState, FrameDelta))state!;
-        BuildFromFrozenInto(frozen, target);
+        target.Clear();
+        EmitPrepared(target, frozen, deferredMode: false);
+        return target;
     };
 
     private static void EmitPrepared(FrameDelta delta, FrozenState frozen, bool deferredMode)
     {
-        // The wire and typed paths share the phase order, not a byte representation.
-        EmitPendingEntitiesToDelta(delta, frozen.Pending, deferredMode);
+        // Same traversal and phase order as PreflightFrameDeltaBudget.
+        var writer = new WriterSink(delta);
+        VisitPendingEntities(ref writer, frozen.Pending, deferredMode);
 
         foreach (var store in frozen.Stores)
         {
@@ -952,17 +811,18 @@ public sealed partial class CommandStream
         if (IsFrameDeltaWithinUpperBound(deferredMode))
             return;
 
-        var budget = new FrameDelta.Budget();
-        AccumulatePendingEntitiesDeltaBudget(ref budget, _frozen.Pending, deferredMode);
+        // Same traversal and phase order as EmitPrepared.
+        var sink = new BudgetSink();
+        VisitPendingEntities(ref sink, _frozen.Pending, deferredMode);
 
         foreach (var store in _frozen.Stores)
         {
             if (store?.HasCommands == true)
-                store.AccumulateDeltaBudget(ref budget);
+                store.AccumulateDeltaBudget(ref sink.Budget);
         }
 
         for (var i = 0; i < _frozen.DestroyCount; i++)
-            budget.AddDestroy(_frozen.DestroyEntities[i]);
+            sink.Budget.AddDestroy(_frozen.DestroyEntities[i]);
     }
 
     private bool IsFrameDeltaWithinUpperBound(bool deferredMode)
@@ -1048,7 +908,8 @@ public sealed partial class CommandStream
     /// </summary>
     private void PrepareStores(bool buildSetLocationCache = false)
     {
-        buildSetLocationCache &= CanReuseSetLocationCache(_frozen);
+        if (buildSetLocationCache)
+            buildSetLocationCache = CanReuseSetLocationCache(_frozen);
         PrepareComponentStoresForConsume(buildSetLocationCache);
         if (!HasAnyCommands())
             _frameTimeline = 0;
@@ -1113,43 +974,20 @@ public sealed partial class CommandStream
             _frozen = new FrozenState(ComponentRegistry.Shared.ComponentTypeCount);
         }
 
-        // Reset the now-current state. Underlying arrays may carry stale data from
-        // two frames ago, but every reader indexes by count and every allocator
-        // re-initialises the slot before exposing it, so stale data is never observed.
-        foreach (var store in _frozen.Stores)
-            store?.Clear();
-
-        _frozen.MayNeedEntityReferencePreflight = false;
-        _frozen.DestroyCount = 0;
-        _frozen.PendingBatchCount = 0;
-        _frozen.CancelledBatchCount = 0;
-        _frozen.CreateManyGroupCount = 0;
-        _pendingBatchMin = int.MaxValue;
-        _pendingBatchMax = 0;
-        _batchCompTotal = 0;
-        _batchBufLen = 0;
-        _lastCreated = default;
-        _lastCreatedBatch = -1;
+        // The now-current state may be recycled from two frames ago; empty it.
+        // Its Stores array differs from the one the store lookup cache points into.
+        ResetFrame();
         _lastStoreId0 = -1; _lastStore0 = null;
         _lastStoreId1 = -1; _lastStore1 = null;
-        _hasStoreCommands = false;
-        _frameTimeline = 0;
 
 #if DEBUG
-        // The swapped-out state is now read-only — neither SubmitFromFrozen
-        // nor the background BuildFromFrozen task should mutate it.
+        // The swapped-out state is now read-only: neither the local apply
+        // nor the background emit worker may mutate it.
         foreach (var store in frozen.Stores)
             if (store is not null) store._isReadOnly = true;
 #endif
 
         return frozen;
-    }
-
-    private void SubmitFromFrozen(FrozenState frozen)
-    {
-        PreValidatePendingSlots(frozen);
-        _submitEpoch = _world.ReservedReleaseEpoch;
-        ApplyPrepared(frozen);
     }
 
     private void ApplyPrepared(FrozenState frozen)
@@ -1165,24 +1003,6 @@ public sealed partial class CommandStream
 
         for (var i = 0; i < frozen.DestroyCount; i++)
             _world.DestroyIfAlive(frozen.DestroyEntities[i]);
-    }
-
-    private static FrameDelta BuildFromFrozen(FrozenState frozen)
-    {
-        var delta = new FrameDelta();
-        EmitPrepared(delta, frozen, deferredMode: false);
-        return delta;
-    }
-
-    /// <summary>
-    /// Same as <see cref="BuildFromFrozen"/> but writes into an existing
-    /// <see cref="FrameDelta"/> instead of allocating a new one. After warmup
-    /// (buffer sized), repeated calls are zero-allocation.
-    /// </summary>
-    private static void BuildFromFrozenInto(FrozenState frozen, FrameDelta target)
-    {
-        target.Clear();
-        EmitPrepared(target, frozen, deferredMode: false);
     }
 
 }

@@ -2,7 +2,7 @@
 title: 跨 ECS 性能对比
 module: MiniArch.Benchmarks
 description: 版本化记录 MiniArch 与 Friflo、Arch、DefaultEcs 的场景测量；区分当前结果、历史数据与可比性限制
-updated: 2026-10-11
+updated: 2026-11-30
 ---
 # 跨 ECS 性能对比
 
@@ -11,6 +11,7 @@ updated: 2026-10-11
 - 记录同一 harness、同一场景内的跨库测量，不把不同工具或日期的数据混算。
 - 各库各有强项，不能概括 MiniArch 全面领先。先列并行零分配修复后的 S14，再保留修复前完整一轮；这些单轮数据不是稳定收益保证，也不是受控 A/B。
 - `HeroComing.Perf` 是单库架构门禁，不是跨库比较；其结果见 `kb-hero-pipeline-regression.md`、`kb-safety-proof.md`。
+- **本页是 15 场景（`FrifloGameScenarios.Perf`）跨库数字唯一的版本化来源**（2026-11-30）：`README.md` 与 `docs/comparison.md` §2 不再复制这些数字，只链接这里（无仓库 harness 能复现的 +27-65% Set-heavy、12-48%、PhaseProfile 表等已删除）。`docs/comparison.md` 另有两组跨库数字不在本页：§1 `CommandBufferGame.Perf` 稳态 tick（MiniArch CommandStream vs Friflo，背景见 `kb-commandstream-game-perf.md`）与 §4 `S10Simd.Perf` BDN 矩阵（MiniArch/Friflo 标量+SIMD 与 Arch 标量，1/4/8/16 原型）。新增一轮记录时必须同时写日期、各库版本、机器/SDK 环境与 harness（项目路径 + 参数）。
 
 ## 架构
 
@@ -119,8 +120,9 @@ MiniArch 全程堆内存 delta <4KB，零 GC；Arch 在 5.12M ops 时堆内存�
 ## 决策
 
 - S1–S13 用来观察各自负载下的当前实现，不以单轮近似值宣称全面领先或显著差异。
-- S14 三库计算式与 100K 实体规模一致，但分区不同：MiniArch 的 `Query.ForEachChunkParallel` 会在 chunk 少于 CPU 时切为实体子区间；Friflo 使用 `ParallelJobRunner`；Arch harness 对预收集的 `Chunk[]` 做 `Parallel.For`。这是当前策略对比，不是相同调度器/分区的实验。
+- S14 三库计算式与 100K 实体规模一致，但分区不同：MiniArch 的 `Query.ForEachChunkParallel` 自 2026-11-30 起总是按行粒度 `ceil(R/ProcessorCount)` 切分非空视图（此前是 chunk 少于 CPU 时才切实体子区间；上文 2026-10-10 数据测的是旧路由）；Friflo 使用 `ParallelJobRunner`；Arch harness 对预收集的 `Chunk[]` 做 `Parallel.For`。这是当前策略对比，不是相同调度器/分区的实验。
 - S15 明确是 MiniArch 顺序版本对 Friflo/Arch 并行版本，单独列示；不能将该差距表述为同策略内核速度差距。
+- S16-ParallelSkew（2026-11-30 新增）只有 MiniArch 行是倾斜负载（100K 行在一个原型 + 64 个匹配的空原型）；Friflo/Arch 行复用未倾斜的 S14，仅作参照，**不得做跨库比较**。它只用于 MiniArch 自身按行分区的前后对比（约 4×，见 `kb-changelog.md` §2026-11-30）。
 - 独立只读核对未见 S13 漏查询、S10 少新增/少销毁等明确跳工作证据；这不等于完整跨库结果等价证明。发现差距后先做专项或分段测量，再解释原因。
 
 ## 认知模型

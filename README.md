@@ -1,6 +1,6 @@
 # MiniArch
 
-The C# ECS with **built-in frame-synchronized multiplayer** — and a **Set-dominant advantage over Friflo (+27–65%)** in real game workloads.
+The C# ECS with **built-in frame-synchronized multiplayer**: deterministic frame deltas, replay, in-place rollback and binary snapshots.
 
 > **Constraint:** Components must be `unmanaged` value types (no `string`, no reference-type fields). This is a deliberate trade-off for zero-GC, cache-line-friendly flat storage.
 
@@ -34,7 +34,7 @@ var stream = new CommandStream(world);
 stream.Set(entity, new Position(10, 20));
 stream.Submit();
 
-Console.WriteLine(world.Get<Position>(entity)); // Position(10, 20)
+Console.WriteLine(world.Get<Position>(entity)); // Position { X = 10, Y = 20 }
 
 // Type declarations (must appear after top-level statements)
 readonly record struct Position(float X, float Y);
@@ -46,8 +46,8 @@ readonly record struct Velocity(float X, float Y);
 ## Features
 
 - **Archetype ECS** — `World` / `Entity` / `QueryDescription` with chunk-level iteration
-- **Change Tracking** — `World.Watch<T>()` Snapshot/Diff observers for value changes and membership transitions
-- **CommandStream** — deferred mutation recording; single-pass Set (12–48% faster than traditional command buffers)
+- **Change Tracking** — Snapshot/Diff pull-event watches: `World.Watch<TComponent, TValue, THandler>(QueryDescription? query = null)` reports value changes (the handler projects `TValue` from `TComponent`; use `TValue = TComponent` to watch the whole component), and `World.Watch<THandler>(QueryDescription filter)` reports entities entering or exiting a filter → [examples §4/§4b](docs/examples.md#4-change-tracking-watch-pull-event-api)
+- **CommandStream** — deferred mutation recording, applied with `Submit()` and captured as a `FrameDelta` for replay
 - **FrameDelta + Replay** — record self-contained deltas, replay on any world with deterministic ID validation
 - **CaptureState/RestoreState** — zero-alloc in-place rollback (GGPO-style at 60 fps); after warm-up a capture → simulate → restore → re-create cycle still allocates nothing, and the restored world's canonical content matches a never-rolled-back world. Capture rejects outstanding real-id reservations; after restore, `Clear()` discards an old recorded `CommandStream` frame before that stream is reused → [contract](docs/api.md#contract-commandstream-frames-across-capturestate-and-restorestate)
 - **WorldSnapshot** — binary world serialize/deserialize for replays and netcode; the canonical payload and `CanonicalChecksum()` describe non-empty archetypes only, so archetypes left empty by `Destroy` or by a rollback do not change the bytes (older v5 files that still contain them load, and re-saving normalizes them away)
@@ -71,7 +71,7 @@ readonly record struct Velocity(float X, float Y);
 
 ## Performance
 
-In Set-heavy game scenarios (position, health, velocity updates), MiniArch CommandStream outperforms Friflo's `Compile()` by **+27–65%** because MiniArch scans once per Set operation while Friflo scans twice. [Full benchmark comparison →](docs/comparison.md)
+Cross-ECS measurements (MiniArch vs Friflo vs Arch, 15 game scenarios) are recorded with their harness, date, library versions and environment in [kb-ecs-comparison](.knowledge/kb-ecs-comparison.md). Each library leads in some scenarios; MiniArch is not ahead across the board, and its clearest weaknesses there are cross-entity lookup (S12) and archetype switching (S8). [Benchmark overview →](docs/comparison.md)
 
 ---
 
@@ -81,9 +81,8 @@ In Set-heavy game scenarios (position, health, velocity updates), MiniArch Comma
 |---|---|
 | Lockstep multiplayer game | ✅ Native FrameDelta + Replay |
 | State sync + rollback | ✅ CaptureState/RestoreState + World.Clone |
-| Per-frame Set-heavy (position, health, velocity) | ✅ CommandStream advantage vs Friflo |
 | Zero-GC steady-state | ✅ 0/0/0 collections |
-| Archetype-switch-heavy workloads | ⚠️ Friflo slightly ahead (S8 scenario) |
+| Archetype-switch-heavy or cross-entity-lookup workloads | ⚠️ Friflo ahead in S8 / S12 ([measurements](.knowledge/kb-ecs-comparison.md)) |
 | Debugging state divergence | ✅ WorldDiff, WorldDigest, WorldValidator |
 
 ---

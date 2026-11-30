@@ -7,36 +7,21 @@ namespace MiniArch.Core;
 [SkipLocalsInit]
 internal sealed partial class Archetype
 {
-    // .NET maximum array element count; avoids overflow in _capacity * 2.
-    private const int ArrayMaxLength = 0x7FFFFFC7; // Array.MaxLength
-
     // ──────────────────────────────────────────────
-    //  Row-mapping helpers (chunked mode)
+    //  Row mapping
     // ──────────────────────────────────────────────
 
+    // Global row r lives in chunk r >> shift at local row r & mask. Flat storage
+    // never holds more than one segment of rows, so every flat row maps to
+    // (0, r): the mapping holds in both modes.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private (int SegmentIndex, int LocalRow) GetSegmentAndLocal(int globalRow) => (globalRow >> _segmentBitShift, globalRow & _segmentMask);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void InvalidateFlatEntityCache()
-    {
-        _flatEntitiesGeneration++;
-    }
+    private (int Chunk, int LocalRow) GetChunkAndLocal(int globalRow) => (globalRow >> _segmentBitShift, globalRow & _segmentMask);
 
     /// <summary>
-    /// Returns a managed reference to a single cell in any archetype (flat or chunked).
-    /// Collapses dual-mode knowledge (IsChunked check) to a single point.
-    /// Must be inlined — hot path across archetype migration (CopyComponent).
+    /// Returns a managed reference to one component cell of a flat or chunked
+    /// archetype. Used by CopyComponent (archetype migration hot path, so it
+    /// must inline), the typed accessors and the raw byte accessors.
     /// </summary>
-    [Conditional("DEBUG")]
-    private void AssertSegIdx(int segIdx)
-    {
-        Debug.Assert((uint)segIdx < (uint)_segmentCount,
-            $"segIdx={segIdx} >= _segmentCount={_segmentCount}. " +
-            $"GetSegmentAndLocal produced an out-of-range segment index. " +
-            $"This invariant broke: row must be < _count to guarantee segIdx < _segmentCount.");
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ref byte GetColumnRef(Archetype arch, int columnIndex, int row, int elementSize)
     {
@@ -45,133 +30,131 @@ internal sealed partial class Archetype
             return ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arch._data),
                 arch._columnByteOffsets[columnIndex] + row * elementSize);
         }
-        var (segIdx, localRow) = arch.GetSegmentAndLocal(row);
-        Debug.Assert((uint)segIdx < (uint)arch._segmentCount,
-            $"GetColumnRef: segIdx={segIdx} >= _segmentCount={arch._segmentCount}. " +
-            $"row={row} should guarantee segIdx < _segmentCount.");
-        return ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arch._segments[segIdx].Data),
+        var (chunk, localRow) = arch.GetChunkAndLocal(row);
+        Debug.Assert((uint)chunk < (uint)arch._segmentCount,
+            $"GetColumnRef: chunk={chunk} >= _segmentCount={arch._segmentCount}. " +
+            $"row={row} should guarantee chunk < _segmentCount.");
+        return ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arch._segments[chunk].Data),
             arch._columnByteOffsets[columnIndex] + localRow * elementSize);
     }
 
     // ──────────────────────────────────────────────
-    //  Conversion & segment growth
+    //  Chunks: flat storage is chunk 0, chunked storage has one chunk per segment
     // ──────────────────────────────────────────────
 
-    // Promote non-chunked storage to chunked segments. Guarantees the
-    // chunked invariant: every segment owns exactly _segmentCapacity entity
-    // slots and column offsets are based on _segmentCapacity.
-    //
-    // Single path: entities are split across standard segments and column data
-    // is rebased onto segment-capacity offsets, regardless of whether the flat
-    // buffer happened to match _segmentCapacity. The old flat buffer is
-    // abandoned. (Previously a "fast path" wrapped the flat arrays as segment[0]
-    // when sizes matched; unifying on the copy path keeps the promotion
-    // invariant enforced uniformly and removes a mode branch.)
-    private void ConvertToChunked()
+    /// <summary>
+    /// Number of chunks: one per segment of a chunked archetype, one for flat storage.
+    /// </summary>
+    internal int ChunkCount => IsChunked ? _segmentCount : 1;
+
+    /// <summary>
+    /// The entity and data arrays of <paramref name="chunk"/>: a segment, or the
+    /// flat arrays as chunk 0. Columns sit at <c>_columnByteOffsets</c>, and only
+    /// the first <see cref="GetChunkRowCount"/> rows are live.
+    /// </summary>
+    internal Segment GetChunk(int chunk) =>
+        IsChunked ? _segments[chunk] : new Segment { Entities = _entities, Data = _data };
+
+    /// <summary>
+    /// Live rows in one chunk, derived from <see cref="EntityCount"/>: rows fill
+    /// chunks front to back, so only the chunk holding the last row can be
+    /// partial and later chunks are empty. Flat storage never holds more than one
+    /// segment of rows, so the same formula covers it as chunk 0.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int GetChunkRowCount(int chunk) =>
+        (int)Math.Clamp(_count - ((long)chunk << _segmentBitShift), 0, _segmentCapacity);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ReadOnlySpan<Entity> GetChunkEntities(int chunk) =>
+        IsChunked
+            ? _segments[chunk].Entities.AsSpan(0, GetChunkRowCount(chunk))
+            : _entities.AsSpan(0, _count);
+
+    [SkipLocalsInit]
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Span<T> GetChunkComponentSpan<T>(int chunk, int columnIndex) where T : unmanaged
     {
-        var segOffsets = ComputeColumnLayout(_elementSizes, _segmentCapacity).Offsets;
-        var segCount = Math.Max(1, (_count + _segmentCapacity - 1) / _segmentCapacity);
-        var segments = new Segment[segCount];
+        if (!IsChunked)
+            return MemoryMarshal.CreateSpan(ref GetFlatComponentRef<T>(columnIndex), _count);
 
-        for (var s = 0; s < segCount; s++)
+        ref var data = ref MemoryMarshal.GetArrayDataReference(_segments[chunk].Data);
+        return MemoryMarshal.CreateSpan(
+            ref Unsafe.As<byte, T>(ref Unsafe.Add(ref data, _columnByteOffsets[columnIndex])),
+            GetChunkRowCount(chunk));
+    }
+
+    internal int SegmentCapacity => _segmentCapacity;
+
+    // ──────────────────────────────────────────────
+    //  Growth and promotion
+    // ──────────────────────────────────────────────
+
+    internal void EnsureCapacity(int requiredCapacity)
+    {
+        if (requiredCapacity <= Capacity) return;
+
+        if (!IsChunked)
         {
-            var segStart = s * _segmentCapacity;
-            var rowsInSeg = Math.Min(_segmentCapacity, _count - segStart);
-
-            var segEntities = new Entity[_segmentCapacity];
-            Array.Copy(_entities, segStart, segEntities, 0, rowsInSeg);
-
-            var segData = CreateStorageBytes(_signature, _componentTypes, _segmentCapacity);
-            for (var col = 0; col < _elementSizes.Length; col++)
+            // Flat storage doubles up to one segment; a larger target promotes.
+            // _capacity <= _segmentCapacity <= 2^21, so the doubling cannot overflow.
+            var newCapacity = Math.Max(requiredCapacity, _capacity * 2);
+            if (newCapacity <= _segmentCapacity)
             {
-                var elemSize = _elementSizes[col];
-                var byteCount = checked((uint)(rowsInSeg * elemSize));
-                if (byteCount == 0) continue;
-                ref var srcRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_data),
-                    _columnByteOffsets[col] + segStart * elemSize);
-                ref var dstRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(segData),
-                    segOffsets[col]);
-                Unsafe.CopyBlockUnaligned(ref dstRef, ref srcRef, byteCount);
+                GrowFlat(newCapacity);
+                return;
             }
 
-            segments[s] = new Segment
-            {
-                Entities = segEntities,
-                Data = segData,
-                Count = rowsInSeg
-            };
+            PromoteToChunked();
         }
 
-        // Publish the new representation only after every segment has been
-        // allocated and populated. Until this point the flat representation
-        // remains complete and observable.
-        _segments = segments;
-        _segmentCount = segCount;
-        _columnByteOffsets = segOffsets;
+        GrowChunked(requiredCapacity - Capacity);
+    }
+
+    private void GrowFlat(int newCapacity)
+    {
+        var newOffsets = new int[_elementSizes.Length];
+        var grown = new Segment
+        {
+            Entities = new Entity[newCapacity],
+            Data = GC.AllocateArray<byte>(ComputeColumnLayout(_elementSizes, newCapacity, newOffsets))
+        };
+        CopyRows(GetChunk(0), _columnByteOffsets, 0, grown, newOffsets, 0, _count);
+
+        _entities = grown.Entities;
+        _data = grown.Data;
+        _columnByteOffsets = newOffsets;
+        _capacity = newCapacity;
+    }
+
+    // Promotes flat storage to chunked storage without copying a row: flat
+    // storage first grows to exactly one segment, whose layout is the segment
+    // layout, and then becomes segment 0.
+    private void PromoteToChunked()
+    {
+        if (_capacity < _segmentCapacity)
+            GrowFlat(_segmentCapacity);
+
+        _segments = [new Segment { Entities = _entities, Data = _data }];
+        _segmentCount = 1;
         _entities = null!;
         _data = null!;
-
-        AssertConvertedInvariants();
         AssertSegmentInvariants();
     }
 
-    [Conditional("DEBUG")]
-    private void AssertConvertedInvariants()
-    {
-        Debug.Assert(_entities is null, "Flat entities array must be null after promotion.");
-        Debug.Assert(_data is null, "Flat data buffer must be null after promotion.");
-        Debug.Assert(_segments is not null, "Segments must be non-null after promotion.");
-        for (var i = 0; i < _segmentCount; i++)
-            Debug.Assert(_segments[i].Entities.Length == _segmentCapacity,
-                $"Segment {i} entity capacity ({_segments[i].Entities.Length}) != _segmentCapacity ({_segmentCapacity}).");
-        var total = 0;
-        for (var i = 0; i < _segmentCount; i++)
-            total += _segments[i].Count;
-        Debug.Assert(total == _count,
-            $"Segment count sum ({total}) != _count ({_count}) after promotion.");
-    }
-
-    [Conditional("DEBUG")]
-    private void AssertSegmentInvariants()
-    {
-        if (!IsChunked) return;
-        var total = 0;
-        var seenEmpty = false;
-        for (var i = 0; i < _segmentCount; i++)
-        {
-            ref var seg = ref _segments[i];
-            Debug.Assert(seg.Entities.Length == _segmentCapacity,
-                $"Segment {i} entity capacity ({seg.Entities.Length}) != _segmentCapacity ({_segmentCapacity}).");
-            Debug.Assert((uint)seg.Count <= (uint)seg.Entities.Length,
-                $"Segment {i} count ({seg.Count}) exceeds capacity ({seg.Entities.Length}).");
-            // Non-empty segments must be front-packed. A hole *inside* a
-            // segment (Count < Capacity) is legal — RemoveAt creates them and
-            // AllocateRows fills the first non-full segment. Trailing empty
-            // segments (Count == 0) are also legal (EnsureCapacity/GrowChunked
-            // pre-allocate them). What is NOT legal is an empty segment
-            // preceding a non-empty one: AllocateRows assigns globalRow = _count
-            // and GetSegmentAndLocal maps globalRow by fixed segCap, so a front
-            // gap would desync the row→segment mapping.
-            if (seg.Count == 0)
-                seenEmpty = true;
-            else
-                Debug.Assert(!seenEmpty,
-                    $"Empty segment precedes non-empty segment {i}; non-empty segments must be front-packed.");
-            total += seg.Count;
-        }
-        Debug.Assert(total == _count,
-            $"Sum of segment counts ({total}) != _count ({_count}).");
-    }
-
+    // Appends segments until `need` more rows fit. Existing segments are not touched.
     private void GrowChunked(int need)
     {
+        // Columns sit back to back, so a segment's bytes end where its last column ends.
+        var segBytes = _elementSizes.Length == 0
+            ? 0
+            : _columnByteOffsets[^1] + _elementSizes[^1] * _segmentCapacity;
         while (need > 0)
         {
             var seg = new Segment
             {
                 Entities = new Entity[_segmentCapacity],
-                Data = CreateStorageBytes(_signature, _componentTypes, _segmentCapacity),
-                Count = 0
+                Data = GC.AllocateArray<byte>(segBytes)
             };
             var newIdx = _segmentCount;
             if (_segments.Length == newIdx)
@@ -180,59 +163,28 @@ internal sealed partial class Archetype
             _segmentCount++;
             need -= _segmentCapacity;
         }
-        InvalidateFlatEntityCache();
     }
 
-    // ──────────────────────────────────────────────
-    //  EnsureCapacity
-    // ──────────────────────────────────────────────
-
-    internal void EnsureCapacity(int requiredCapacity)
+    // Live rows occupy global rows [0, _count) and global row r lives in
+    // segment r >> _segmentBitShift, so segment i holds
+    // clamp(_count - i * _segmentCapacity, 0, _segmentCapacity) rows. Nothing
+    // else is stored per segment; the only invariant left to check is that
+    // every segment has the shared capacity and that they cover _count.
+    [Conditional("DEBUG")]
+    private void AssertSegmentInvariants()
     {
-        if (requiredCapacity <= Capacity) return;
-
-        if (!IsChunked && _capacity * 2 > _segmentCapacity)
+        if (!IsChunked) return;
+        for (var i = 0; i < _segmentCount; i++)
         {
-            ConvertToChunked();
-            if (requiredCapacity <= Capacity) return;
-            GrowChunked(requiredCapacity - _count);
-            return;
+            Debug.Assert(_segments[i].Entities.Length == _segmentCapacity,
+                $"Segment {i} entity capacity ({_segments[i].Entities.Length}) != _segmentCapacity ({_segmentCapacity}).");
         }
-
-        if (!IsChunked)
-        {
-            var doubleCapacity = Math.Min(_capacity * 2, ArrayMaxLength);
-            var newCapacity = Math.Max(requiredCapacity, doubleCapacity);
-
-            var newEntities = new Entity[newCapacity];
-            Array.Copy(_entities, newEntities, _count);
-
-            var (newData, newOffsets, _) = CreateStorage(_signature, _componentTypes, newCapacity);
-
-            for (var col = 0; col < _elementSizes.Length; col++)
-            {
-                var elemSize = _elementSizes[col];
-                var byteCount = checked((uint)(_count * elemSize));
-                if (byteCount == 0) continue;
-
-                ref var srcRef = ref _data[_columnByteOffsets[col]];
-                ref var dstRef = ref newData[newOffsets[col]];
-                Unsafe.CopyBlockUnaligned(ref dstRef, ref srcRef, byteCount);
-            }
-
-            _entities = newEntities;
-            _data = newData;
-            _columnByteOffsets = newOffsets;
-            _capacity = newCapacity;
-        }
-        else
-        {
-            GrowChunked(requiredCapacity - Capacity);
-        }
+        Debug.Assert((long)_segmentCount * _segmentCapacity >= _count,
+            $"{_segmentCount} segments of {_segmentCapacity} rows cannot hold {_count} rows.");
     }
 
     // ──────────────────────────────────────────────
-    //  AddEntity
+    //  Row allocation and removal
     // ──────────────────────────────────────────────
 
     internal int AddEntity(Entity entity)
@@ -241,10 +193,6 @@ internal sealed partial class Archetype
         WriteEntityAt(row, entity);
         return row;
     }
-
-    // ──────────────────────────────────────────────
-    //  AllocateRows
-    // ──────────────────────────────────────────────
 
     internal int AllocateRows(int count)
     {
@@ -255,39 +203,11 @@ internal sealed partial class Archetype
 
         EnsureCapacity(_count + count);
 
-        if (!IsChunked)
-        {
-            var row = _count;
-            _count += count;
-            return row;
-        }
-
-        var startRow = _count;
-        var remaining = count;
-        while (remaining > 0)
-        {
-            // Find the first segment with available capacity.
-            var segIdx = _segmentCount - 1;
-            for (var i = 0; i < _segmentCount; i++)
-            {
-                if (_segments[i].Count < _segments[i].Entities.Length)
-                { segIdx = i; break; }
-            }
-            ref var seg = ref _segments[segIdx];
-            var available = seg.Entities.Length - seg.Count;
-            if (available == 0)
-            {
-                EnsureCapacity(_count + remaining);
-                continue;
-            }
-            var take = Math.Min(remaining, available);
-            seg.Count += take;
-            _count += take;
-            remaining -= take;
-        }
-        InvalidateFlatEntityCache();
+        // New rows always continue the global row space.
+        var row = _count;
+        _count += count;
         AssertSegmentInvariants();
-        return startRow;
+        return row;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -298,10 +218,8 @@ internal sealed partial class Archetype
             _entities[globalRow] = entity;
             return;
         }
-        var (segIdx, localRow) = GetSegmentAndLocal(globalRow);
-        _segments[segIdx].Entities[localRow] = entity;
-        InvalidateFlatEntityCache();
-        AssertSegmentInvariants();
+        var (chunk, localRow) = GetChunkAndLocal(globalRow);
+        _segments[chunk].Entities[localRow] = entity;
     }
 
     private void AssertValidRow(int row)
@@ -310,78 +228,49 @@ internal sealed partial class Archetype
             throw new ArgumentOutOfRangeException(nameof(row));
     }
 
-    // ──────────────────────────────────────────────
-    //  RemoveAt (cross-segment swap-remove)
-    // ──────────────────────────────────────────────
-
     /// <summary>
-    /// Removes the entity at <paramref name="row"/> using swap-remove.
+    /// Swap-removes <paramref name="row"/>: the last row moves into it and the
+    /// moved entity's record in <paramref name="records"/> follows. The moved
+    /// entity stays in this archetype, so only its <c>RowIndex</c> changes.
     /// </summary>
-    /// <param name="row">Row index to remove.</param>
-    /// <param name="movedEntity">The entity that was moved into <paramref name="row"/>
-    /// from the last position, if any; <c>default</c> if the removed entity was already
-    /// the last row.</param>
-    /// <returns><c>true</c> if a different entity was moved into the removed row
-    /// (swap occurred); <c>false</c> if the removed entity was the last row
-    /// (no swap needed).</returns>
-    internal bool RemoveAt(int row, out Entity movedEntity)
+    /// <returns>The entity moved into <paramref name="row"/>, or <c>default</c>
+    /// when <paramref name="row"/> was the last row.</returns>
+    internal Entity RemoveAt(int row, EntityRecord[] records)
     {
         AssertValidRow(row);
+        var last = _count - 1;
+        Entity moved = default;
         if (!IsChunked)
         {
-            var last = _count - 1;
             if (row != last)
             {
-                movedEntity = _entities[last];
-                _entities[row] = movedEntity;
-                CopyRemovedRow(row, last);
-            }
-            else
-            {
-                movedEntity = default;
+                moved = _entities[last];
+                _entities[row] = moved;
+                CopyRowData(_data, last, _data, row);
+                records[moved.Id].RowIndex = row;
             }
             _entities[last] = default;
-            _count--;
-            return row != last;
         }
-
-        var lastSegIdx = _segmentCount - 1;
-        while (lastSegIdx >= 0 && _segments[lastSegIdx].Count == 0)
-            lastSegIdx--;
-        if (lastSegIdx < 0)
+        else
         {
-            movedEntity = default;
-            _count--;
-            return false;
+            // The last row may sit in another segment: a cross-segment move.
+            var (lastChunk, lastLocalRow) = GetChunkAndLocal(last);
+            ref var lastSegment = ref _segments[lastChunk];
+            if (row != last)
+            {
+                var (chunk, localRow) = GetChunkAndLocal(row);
+                ref var segment = ref _segments[chunk];
+                moved = lastSegment.Entities[lastLocalRow];
+                segment.Entities[localRow] = moved;
+                CopyRowData(lastSegment.Data, lastLocalRow, segment.Data, localRow);
+                records[moved.Id].RowIndex = row;
+            }
+            lastSegment.Entities[lastLocalRow] = default;
         }
 
-        var lastSegCount = _segments[lastSegIdx].Count;
-        var lastLocalRow = lastSegCount - 1;
-        var lastGlobalRow = lastSegIdx * _segmentCapacity + lastLocalRow;
-
-        if (row == lastGlobalRow)
-        {
-            _segments[lastSegIdx].Entities[lastLocalRow] = default;
-            _segments[lastSegIdx].Count--;
-            _count--;
-            InvalidateFlatEntityCache();
-            AssertSegmentInvariants();
-            movedEntity = default;
-            return false;
-        }
-
-        var (delSegIdx, delLocalRow) = GetSegmentAndLocal(row);
-
-        movedEntity = _segments[lastSegIdx].Entities[lastLocalRow];
-        CopySegmentColumn(lastSegIdx, lastLocalRow, delSegIdx, delLocalRow);
-
-        _segments[delSegIdx].Entities[delLocalRow] = movedEntity;
-        _segments[lastSegIdx].Entities[lastLocalRow] = default;
-        _segments[lastSegIdx].Count--;
         _count--;
-        InvalidateFlatEntityCache();
         AssertSegmentInvariants();
-        return true;
+        return moved;
     }
 
     internal void CompactRemoveRows(ReadOnlySpan<int> rowsToRemove, int[] rowMarks, int markGen, EntityRecord[] records)
@@ -405,19 +294,8 @@ internal sealed partial class Archetype
             rowMarks[rowsToRemove[i]] = markGen;
         }
 
-        if (IsChunked)
-        {
-            CompactRemoveRowsChunked(rowsToRemove.Length, rowMarks, markGen, records);
-            return;
-        }
-
-        CompactRemoveRowsFlat(rowsToRemove.Length, rowMarks, markGen, records);
-    }
-
-    private void CompactRemoveRowsFlat(int removeCount, int[] rowMarks, int markGen, EntityRecord[] records)
-    {
         var oldCount = _count;
-        var newCount = oldCount - removeCount;
+        var newCount = oldCount - rowsToRemove.Length;
         var tail = oldCount - 1;
 
         for (var row = 0; row < newCount; row++)
@@ -432,167 +310,34 @@ internal sealed partial class Archetype
                 tail--;
             }
 
-            var entity = _entities[tail];
-            _entities[row] = entity;
-            CopyRemovedRow(row, tail);
-
-            ref var record = ref records[entity.Id];
-            record.Archetype = this;
-            record.RowIndex = row;
+            var entity = GetEntity(tail);
+            WriteEntityAt(row, entity);
+            CopyRow(tail, row);
+            records[entity.Id].RowIndex = row; // survivor stays in this archetype
             tail--;
         }
 
-        Array.Clear(_entities, newCount, oldCount - newCount);
-        _count = newCount;
-    }
-
-    private void CompactRemoveRowsChunked(int removeCount, int[] rowMarks, int markGen, EntityRecord[] records)
-    {
-        var oldCount = _count;
-        var newCount = oldCount - removeCount;
-        var tail = oldCount - 1;
-
-        for (var row = 0; row < newCount; row++)
+        // Clear the dead entity slots chunk by chunk.
+        for (var row = newCount; row < oldCount;)
         {
-            if (rowMarks[row] != markGen)
-            {
-                continue;
-            }
-
-            while (rowMarks[tail] == markGen)
-            {
-                tail--;
-            }
-
-            var (srcSegIdx, srcLocalRow) = GetSegmentAndLocal(tail);
-            var (dstSegIdx, dstLocalRow) = GetSegmentAndLocal(row);
-            var entity = _segments[srcSegIdx].Entities[srcLocalRow];
-
-            _segments[dstSegIdx].Entities[dstLocalRow] = entity;
-            CopySegmentColumn(srcSegIdx, srcLocalRow, dstSegIdx, dstLocalRow);
-
-            ref var record = ref records[entity.Id];
-            record.Archetype = this;
-            record.RowIndex = row;
-            tail--;
-        }
-
-        for (var row = newCount; row < oldCount; row++)
-        {
-            var (segIdx, localRow) = GetSegmentAndLocal(row);
-            _segments[segIdx].Entities[localRow] = default;
+            var (chunk, localRow) = GetChunkAndLocal(row);
+            var rows = Math.Min(oldCount - row, _segmentCapacity - localRow);
+            Array.Clear(GetChunk(chunk).Entities, localRow, rows);
+            row += rows;
         }
 
         _count = newCount;
-        for (var segIdx = 0; segIdx < _segmentCount; segIdx++)
-        {
-            var remaining = newCount - segIdx * _segmentCapacity;
-            _segments[segIdx].Count = remaining <= 0 ? 0 : Math.Min(remaining, _segmentCapacity);
-        }
-
-        InvalidateFlatEntityCache();
         AssertSegmentInvariants();
     }
 
+    internal void ResetCount()
+    {
+        _count = 0;
+    }
+
     // ──────────────────────────────────────────────
-    //  Entity access
+    //  Entity and component access
     // ──────────────────────────────────────────────
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public ReadOnlySpan<Entity> GetEntities()
-    {
-        if (!IsChunked)
-            return _entities.AsSpan(0, _count);
-
-        return GetEntityStorageUnsafe().AsSpan(0, _count);
-    }
-
-    /// <summary>
-    /// Returns the internal entity array. <b>Unsafe:</b> the returned array is
-    /// cached internal storage — callers must not mutate it. For read-only access
-    /// prefer <see cref="GetEntities"/> which returns <see cref="ReadOnlySpan{T}"/>.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal Entity[] GetEntityStorageUnsafe()
-    {
-        if (!IsChunked)
-            return _entities;
-
-        var generation = _flatEntitiesGeneration;
-        if (Volatile.Read(ref _cachedFlatEntitiesGeneration) != generation)
-            return RebuildFlatEntityCache();
-
-        AssertFlatCacheConsistent();
-        return _cachedFlatEntities!;
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private Entity[] RebuildFlatEntityCache()
-    {
-        var sync = Volatile.Read(ref _flatEntityCacheSync);
-        if (sync is null)
-        {
-            var created = new object();
-            sync = Interlocked.CompareExchange(ref _flatEntityCacheSync, created, null) ?? created;
-        }
-
-        lock (sync)
-        {
-            var generation = _flatEntitiesGeneration;
-            if (Volatile.Read(ref _cachedFlatEntitiesGeneration) == generation)
-            {
-                AssertFlatCacheConsistent();
-                return _cachedFlatEntities!;
-            }
-
-            var cache = _cachedFlatEntities;
-            if (cache is null || cache.Length < _count)
-                cache = new Entity[_count];
-
-            var off = 0;
-            for (var i = 0; i < _segmentCount; i++)
-            {
-                var seg = _segments[i];
-                Array.Copy(seg.Entities, 0, cache, off, seg.Count);
-                off += seg.Count;
-            }
-
-            _cachedFlatEntities = cache;
-            Volatile.Write(ref _cachedFlatEntitiesGeneration, generation);
-            AssertFlatCacheConsistent();
-            return cache;
-        }
-    }
-
-    [Conditional("DEBUG")]
-    private void AssertFlatCacheConsistent()
-    {
-        if (!IsChunked || _cachedFlatEntities is null) return;
-        if (_cachedFlatEntitiesGeneration != _flatEntitiesGeneration) return;
-        var total = 0;
-        for (var i = 0; i < _segmentCount; i++)
-            total += _segments[i].Count;
-        Debug.Assert(_cachedFlatEntities.Length >= total,
-            $"Flat cache size {_cachedFlatEntities.Length} < total segment count {total}.");
-
-        // Spot-check: first N=32 cached entity ids match segment order.
-        var check = Math.Min(32, _count);
-        var flatIdx = 0;
-        var segIdx = 0;
-        var localIdx = 0;
-        for (var i = 0; i < check; i++)
-        {
-            while (localIdx >= _segments[segIdx].Count)
-            {
-                segIdx++;
-                localIdx = 0;
-                Debug.Assert(segIdx < _segmentCount,
-                    "Segment sum ran out before reaching flat cache check length — " +
-                    "indicates segment invariant already broken.");
-            }
-            Debug.Assert(_cachedFlatEntities[flatIdx++].Equals(_segments[segIdx].Entities[localIdx++]));
-        }
-    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal Entity GetEntity(int row)
@@ -600,13 +345,9 @@ internal sealed partial class Archetype
         if (!IsChunked)
             return _entities[row];
 
-        var (segIdx, localRow) = GetSegmentAndLocal(row);
-        return _segments[segIdx].Entities[localRow];
+        var (chunk, localRow) = GetChunkAndLocal(row);
+        return _segments[chunk].Entities[localRow];
     }
-
-    // ──────────────────────────────────────────────
-    //  Component access
-    // ──────────────────────────────────────────────
 
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -620,34 +361,12 @@ internal sealed partial class Archetype
 
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal ref T GetComponentRefAt<T>(int columnIndex, int row) where T : unmanaged
-    {
-        if (!IsChunked)
-        {
-            return ref Unsafe.As<byte, T>(ref Unsafe.Add(
-                ref MemoryMarshal.GetArrayDataReference(_data),
-                _columnByteOffsets[columnIndex] + row * _elementSizes[columnIndex]));
-        }
-        var (segIdx, localRow) = GetSegmentAndLocal(row);
-        return ref Unsafe.As<byte, T>(ref Unsafe.Add(
-            ref MemoryMarshal.GetArrayDataReference(_segments[segIdx].Data),
-            _columnByteOffsets[columnIndex] + localRow * _elementSizes[columnIndex]));
-    }
+    internal ref T GetComponentRefAt<T>(int columnIndex, int row) where T : unmanaged =>
+        ref Unsafe.As<byte, T>(ref GetColumnRef(this, columnIndex, row, Unsafe.SizeOf<T>()));
 
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void SetComponentAtTyped<T>(int columnIndex, int row, in T value) where T : unmanaged
-    {
-        ref var target = ref GetComponentRefAt<T>(columnIndex, row);
-        target = value;
-    }
-
-    /// <summary>
-    /// Write-only variant used by no-track hot paths. No version bump, no field load.
-    /// </summary>
-    [SkipLocalsInit]
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void SetComponentAtTypedNoTrack<T>(int columnIndex, int row, in T value) where T : unmanaged
     {
         ref var target = ref GetComponentRefAt<T>(columnIndex, row);
         target = value;
@@ -662,12 +381,14 @@ internal sealed partial class Archetype
     internal int GetColumnByteOffset(int columnIndex) => _columnByteOffsets[columnIndex];
 
     /// <summary>
-    /// Flat write-only variant used by no-track hot paths. No version bump, no field load.
+    /// Flat-storage write at a caller-cached column byte offset
+    /// (<see cref="GetColumnByteOffset"/>). Flat archetypes only.
     /// </summary>
     [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void SetComponentAtFlatNoTrack<T>(int columnIndex, int byteOffset, int row, in T value) where T : unmanaged
+    internal void SetComponentAtFlat<T>(int byteOffset, int row, in T value) where T : unmanaged
     {
+        Debug.Assert(!IsChunked, "SetComponentAtFlat requires non-chunked archetype.");
         Unsafe.As<byte, T>(ref Unsafe.Add(
             ref MemoryMarshal.GetArrayDataReference(_data),
             byteOffset + row * Unsafe.SizeOf<T>())) = value;
@@ -680,105 +401,54 @@ internal sealed partial class Archetype
         return GetComponentRefAt<T>(columnIndex, row);
     }
 
-    [SkipLocalsInit]
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal Span<T> GetFlatComponentSpanAt<T>(int columnIndex) where T : unmanaged
-    {
-        Debug.Assert(!IsChunked, "GetFlatComponentSpanAt requires non-chunked archetype.");
-        return MemoryMarshal.CreateSpan(ref GetFlatComponentRef<T>(columnIndex), _count);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    // Flat archetypes only; a test and benchmark helper.
     internal Span<T> GetFlatComponentSpan<T>(ComponentType component) where T : unmanaged
     {
         Debug.Assert(!IsChunked, "GetFlatComponentSpan requires non-chunked archetype.");
-        var columnIndex = GetComponentIndex(component);
-        return GetFlatComponentSpanAt<T>(columnIndex);
+        return GetChunkComponentSpan<T>(0, GetComponentIndex(component));
     }
 
-    // ──────────────────────────────────────────────
-    //  Per-segment component span (for ChunkView)
-    // ──────────────────────────────────────────────
-
-    [SkipLocalsInit]
-    internal Span<T> GetSegmentComponentSpan<T>(int segmentIndex, int columnIndex) where T : unmanaged
+    internal unsafe void ReadComponentRaw(int columnIndex, int row, byte* destination)
     {
-        ref var dataRef = ref MemoryMarshal.GetArrayDataReference(_segments[segmentIndex].Data);
-        ref var start = ref Unsafe.As<byte, T>(ref Unsafe.Add(ref dataRef, _columnByteOffsets[columnIndex]));
-        return MemoryMarshal.CreateSpan(ref start, _segments[segmentIndex].Count);
+        var size = _elementSizes[columnIndex];
+        Unsafe.CopyBlockUnaligned(ref *destination, ref GetColumnRef(this, columnIndex, row, size), (uint)size);
     }
 
-    internal int SegmentCount => _segmentCount;
-
-    /// <summary>
-    /// Fixed entity capacity per segment (power of two), computed from
-    /// component sizes at archetype creation. All segments share the
-    /// same capacity.
-    /// </summary>
-    internal int SegmentCapacity => _segmentCapacity;
-
-    /// <summary>
-    /// Returns the per-entity byte size of the component at the given column index.
-    /// </summary>
-    internal int ComponentElementSize(int columnIndex) => _elementSizes[columnIndex];
-
-    internal int GetSegmentCount(int segmentIndex) => _segments[segmentIndex].Count;
-
-    internal ReadOnlySpan<Entity> GetSegmentEntities(int segmentIndex) =>
-        _segments[segmentIndex].Entities.AsSpan(0, _segments[segmentIndex].Count);
-
-    /// <summary>
-    /// Returns a struct enumerator that yields one <see cref="ChunkView"/> per
-    /// segment (or a single view for non-chunked archetypes). Zero-allocation.
-    /// </summary>
-    internal ChunkViewEnumerator AsChunkViews() => new(this);
-
-    /// <summary>
-    /// Zero-allocation struct enumerator over <see cref="ChunkView"/> for a single archetype.
-    /// Non-chunked: yields one view (segmentIndex = NonChunkedSegmentIndex).
-    /// Chunked: yields one view per segment.
-    /// </summary>
-    internal struct ChunkViewEnumerator
+    internal unsafe void WriteComponentRaw(int columnIndex, int row, byte* source)
     {
-        private readonly Archetype _archetype;
-        private int _index; // -1 before first MoveNext
+        var size = _elementSizes[columnIndex];
+        Unsafe.CopyBlockUnaligned(ref GetColumnRef(this, columnIndex, row, size), ref *source, (uint)size);
+    }
 
-        internal ChunkViewEnumerator(Archetype archetype)
-        {
-            _archetype = archetype;
-            _index = -1;
-        }
+    /// <summary>
+    /// Returns a read-only span over the raw bytes of a single component cell.
+    /// Zero-allocation; the span points directly into the archetype's backing store.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ReadOnlySpan<byte> GetComponentBytes(int columnIndex, int row) =>
+        GetWritableComponentBytes(columnIndex, row);
 
-        public ChunkViewEnumerator GetEnumerator() => this;
-
-        public ChunkView Current => _archetype.IsChunked
-            ? new ChunkView(_archetype, _index)
-            : new ChunkView(_archetype);
-
-        public bool MoveNext()
-        {
-            if (!_archetype.IsChunked)
-            {
-                if (_index == -1) { _index = 0; return true; }
-                return false;
-            }
-            _index++;
-            return _index < _archetype._segmentCount;
-        }
+    /// <summary>
+    /// Writable span over one component cell. <paramref name="row"/> must be a
+    /// live row: the span is built from a raw reference, not a bounds-checked slice.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Span<byte> GetWritableComponentBytes(int columnIndex, int row)
+    {
+        var size = _elementSizes[columnIndex];
+        return MemoryMarshal.CreateSpan(ref GetColumnRef(this, columnIndex, row, size), size);
     }
 
     // ──────────────────────────────────────────────
-    //  Copy helpers
+    //  Row copies
     // ──────────────────────────────────────────────
 
+    /// <summary>
+    /// Copies the components <paramref name="source"/> shares with this
+    /// archetype from <paramref name="sourceRow"/> to <paramref name="destinationRow"/>.
+    /// </summary>
     internal void CopySharedComponentsFrom(Archetype source, int sourceRow, int destinationRow)
     {
-        if (ReferenceEquals(this, source))
-        {
-            CopyAllColumnsFrom(source, sourceRow, destinationRow);
-            return;
-        }
-
         var components = _signature.AsSpan();
         for (var index = 0; index < components.Length; index++)
         {
@@ -790,20 +460,10 @@ internal sealed partial class Archetype
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void CopyAllColumnsFrom(Archetype source, int sourceRow, int destinationRow)
-    {
-        var columnCount = _elementSizes.Length;
-        for (var index = 0; index < columnCount; index++)
-            CopyComponent(source, index, sourceRow, index, destinationRow);
-    }
-
-    // NOTE: stays in managed-ref space on purpose. The backing byte[] for both
-    // the non-chunked (_data) and chunked (_segments[i].Data) cases is NOT pinned
-    // for the chunked path, so taking a raw pointer via Unsafe.AsPointer would
-    // become a dangling pointer across a compacting GC. Managed refs are tracked
-    // by the GC and remain valid across compaction. See CopyColumnFrom for the
-    // same pattern.
+    // NOTE: stays in managed-ref space on purpose. The backing byte[] of a
+    // chunk is not pinned, so a raw pointer from Unsafe.AsPointer would dangle
+    // across a compacting GC. Managed refs are tracked by the GC and remain
+    // valid across compaction.
     [SkipLocalsInit]
     private void CopyComponent(Archetype source, int sourceColumnIndex, int sourceRow,
         int destinationColumnIndex, int destinationRow)
@@ -814,99 +474,79 @@ internal sealed partial class Archetype
         CopySmall(ref dstRef, ref srcRef, size);
     }
 
-    internal unsafe void ReadComponentRaw(int columnIndex, int row, byte* destination)
-        => CopyComponentRaw(columnIndex, row, destination, read: true);
-
-    internal unsafe void WriteComponentRaw(int columnIndex, int row, byte* source)
-        => CopyComponentRaw(columnIndex, row, source, read: false);
-
     /// <summary>
-    /// Returns a read-only span over the raw bytes of a single component cell.
-    /// Zero-allocation; the span points directly into the archetype's backing store.
+    /// Copies every component of row <paramref name="source"/> over row
+    /// <paramref name="destination"/> of this archetype. The entity column is
+    /// not touched.
     /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal ReadOnlySpan<byte> GetComponentBytes(int columnIndex, int row) =>
-        GetWritableComponentBytes(columnIndex, row);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal Span<byte> GetWritableComponentBytes(int columnIndex, int row)
+    internal void CopyRow(int source, int destination)
     {
-        var elemSize = _elementSizes[columnIndex];
-        if (!IsChunked)
-            return _data.AsSpan(_columnByteOffsets[columnIndex] + row * elemSize, elemSize);
-        var (segIdx, localRow) = GetSegmentAndLocal(row);
-        return _segments[segIdx].Data.AsSpan(
-            _columnByteOffsets[columnIndex] + localRow * elemSize, elemSize);
+        var (sourceChunk, sourceLocalRow) = GetChunkAndLocal(source);
+        var (destinationChunk, destinationLocalRow) = GetChunkAndLocal(destination);
+        CopyRowData(GetChunk(sourceChunk).Data, sourceLocalRow, GetChunk(destinationChunk).Data, destinationLocalRow);
     }
 
-    private unsafe void CopyComponentRaw(int columnIndex, int row, byte* external, bool read)
+    // Copies one row of every column between two chunk data arrays of this
+    // archetype; both use _columnByteOffsets.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void CopyRowData(byte[] source, int sourceLocalRow, byte[] destination, int destinationLocalRow)
     {
-        ref var storage = ref GetColumnRef(this, columnIndex, row, _elementSizes[columnIndex]);
-        var size = (uint)_elementSizes[columnIndex];
-        if (read)
-            Unsafe.CopyBlockUnaligned(ref *external, ref storage, size);
-        else
+        ref var srcRef = ref MemoryMarshal.GetArrayDataReference(source);
+        ref var dstRef = ref MemoryMarshal.GetArrayDataReference(destination);
+        var offsets = _columnByteOffsets;
+        var sizes = _elementSizes;
+        for (var col = 0; col < sizes.Length; col++)
         {
-            Unsafe.CopyBlockUnaligned(ref storage, ref *external, size);
+            var off = offsets[col];
+            var size = sizes[col];
+            CopySmall(
+                ref Unsafe.Add(ref dstRef, off + destinationLocalRow * size),
+                ref Unsafe.Add(ref srcRef, off + sourceLocalRow * size),
+                size);
         }
     }
 
-    internal void CopyColumnsFrom(Archetype source, int count)
+    // Copies `rows` rows, entities and every column, from row `sourceRow` of a
+    // block laid out by `sourceOffsets` to row `destinationRow` of a block laid
+    // out by `destinationOffsets`. A block is a chunk or a packed backup.
+    private void CopyRows(Segment source, ReadOnlySpan<int> sourceOffsets, int sourceRow,
+        Segment destination, ReadOnlySpan<int> destinationOffsets, int destinationRow, int rows)
+    {
+        Array.Copy(source.Entities, sourceRow, destination.Entities, destinationRow, rows);
+        ref var srcRef = ref MemoryMarshal.GetArrayDataReference(source.Data);
+        ref var dstRef = ref MemoryMarshal.GetArrayDataReference(destination.Data);
+        for (var col = 0; col < _elementSizes.Length; col++)
+        {
+            var size = _elementSizes[col];
+            Unsafe.CopyBlockUnaligned(
+                ref Unsafe.Add(ref dstRef, destinationOffsets[col] + destinationRow * size),
+                ref Unsafe.Add(ref srcRef, sourceOffsets[col] + sourceRow * size),
+                checked((uint)(rows * size)));
+        }
+    }
+
+    /// <summary>
+    /// Appends every live row of <paramref name="source"/>, an archetype with
+    /// the same signature, to this empty archetype: entities and component
+    /// values, in row order.
+    /// </summary>
+    internal void CopyRowsFrom(Archetype source)
     {
         if (!_signature.Equals(source._signature))
             throw new ArgumentException("Source archetype signature must match.", nameof(source));
+        if (_count != 0)
+            throw new InvalidOperationException("The destination archetype must be empty.");
 
-        if (count < 0 || count > _count || count > source._count)
-            throw new ArgumentOutOfRangeException(nameof(count));
+        AllocateRows(source._count);
 
-        var componentCount = _signature.Count;
-        if (componentCount == 0) return;
-
-        for (var columnIndex = 0; columnIndex < componentCount; columnIndex++)
-            CopyColumnFrom(source, columnIndex, count);
-    }
-
-    internal Span<Entity> GetFlatReservedEntities(int startRow, int count)
-    {
-        Debug.Assert(!IsChunked, "GetFlatReservedEntities requires non-chunked archetype.");
-        if (startRow < 0 || count < 0 || startRow + count > _count)
-            throw new ArgumentOutOfRangeException(nameof(startRow));
-        return _entities.AsSpan(startRow, count);
-    }
-
-    // ──────────────────────────────────────────────
-    //  Internal helpers
-    // ──────────────────────────────────────────────
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void CopyRemovedRow(int row, int last)
-    {
-        ref var dataRef = ref MemoryMarshal.GetArrayDataReference(_data);
-        var offsets = _columnByteOffsets;
-        var sizes = _elementSizes;
-        for (var index = 0; index < sizes.Length; index++)
+        // Same signature, same segment capacity: row r is in chunk r >> shift
+        // on both sides, so the chunks line up one to one.
+        for (var chunk = 0; chunk < ChunkCount; chunk++)
         {
-            var off = offsets[index];
-            var size = sizes[index];
-            ref var sourceRef = ref Unsafe.Add(ref dataRef, off + last * size);
-            ref var destRef = ref Unsafe.Add(ref dataRef, off + row * size);
-            CopySmall(ref destRef, ref sourceRef, size);
-        }
-    }
-
-    private void CopySegmentColumn(int srcSegIdx, int srcLocalRow, int destSegIdx, int destLocalRow)
-    {
-        var offsets = _columnByteOffsets;
-        var sizes = _elementSizes;
-        ref var srcDataRef = ref MemoryMarshal.GetArrayDataReference(_segments[srcSegIdx].Data);
-        ref var dstDataRef = ref MemoryMarshal.GetArrayDataReference(_segments[destSegIdx].Data);
-        for (var index = 0; index < sizes.Length; index++)
-        {
-            var off = offsets[index];
-            var size = sizes[index];
-            ref var sourceRef = ref Unsafe.Add(ref srcDataRef, off + srcLocalRow * size);
-            ref var destRef = ref Unsafe.Add(ref dstDataRef, off + destLocalRow * size);
-            CopySmall(ref destRef, ref sourceRef, size);
+            var rows = GetChunkRowCount(chunk);
+            if (rows == 0)
+                break;
+            CopyRows(source.GetChunk(chunk), source._columnByteOffsets, 0, GetChunk(chunk), _columnByteOffsets, 0, rows);
         }
     }
 
@@ -944,193 +584,72 @@ internal sealed partial class Archetype
     }
 
     // ──────────────────────────────────────────────
-    //  Snapshot/restore helpers (Tier 1 rollback)
+    //  Packed backup (rollback)
     // ──────────────────────────────────────────────
 
-    internal int TotalDataBytes => _data?.Length ?? 0;
+    /// <summary>
+    /// Fills <paramref name="offsets"/> with the layout of a packed backup of
+    /// <paramref name="count"/> rows, which is the column layout of a
+    /// <paramref name="count"/>-row chunk, and returns its byte size.
+    /// <see cref="CopyToPackedBackup"/> writes this layout and
+    /// <see cref="RestorePackedBackup"/> reads it.
+    /// </summary>
+    internal int ComputePackedBackupLayout(int count, Span<int> offsets) =>
+        ComputeColumnLayout(_elementSizes, count, offsets);
 
-    internal void CopyDataTo(byte[] dest) => Array.Copy(_data, dest, _data.Length);
-
-    internal void SetCount(int count) => _count = count;
-
-    internal ref Segment GetSegmentRef(int index) => ref _segments[index];
-
-
-    internal void RebuildFlatEntities()
+    /// <summary>
+    /// Copies the live rows into a packed backup laid out by
+    /// <see cref="ComputePackedBackupLayout"/> for <see cref="EntityCount"/> rows.
+    /// Dead rows past the count are skipped, so the cost follows live rows,
+    /// not capacity.
+    /// </summary>
+    internal void CopyToPackedBackup(Entity[] entities, byte[] data, ReadOnlySpan<int> offsets)
     {
-        // Bumping the generation invalidates GetEntityStorage's cache; the
-        // next read will rebuild _cachedFlatEntities from current segments.
-        InvalidateFlatEntityCache();
-        AssertSegmentInvariants();
-    }
-
-    internal void ResetCount()
-    {
-        _count = 0;
-        if (IsChunked)
+        var backup = new Segment { Entities = entities, Data = data };
+        for (var chunk = 0; chunk < ChunkCount; chunk++)
         {
-            for (var i = 0; i < _segmentCount; i++)
-                _segments[i].Count = 0;
-            InvalidateFlatEntityCache();
+            var rows = GetChunkRowCount(chunk);
+            if (rows == 0)
+                break;
+            CopyRows(GetChunk(chunk), _columnByteOffsets, 0, backup, offsets, chunk << _segmentBitShift, rows);
         }
     }
 
     /// <summary>
-    /// Column byte offsets valid for the current storage layout. Snapshot at
-    /// capture time so a restore can translate across a layout change (e.g.
-    /// promotion from non-chunked to chunked rebases the offsets).
+    /// Replaces the rows with <paramref name="count"/> rows from a packed backup
+    /// written by <see cref="CopyToPackedBackup"/>. The current storage layout
+    /// is used, so a backup captured before a promotion restores into the
+    /// promoted archetype.
     /// </summary>
-    internal int[] ColumnByteOffsets => _columnByteOffsets;
-
-    /// <summary>
-    /// Restores entity and component data from a non-chunked flat backup.
-    /// Handles the case where this archetype was promoted to chunked storage
-    /// after the backup was taken: entities and per-column data are split
-    /// across standard segments, translating from <paramref name="srcOffsets"/>
-    /// (backup-time layout) to the current segment-capacity layout.
-    /// </summary>
-    internal void RestoreFlatBackup(Entity[] srcEntities, byte[] srcData, int[] srcOffsets, int count)
+    internal void RestorePackedBackup(Entity[] entities, byte[] data, ReadOnlySpan<int> offsets, int count)
     {
         EnsureCapacity(count);
-
-        if (!IsChunked)
-        {
-            Debug.Assert((uint)count <= (uint)_capacity,
-                $"Backup count ({count}) exceeds archetype capacity ({_capacity}).");
-            Array.Copy(srcEntities, _entities, count);
-            for (var col = 0; col < _elementSizes.Length; col++)
-            {
-                var elemSize = _elementSizes[col];
-                var byteCount = checked((uint)(count * elemSize));
-                if (byteCount == 0) continue;
-                ref var srcRef = ref Unsafe.Add(
-                    ref MemoryMarshal.GetArrayDataReference(srcData), srcOffsets[col]);
-                ref var dstRef = ref Unsafe.Add(
-                    ref MemoryMarshal.GetArrayDataReference(_data), _columnByteOffsets[col]);
-                Unsafe.CopyBlockUnaligned(ref dstRef, ref srcRef, byteCount);
-            }
-            _count = count;
-            return;
-        }
-
-        // Chunked: zero all existing segment counts, then distribute the flat
-        // backup across segments using the current segment-capacity offsets.
-        Debug.Assert(count <= _segmentCount * _segmentCapacity,
-            $"Backup count ({count}) exceeds chunked capacity ({_segmentCount * _segmentCapacity}).");
-        for (var i = 0; i < _segmentCount; i++)
-            _segments[i].Count = 0;
-
-        var remaining = count;
-        var segIdx = 0;
-        while (remaining > 0)
-        {
-            if (segIdx >= _segmentCount)
-                GrowChunked(remaining);
-
-            ref var seg = ref _segments[segIdx];
-            var take = Math.Min(_segmentCapacity, remaining);
-            var segStart = count - remaining;
-
-            Array.Copy(srcEntities, segStart, seg.Entities, 0, take);
-
-            for (var col = 0; col < _elementSizes.Length; col++)
-            {
-                var elemSize = _elementSizes[col];
-                var byteCount = checked((uint)(take * elemSize));
-                if (byteCount == 0) continue;
-                ref var srcRef = ref Unsafe.Add(
-                    ref MemoryMarshal.GetArrayDataReference(srcData),
-                    srcOffsets[col] + segStart * elemSize);
-                ref var dstRef = ref Unsafe.Add(
-                    ref MemoryMarshal.GetArrayDataReference(seg.Data),
-                    _columnByteOffsets[col]);
-                Unsafe.CopyBlockUnaligned(ref dstRef, ref srcRef, byteCount);
-            }
-
-            seg.Count = take;
-            remaining -= take;
-            segIdx++;
-        }
         _count = count;
-        InvalidateFlatEntityCache();
+
+        var backup = new Segment { Entities = entities, Data = data };
+        for (var chunk = 0; chunk < ChunkCount; chunk++)
+        {
+            var rows = GetChunkRowCount(chunk);
+            if (rows == 0)
+                break;
+            CopyRows(backup, offsets, chunk << _segmentBitShift, GetChunk(chunk), _columnByteOffsets, 0, rows);
+        }
         AssertSegmentInvariants();
     }
 
-    private unsafe void CopyColumnFrom(Archetype source, int columnIndex, int count)
+    // ──────────────────────────────────────────────
+    //  Layout and component validation
+    // ──────────────────────────────────────────────
+
+    // Validates every component type once, at archetype creation, and returns
+    // the per-row byte size of each column.
+    private static int[] ComputeElementSizes(Type[] componentTypes)
     {
-        var elemSize = _elementSizes[columnIndex];
+        if (componentTypes.Length == 0)
+            return Array.Empty<int>();
 
-        // Fast path: both flat — single CopyBlock for the whole column.
-        // NOTE: cannot use GetColumnRef here because this is a batch column copy
-        // that computes segment-aware batch offsets. GetColumnRef is per-row and
-        // would destroy the CopyBlock batching advantage.
-        if (!source.IsChunked && !IsChunked)
-        {
-            var byteCount = checked((uint)(count * elemSize));
-            ref var srcRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(source._data), source._columnByteOffsets[columnIndex]);
-            ref var dstRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_data), _columnByteOffsets[columnIndex]);
-            Unsafe.CopyBlockUnaligned(ref dstRef, ref srcRef, byteCount);
-            return;
-        }
-
-        // Hybrid/chunked path: iterate in segment-sized batches.
-        var remaining = count;
-        var srcSegIdx = 0;
-        var srcConsumed = 0;
-        var dstSegIdx = 0;
-        var dstConsumed = 0;
-
-        while (remaining > 0)
-        {
-            var srcAvailable = source.IsChunked
-                ? source._segments[srcSegIdx].Count - srcConsumed
-                : remaining;
-            var dstAvailable = IsChunked
-                ? _segments[dstSegIdx].Count - dstConsumed
-                : remaining;
-            var take = Math.Min(remaining, Math.Min(srcAvailable, dstAvailable));
-            var consumedTotal = count - remaining;
-
-            ref var srcRef = ref source.IsChunked
-                ? ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(source._segments[srcSegIdx].Data),
-                    source._columnByteOffsets[columnIndex] + srcConsumed * elemSize)
-                : ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(source._data),
-                    source._columnByteOffsets[columnIndex] + consumedTotal * elemSize);
-
-            ref var dstRef = ref IsChunked
-                ? ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_segments[dstSegIdx].Data),
-                    _columnByteOffsets[columnIndex] + dstConsumed * elemSize)
-                : ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_data),
-                    _columnByteOffsets[columnIndex] + consumedTotal * elemSize);
-
-            Unsafe.CopyBlockUnaligned(ref dstRef, ref srcRef, checked((uint)(take * elemSize)));
-
-            remaining -= take;
-            if (source.IsChunked)
-            {
-                srcConsumed += take;
-                if (srcConsumed >= source._segments[srcSegIdx].Count) { srcSegIdx++; srcConsumed = 0; }
-            }
-            if (IsChunked)
-            {
-                dstConsumed += take;
-                if (dstConsumed >= _segments[dstSegIdx].Count) { dstSegIdx++; dstConsumed = 0; }
-            }
-        }
-    }
-
-    private static (byte[] Data, int[] ColumnByteOffsets, int[] ElementSizes) CreateStorage(
-        Signature signature, Type[] componentTypes, int capacity)
-    {
-        var componentCount = signature.Count;
-        if (componentCount == 0)
-            return (Array.Empty<byte>(), Array.Empty<int>(), Array.Empty<int>());
-
-        if (componentTypes.Length != componentCount)
-            throw new ArgumentException("Component type count must match signature count.", nameof(componentTypes));
-
-        var elementSizes = new int[componentCount];
-        for (var index = 0; index < componentCount; index++)
+        var elementSizes = new int[componentTypes.Length];
+        for (var index = 0; index < componentTypes.Length; index++)
         {
             ThrowIfManagedComponent(componentTypes[index]);
             var elementSize = ComponentSizeCache.GetSize(componentTypes[index]);
@@ -1138,69 +657,58 @@ internal sealed partial class Archetype
             elementSizes[index] = elementSize;
         }
 
-        var (columnByteOffsets, totalBytes) = ComputeColumnLayout(elementSizes, capacity);
-        var data = GC.AllocateArray<byte>(totalBytes);
-        return (data, columnByteOffsets, elementSizes);
+        return elementSizes;
     }
 
-    // Computes per-column byte offsets and total buffer size for a given
-    // per-entity capacity. Pure function over element sizes + capacity; the
-    // same offsets are valid for every segment of a chunked archetype.
-    private static (int[] Offsets, int TotalBytes) ComputeColumnLayout(int[] elementSizes, int capacity)
+    // The column layout of a block of `rows` rows: fills `offsets` and returns
+    // the block's byte size. Columns sit back to back, each aligned to
+    // min(element size, 8). Every chunk is laid out this way (flat storage for
+    // its capacity, a segment for the segment capacity), and so is a packed
+    // backup for its row count.
+    private static int ComputeColumnLayout(int[] elementSizes, int rows, Span<int> offsets)
     {
-        var count = elementSizes.Length;
-        var offsets = new int[count];
         checked
         {
             var totalBytes = 0;
-            for (var index = 0; index < count; index++)
+            for (var index = 0; index < elementSizes.Length; index++)
             {
                 var elementSize = elementSizes[index];
                 totalBytes = AlignUp(totalBytes, Math.Min(elementSize, 8));
                 offsets[index] = totalBytes;
-                totalBytes += elementSize * capacity;
+                totalBytes += elementSize * rows;
             }
-            return (offsets, totalBytes);
+            return totalBytes;
         }
-    }
-
-    private static byte[] CreateStorageBytes(
-        Signature signature, Type[] componentTypes, int capacity)
-    {
-        var (data, _, _) = CreateStorage(signature, componentTypes, capacity);
-        return data;
     }
 
     private static void ThrowIfManagedComponent(Type type)
     {
-        if (!ManagedReferenceCheck.IsManaged(type))
+        if (ComponentLayout.IsManaged(type))
         {
-            // Enum layout is fixed by its primitive underlying type. Reflection
-            // reports LayoutKind.Auto, but there are no fields to reorder.
-            if (type.IsEnum)
-                return;
-
-            // LayoutKind.Auto lets the CLR reorder fields for optimal alignment.
-            // Archetype and command/delta paths store and copy native component
-            // cells, so host-specific field positions could assign different
-            // logical values after a raw cell transfer. WorldSnapshot v5 uses a
-            // field codec, but the shared storage boundary must remain safe for
-            // every raw-cell path. Reject Auto layout to enforce determinism.
-            var layout = type.StructLayoutAttribute;
-            if (layout is not null && layout.Value == LayoutKind.Auto)
-            {
-                throw new NotSupportedException(
-                    $"Component {type.FullName ?? type.Name} uses LayoutKind.Auto, " +
-                    "which allows the CLR to reorder fields. This breaks cross-host " +
-                    "determinism because different hosts may produce different byte " +
-                    "layouts. Apply [StructLayout(LayoutKind.Sequential)] to the type.");
-            }
-            return;
+            throw new NotSupportedException(
+                $"Component {ComponentSchemaCodec.GetDisplayName(type)} contains managed references " +
+                "and cannot be stored in flat byte chunks.");
         }
 
-        throw new NotSupportedException(
-            $"Component {type.FullName ?? type.Name} contains managed references " +
-            "and cannot be stored in flat byte chunks.");
+        // LayoutKind.Auto lets the CLR reorder fields for optimal alignment.
+        // Archetype and command/delta paths store and copy native component
+        // cells, so host-specific field positions could assign different
+        // logical values after a raw cell transfer. An Auto field nested in a
+        // Sequential struct (DateTime, DateTimeOffset, ValueTuple, a user Auto
+        // struct) carries its host-specific layout too, so the whole field
+        // graph must be free of Auto layout.
+        if (ComponentLayout.FindAutoLayout(type) is { } autoType)
+        {
+            var location = autoType == type
+                ? ""
+                : $" through field type {ComponentSchemaCodec.GetDisplayName(autoType)}";
+            throw new NotSupportedException(
+                $"Component {ComponentSchemaCodec.GetDisplayName(type)} uses LayoutKind.Auto{location}, " +
+                "which allows the CLR to reorder fields. This breaks cross-host " +
+                "determinism because different hosts may produce different byte " +
+                "layouts. Apply [StructLayout(LayoutKind.Sequential)] to the type " +
+                "or replace the field.");
+        }
     }
 
     private static void AssertPositiveElementSize(int elementSize, Type componentType)
@@ -1215,5 +723,4 @@ internal sealed partial class Archetype
         var remainder = value % alignment;
         return remainder == 0 ? value : checked(value + alignment - remainder);
     }
-
 }

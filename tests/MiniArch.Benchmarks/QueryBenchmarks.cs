@@ -50,7 +50,7 @@ public class QueryBenchmarks
             .With<Velocity>()
             .With<Health>()
             .With<Team>();
-        var query = MiniQueryCache.Create(_miniState.World, in description);
+        var query = _miniState.World.GetOrCreateQueryCache(in description);
 
         return ExecuteMiniQuery(query);
     }
@@ -104,7 +104,7 @@ public class QueryBenchmarks
             .With<Health>()
             .With<Team>()
             .Without<ExcludedTag>();
-        var query = MiniQueryCache.Create(_miniState.World, in description);
+        var query = _miniState.World.GetOrCreateQueryCache(in description);
 
         return ExecuteMiniQuery(query);
     }
@@ -141,7 +141,7 @@ public class QueryBenchmarks
             .With<Team>()
             .WithAny<AnyTagA>()
             .WithAny<AnyTagB>();
-        var query = MiniQueryCache.Create(_miniState.World, in description);
+        var query = _miniState.World.GetOrCreateQueryCache(in description);
 
         return ExecuteMiniQuery(query);
     }
@@ -165,10 +165,13 @@ public class QueryBenchmarks
         for (var archetypeIndex = 0; archetypeIndex < archetypes.Length; archetypeIndex++)
         {
             var archetype = archetypes[archetypeIndex];
-            var entities = archetype.GetEntities();
-            for (var row = 0; row < entities.Length; row++)
+            for (var chunk = 0; chunk < archetype.ChunkCount; chunk++)
             {
-                checksum += entities[row].Id;
+                var entities = archetype.GetChunkEntities(chunk);
+                for (var row = 0; row < entities.Length; row++)
+                {
+                    checksum += entities[row].Id;
+                }
             }
         }
 
@@ -190,26 +193,29 @@ public class QueryBenchmarks
         for (var archetypeIndex = 0; archetypeIndex < archetypes.Length; archetypeIndex++)
         {
             var archetype = archetypes[archetypeIndex];
-            var entities = archetype.GetEntities();
-            var ids = MemoryMarshal.Cast<MiniArch.Entity, int>(entities);
-            var count = entities.Length;
-
-            var acc = Vector<int>.Zero;
-            var i = 0;
-            var batchLimit = count - (count % vecSize);
-            for (; i < batchLimit; i += vecSize)
+            for (var chunk = 0; chunk < archetype.ChunkCount; chunk++)
             {
-                for (var j = 0; j < vecSize; j++)
+                var entities = archetype.GetChunkEntities(chunk);
+                var ids = MemoryMarshal.Cast<MiniArch.Entity, int>(entities);
+                var count = entities.Length;
+
+                var acc = Vector<int>.Zero;
+                var i = 0;
+                var batchLimit = count - (count % vecSize);
+                for (; i < batchLimit; i += vecSize)
                 {
-                    gatherBuf[j] = ids[(i + j) * 2];
+                    for (var j = 0; j < vecSize; j++)
+                    {
+                        gatherBuf[j] = ids[(i + j) * 2];
+                    }
+                    acc += new Vector<int>(gatherBuf);
                 }
-                acc += new Vector<int>(gatherBuf);
-            }
-            checksum += Vector.Dot(acc, Vector<int>.One);
+                checksum += Vector.Dot(acc, Vector<int>.One);
 
-            for (; i < count; i++)
-            {
-                checksum += ids[i * 2];
+                for (; i < count; i++)
+                {
+                    checksum += ids[i * 2];
+                }
             }
         }
 

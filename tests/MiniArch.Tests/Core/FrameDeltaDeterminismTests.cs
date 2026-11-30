@@ -39,7 +39,7 @@ public sealed class FrameDeltaDeterminismTests
         var operation = wire[offset..];
         var opcode = $"0x{operation[0]:X2}";
 
-        var fromWire = Assert.Throws<InvalidOperationException>(() => FrameDelta.FromWire(operation));
+        var fromWire = Assert.Throws<InvalidOperationException>(() => TestDelta.FromWire(operation));
         Assert.Contains("hierarchy op", fromWire.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains(opcode, fromWire.Message, StringComparison.OrdinalIgnoreCase);
 
@@ -305,12 +305,10 @@ public sealed class FrameDeltaDeterminismTests
         var hb = HashWorld(b);
         if (ha != hb)
         {
-            var sa = a.GetStats();
-            var sb = b.GetStats();
             Assert.Fail(
                 $"Worlds diverge for [{context}].\n" +
-                $"  A: ec={sa.EntityCount}, ac={sa.ArchetypeCount}, slots={sa.EntityCapacity}, hash={ha[..16]}\n" +
-                $"  B: ec={sb.EntityCount}, ac={sb.ArchetypeCount}, slots={sb.EntityCapacity}, hash={hb[..16]}\n");
+                $"  A: ec={a.EntityCount}, ac={a.ArchetypeCount}, slots={a.EntitySlotCount}, hash={ha[..16]}\n" +
+                $"  B: ec={b.EntityCount}, ac={b.ArchetypeCount}, slots={b.EntitySlotCount}, hash={hb[..16]}\n");
         }
     }
 
@@ -337,7 +335,7 @@ public sealed class FrameDeltaDeterminismTests
     {
         var delta = new FrameDelta();
         var wire = delta.AsSpan();
-        var restored = FrameDelta.FromWire(wire);
+        var restored = TestDelta.FromWire(wire);
         Assert.True(restored.IsEmpty);
     }
 
@@ -352,7 +350,7 @@ public sealed class FrameDeltaDeterminismTests
         var delta = buffer.Snapshot(); buffer.Submit();
 
         var wire = delta.AsSpan();
-        var restored = FrameDelta.FromWire(wire);
+        var restored = TestDelta.FromWire(wire);
 
         var target = new World();
         new CommandStream(target).Replay(restored);
@@ -370,7 +368,7 @@ public sealed class FrameDeltaDeterminismTests
         var delta = stream.Snapshot(); stream.Submit();
 
         var wire = delta.AsSpan();
-        var restored = FrameDelta.FromWire(wire);
+        var restored = TestDelta.FromWire(wire);
 
         var target = new World();
         new CommandStream(target).Replay(restored);
@@ -396,14 +394,14 @@ public sealed class FrameDeltaDeterminismTests
 
         var target = new World();
         var stream = new CommandStream(target);
-        stream.Replay(FrameDelta.FromWire(d1.AsSpan()));
-        stream.Replay(FrameDelta.FromWire(d2.AsSpan()));
-        stream.Replay(FrameDelta.FromWire(d3.AsSpan()));
+        stream.Replay(TestDelta.FromWire(d1.AsSpan()));
+        stream.Replay(TestDelta.FromWire(d2.AsSpan()));
+        stream.Replay(TestDelta.FromWire(d3.AsSpan()));
         AssertIdentical(source, target, "CB destroy-recycle round-trip");
     }
 
     [Fact]
-    public void Serialize_deserialize_preserves_DeltaCount()
+    public void Serialize_deserialize_preserves_OperationCount()
     {
         var source = new World();
         var buffer = new CommandStream(source);
@@ -412,11 +410,11 @@ public sealed class FrameDeltaDeterminismTests
         buffer.Add(a, new Velocity(5, 6));
         var delta = buffer.Snapshot(); buffer.Submit();
 
-        var count = delta.DeltaCount;
+        var count = delta.OperationCount;
         var wire = delta.AsSpan();
-        var restored = FrameDelta.FromWire(wire);
+        var restored = TestDelta.FromWire(wire);
 
-        Assert.Equal(count, restored.DeltaCount);
+        Assert.Equal(count, restored.OperationCount);
     }
 
     [Fact]
@@ -432,7 +430,7 @@ public sealed class FrameDeltaDeterminismTests
         Assert.True(delta.HasEntity(b));
 
         var wire = delta.AsSpan();
-        var restored = FrameDelta.FromWire(wire);
+        var restored = TestDelta.FromWire(wire);
 
         Assert.True(restored.HasEntity(a));
         Assert.True(restored.HasEntity(b));
@@ -450,7 +448,7 @@ public sealed class FrameDeltaDeterminismTests
     {
         // 0xFF is not a valid DeltaOpKind (valid range is 0x01..0x09).
         var wire = new byte[] { 0xFF, 0x01, 0x01 };
-        Assert.Throws<InvalidOperationException>(() => FrameDelta.FromWire(wire));
+        Assert.Throws<InvalidOperationException>(() => TestDelta.FromWire(wire));
     }
 
     [Fact]
@@ -458,7 +456,7 @@ public sealed class FrameDeltaDeterminismTests
     {
         // 0x00 is also not a valid op kind.
         var wire = new byte[] { 0x00, 0x01, 0x01 };
-        Assert.Throws<InvalidOperationException>(() => FrameDelta.FromWire(wire));
+        Assert.Throws<InvalidOperationException>(() => TestDelta.FromWire(wire));
     }
 
     [Fact]
@@ -467,7 +465,7 @@ public sealed class FrameDeltaDeterminismTests
         // Reserve op (0x01) with entity id varint that has the continuation
         // bit set (0x80) but no following byte.
         var wire = new byte[] { 0x01, 0x80 };
-        Assert.Throws<InvalidOperationException>(() => FrameDelta.FromWire(wire));
+        Assert.Throws<InvalidOperationException>(() => TestDelta.FromWire(wire));
     }
 
     [Fact]
@@ -476,7 +474,7 @@ public sealed class FrameDeltaDeterminismTests
         // 5 bytes each with continuation bit set, plus a 6th byte —a varint
         // wider than 32 bits is not representable as int and must be rejected.
         var wire = new byte[] { 0x01, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01, 0x01 };
-        Assert.Throws<InvalidOperationException>(() => FrameDelta.FromWire(wire));
+        Assert.Throws<InvalidOperationException>(() => TestDelta.FromWire(wire));
     }
 
     [Fact]
@@ -485,7 +483,7 @@ public sealed class FrameDeltaDeterminismTests
         // Add op (0x06): entity(2 bytes) + component type (1 byte) + size varint
         // claiming 10 bytes of data, but the buffer ends immediately.
         var wire = new byte[] { 0x06, 0x01, 0x01, 0x01, 10 };
-        Assert.Throws<InvalidOperationException>(() => FrameDelta.FromWire(wire));
+        Assert.Throws<InvalidOperationException>(() => TestDelta.FromWire(wire));
     }
 
     // ══════════════════════════════════════════════════════════?
@@ -496,7 +494,7 @@ public sealed class FrameDeltaDeterminismTests
     public void Deserialize_rejects_wire_exceeding_MaxFrameBytes()
     {
         var oversized = new byte[FrameDelta.MaxFrameBytes + 1];
-        var ex = Assert.Throws<ArgumentException>(() => FrameDelta.FromWire(oversized.AsSpan()));
+        var ex = Assert.Throws<ArgumentException>(() => TestDelta.FromWire(oversized.AsSpan()));
         Assert.Contains("MaxFrameBytes", ex.Message);
     }
 
@@ -517,7 +515,7 @@ public sealed class FrameDeltaDeterminismTests
         }
 
         var ex = Assert.Throws<InvalidOperationException>(() =>
-            FrameDelta.FromWire(new ReadOnlySpan<byte>(buf, 0, pos)));
+            TestDelta.FromWire(new ReadOnlySpan<byte>(buf, 0, pos)));
         Assert.Contains("MaxOpsPerFrame", ex.Message);
     }
 
@@ -603,9 +601,9 @@ public sealed class FrameDeltaDeterminismTests
         };
 
         var budget = new FrameDelta.Budget();
-        budget.AddReserve(first);
+        budget.AddReserve(first, useMaxEntityWireSize: false);
         budget.AddRelease(first);
-        budget.AddCreate(first, components);
+        budget.AddCreate(first, components, useMaxEntityWireSize: false);
         budget.AddComponentData(first, componentType, componentBytes.Length);
         budget.AddComponentData(second, componentType, componentBytes.Length);
         budget.AddRemove(second, componentType);
@@ -623,7 +621,7 @@ public sealed class FrameDeltaDeterminismTests
         delta.AddRemove(second, componentType);
         delta.AddDestroy(second);
 
-        Assert.Equal(budget.OpCount, delta.DeltaCount);
+        Assert.Equal(budget.OpCount, delta.OperationCount);
         Assert.Equal(budget.ByteCount, delta.AsSpan().Length);
     }
 
@@ -634,7 +632,7 @@ public sealed class FrameDeltaDeterminismTests
     /// <summary>
     /// Regression test for a source/shadow free-list ordering divergence.
     /// When multiple pending entities are cancelled in the same frame,
-    /// Submit (recording phase) uses PopFreeIdUnsafe (LIFO pop from end of
+    /// Submit (recording phase) uses AcquireEntityId (LIFO pop from end of
     /// free-list array) while Replay (EnsureReplayReservation) previously used
     /// RemoveFromFreeList with swap-remove semantics. The swap-remove reordered
     /// survivors, so a single frame with 2+ cancelled pending entities produced
