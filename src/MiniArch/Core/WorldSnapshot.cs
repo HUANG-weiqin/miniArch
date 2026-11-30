@@ -351,7 +351,6 @@ public static class WorldSnapshot
         }
 
         var schemas = new SchemaEntry[schemaCount];
-        var resolvedTypes = new HashSet<Type>();
         string? previousIdentity = null;
         for (var index = 0; index < schemas.Length; index++)
         {
@@ -360,11 +359,10 @@ public static class WorldSnapshot
                 throw new InvalidDataException("Snapshot schema identities must be strictly increasing in ordinal order.");
             previousIdentity = identity;
 
+            // The plan is the only admission gate: it rejects every shape that
+            // cannot be a persisted component. Distinct identities that must
+            // each equal the plan identity also resolve to distinct types.
             var type = ComponentSchemaCodec.ResolveSchemaType(identity, nameof(WorldSnapshot));
-            if (!resolvedTypes.Add(type))
-                throw new InvalidDataException($"Duplicate component type in WorldSnapshot after resolution: '{identity}'.");
-            ComponentSchemaCodec.EnsureImportableComponentType(type, identity, nameof(WorldSnapshot));
-
             ComponentPlan plan;
             try
             {
@@ -924,8 +922,8 @@ public static class WorldSnapshot
             throw new NotSupportedException($"{location} contains unsupported pointer-sized type '{GetTypeDisplayName(type)}'.");
         if (type.ContainsGenericParameters || type.IsByRef || type.IsByRefLike || !type.IsValueType)
             throw new NotSupportedException($"{location} contains unsupported type '{GetTypeDisplayName(type)}'.");
-        if (!ComponentSchemaCodec.SatisfiesUnmanagedConstraint(type))
-            throw new NotSupportedException($"{location} does not have a closed unmanaged value shape.");
+        if (Nullable.GetUnderlyingType(type) is not null)
+            throw new NotSupportedException($"{location} contains unsupported Nullable type '{GetTypeDisplayName(type)}'.");
     }
 
     private static int GetManagedFieldOffset(Type ownerType, FieldInfo field, Type rootType)

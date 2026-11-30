@@ -460,12 +460,12 @@ bool hasArmor = accessor.Has<Armor>();
 ## ComponentSchema
 
 [`MiniArch`] Development/debugging utility for cross-version compatibility checks.
+`FrameDelta` encodes process-local component ids, so peers must register the same
+component types in the same order; compare fingerprints to verify it.
 
 | Method | Description |
 |---|---|
 | `Fingerprint()` | Returns `byte[]` — 32-byte SHA-256 of the global `ComponentRegistry` (id→type mapping) |
-| `Export()` | Export the registered component schema as a portable type-name blob |
-| `Import(byte[])` | Resolve and register an exported schema, returning types in schema order |
 
 ```csharp
 var fp = ComponentSchema.Fingerprint();
