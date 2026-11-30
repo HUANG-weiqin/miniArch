@@ -1207,20 +1207,22 @@ public sealed partial class World : IDisposable
         var generation = snap.BeginLease();
 
         // Records
-        snap.EnsureRecordsCapacity(_entitySlotCount);
+        snap.Records = WorldStateSnapshotPayload.GrowDiscarding(snap.Records, _entitySlotCount);
         Array.Copy(_records, snap.Records, _entitySlotCount);
         snap.EntitySlotCount = _entitySlotCount;
 
         // Free ids
-        snap.EnsureFreeIdsCapacity(_freeIdCount);
+        snap.FreeIds = WorldStateSnapshotPayload.GrowDiscarding(snap.FreeIds, _freeIdCount);
         Array.Copy(_freeIds, snap.FreeIds, _freeIdCount);
         snap.FreeIdCount = _freeIdCount;
 
         // Per-archetype data. _archetypes never removes entries, so its
         // enumeration order is creation order and entry i always backs the
         // same archetype. Empty archetypes keep their entry (Count = 0) so
-        // pooled buffers never shift to an archetype of a different shape.
-        snap.EnsureArchetypeBackupsCapacity(_archetypes.Count);
+        // pooled buffers never shift to an archetype of a different shape;
+        // growing must therefore preserve the existing entries.
+        if (snap.ArchetypeBackups.Length < _archetypes.Count)
+            Array.Resize(ref snap.ArchetypeBackups, _archetypes.Count);
         var backupIdx = 0;
         foreach (var arch in _archetypes.Values)
             snap.ArchetypeBackups[backupIdx++].CaptureFrom(arch);

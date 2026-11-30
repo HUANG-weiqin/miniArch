@@ -1306,6 +1306,47 @@ public sealed class WorldSnapshotTests
     }
 
     [Fact]
+    public void CaptureState_amortizes_payload_growth_while_the_slot_table_grows()
+    {
+        // A spawning world grows its slot table by one entity per frame, and
+        // each pooled payload is reused every Depth frames. Sized exactly, the
+        // payload buffers would be reallocated on every reuse; grown by
+        // doubling, the warm-up absorbs the growth. Only CaptureState is
+        // measured, so storage growth from Create does not count.
+        using var world = new World();
+        for (var i = 0; i < 1100; i++)
+            world.Create(new Position(i, i));
+
+        const int Depth = 4;
+        var ring = new WorldStateSnapshot[Depth];
+        var frame = 0;
+        long CaptureFrame()
+        {
+            var slot = frame % Depth;
+            ring[slot].Dispose();
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            ring[slot] = world.CaptureState();
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            world.Create(new Position(frame, frame));
+            frame++;
+            return allocated;
+        }
+
+        for (var i = 0; i < 64; i++) CaptureFrame();
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        long allocated = 0;
+        for (var i = 0; i < 64; i++) allocated += CaptureFrame();
+        for (var i = 0; i < Depth; i++) ring[i].Dispose();
+
+        Assert.True(allocated == 0,
+            $"CaptureState allocated {allocated:N0} B over 64 frames while the slot table grew by one entity per frame.");
+    }
+
+    [Fact]
     public void BUG_Replay_after_RestoreState_reuses_placeholder_map_without_allocation()
     {
         using var source = new World();

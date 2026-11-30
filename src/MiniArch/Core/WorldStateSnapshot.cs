@@ -154,24 +154,17 @@ internal sealed class WorldStateSnapshotPayload
         ArchetypeBackups = [];
     }
 
-    internal void EnsureRecordsCapacity(int capacity)
-    {
-        if (Records.Length < capacity)
-            Array.Resize(ref Records, capacity);
-    }
-
-    internal void EnsureFreeIdsCapacity(int capacity)
-    {
-        if (FreeIds.Length < capacity)
-            Array.Resize(ref FreeIds, capacity);
-    }
-
-    internal void EnsureArchetypeBackupsCapacity(int capacity)
-    {
-        if (ArchetypeBackups.Length < capacity)
-            Array.Resize(ref ArchetypeBackups, capacity);
-    }
-
+    /// <summary>
+    /// Returns <paramref name="buffer"/> when it holds at least
+    /// <paramref name="required"/> elements; otherwise a new array of at least
+    /// twice its length. Old contents are dropped, not copied: every caller
+    /// overwrites the used range. Doubling keeps a pooled buffer from being
+    /// reallocated on every capture while the world slowly grows.
+    /// </summary>
+    internal static T[] GrowDiscarding<T>(T[]? buffer, int required) =>
+        buffer is not null && buffer.Length >= required
+            ? buffer
+            : new T[Math.Max(required, (int)Math.Min(2L * (buffer?.Length ?? 0), Array.MaxLength))];
 }
 
 /// <summary>
@@ -203,8 +196,8 @@ internal struct ArchetypeBackupEntry
             ColumnByteOffsets = new int[columnCount];
 
         var totalBytes = arch.ComputeFlatBackupLayout(Count, ColumnByteOffsets);
-        Entities = GrowToFit(Entities, Count);
-        Data = GrowToFit(Data, totalBytes);
+        Entities = WorldStateSnapshotPayload.GrowDiscarding(Entities, Count);
+        Data = WorldStateSnapshotPayload.GrowDiscarding(Data, totalBytes);
         arch.CopyToFlatBackup(Entities, Data, ColumnByteOffsets);
     }
 
@@ -219,10 +212,4 @@ internal struct ArchetypeBackupEntry
 
         Archetype.RestoreFlatBackup(Entities, Data, ColumnByteOffsets, Count);
     }
-
-    // Doubling keeps a slowly growing archetype from reallocating every frame.
-    private static T[] GrowToFit<T>(T[]? buffer, int required) =>
-        buffer is not null && buffer.Length >= required
-            ? buffer
-            : new T[Math.Max(required, (int)Math.Min(2L * (buffer?.Length ?? 0), Array.MaxLength))];
 }
