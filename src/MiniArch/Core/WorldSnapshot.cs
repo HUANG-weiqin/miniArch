@@ -5,6 +5,7 @@ using System.IO.Hashing;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -30,7 +31,7 @@ public static class WorldSnapshot
         encoderShouldEmitUTF8Identifier: false,
         throwOnInvalidBytes: true);
 
-    private static readonly ConcurrentDictionary<Type, Lazy<ComponentPlan>> ComponentPlans = new();
+    private static readonly ConcurrentDictionary<Type, Lazy<PlanLookup>> ComponentPlans = new();
 
     /// <summary>
     /// Writes a version-5 canonical world snapshot followed by its CRC32 trailer.
@@ -602,10 +603,29 @@ public static class WorldSnapshot
 
     private static ComponentPlan GetComponentPlan(Type componentType)
     {
+        var lookup = LookupComponentPlan(componentType);
+        lookup.Error?.Throw();
+        return lookup.Plan!;
+    }
+
+    // Caches the outcome of the first plan build, failure included, so a type
+    // without a canonical shape can be detected without throwing.
+    private static PlanLookup LookupComponentPlan(Type componentType)
+    {
         return ComponentPlans.GetOrAdd(
             componentType,
-            static type => new Lazy<ComponentPlan>(
-                () => BuildComponentPlan(type),
+            static type => new Lazy<PlanLookup>(
+                () =>
+                {
+                    try
+                    {
+                        return new PlanLookup(BuildComponentPlan(type), null);
+                    }
+                    catch (Exception ex)
+                    {
+                        return new PlanLookup(null, ExceptionDispatchInfo.Capture(ex));
+                    }
+                },
                 LazyThreadSafetyMode.ExecutionAndPublication)).Value;
     }
 
@@ -1045,6 +1065,37 @@ public static class WorldSnapshot
         public void Write(ReadOnlySpan<byte> bytes) => hash.AppendData(bytes);
     }
 
+    /// <summary>
+    /// The logical value of one component type as WorldSnapshot encodes it:
+    /// CLR padding ignored, any non-zero bool equal to 1, little-endian.
+    /// Diagnostics use it so their value equality matches the checksums.
+    /// A storable type that WorldSnapshot cannot encode (pointer-sized or
+    /// overlapping fields, nested Auto layout) falls back to its raw bytes.
+    /// </summary>
+    internal readonly struct ValueCodec
+    {
+        private readonly ComponentPlan? _plan;
+
+        private ValueCodec(ComponentPlan? plan) => _plan = plan;
+
+        internal static ValueCodec For(Type componentType) => new(LookupComponentPlan(componentType).Plan);
+
+        internal bool Equal(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right) =>
+            left.SequenceEqual(right) || (_plan?.ValueEquals(left, right) ?? false);
+
+        internal void Append(IncrementalHash hash, ReadOnlySpan<byte> cell)
+        {
+            if (_plan is null)
+            {
+                hash.AppendData(cell);
+                return;
+            }
+
+            var sink = new HashSink(hash);
+            _plan.WriteValue(ref sink, cell);
+        }
+    }
+
     private sealed class ComponentPlan(
         string identity,
         byte[] identityBytes,
@@ -1097,6 +1148,25 @@ public static class WorldSnapshot
                 }
                 sink.Write(encoded[..width]);
             }
+        }
+
+        // True when both cells encode to the same bytes. Raw leaf bytes map
+        // one-to-one to their little-endian encoding, so only bool needs care.
+        internal bool ValueEquals(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right)
+        {
+            for (var index = 0; index < Leaves.Length; index++)
+            {
+                var leaf = Leaves[index];
+                var width = PrimitiveWidth(leaf.Kind);
+                var a = left.Slice(leaf.ManagedOffset, width);
+                var b = right.Slice(leaf.ManagedOffset, width);
+                var equal = leaf.Kind == PrimitiveKind.Boolean
+                    ? (a[0] != 0) == (b[0] != 0)
+                    : a.SequenceEqual(b);
+                if (!equal)
+                    return false;
+            }
+            return true;
         }
 
         internal void ValidateValue(ref SnapshotReader reader)
@@ -1283,6 +1353,7 @@ public static class WorldSnapshot
     private sealed record CanonicalArchetype(Archetype Archetype, CanonicalColumn[] Columns, int[] SortedRows);
     private sealed record CanonicalLayout(SchemaEntry[] Schemas, CanonicalArchetype[] Archetypes);
     private sealed record ValidatedSnapshot(int ChunkCapacity, int SlotCount, SchemaEntry[] Schemas);
+    private sealed record PlanLookup(ComponentPlan? Plan, ExceptionDispatchInfo? Error);
     private sealed record TypeDefinition(byte[] ShapeBytes, int WireWidth, int NativeSize, LeafOp[] Leaves);
     private readonly record struct LeafOp(int ManagedOffset, PrimitiveKind Kind);
     private readonly record struct PhysicalField(FieldInfo Field, int Offset, int Size);

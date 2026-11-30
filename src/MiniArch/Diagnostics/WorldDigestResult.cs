@@ -8,11 +8,11 @@ namespace MiniArch.Diagnostics;
 /// the heavier <see cref="WorldDiff.Compare"/>.
 /// </summary>
 /// <remarks>
-/// All hashes are deterministic for the same internal world layout.
-/// The <see cref="Total"/> hash combines domain hashes that include physical
-/// per-archetype row order. It is not equivalent to
-/// <see cref="World.CanonicalChecksum"/>, which canonicalizes row order and CLR
-/// padding while also covering the exact v5 persistence state.
+/// Values are hashed like the checksums encode them (CLR padding ignored), and
+/// no hash depends on component registration order. The <see cref="Total"/>
+/// hash includes <see cref="PerArchetype"/>, which follows physical row order,
+/// so it is not equivalent to <see cref="World.CanonicalChecksum"/>; that hash
+/// canonicalizes row order and covers the exact v5 persistence state.
 /// </remarks>
 public readonly struct WorldDigestResult
 {
@@ -31,10 +31,17 @@ public readonly struct WorldDigestResult
     /// <summary>Gets a defensive copy of the hash of free-list entries (ID, version).</summary>
     public byte[] FreeList => CopyHash(_freeList);
 
-    /// <summary>Gets a defensive snapshot of component-type hashes.</summary>
+    /// <summary>
+    /// Gets a defensive snapshot of component-type hashes: entity count, then
+    /// entity ids and field values in entity-id order.
+    /// </summary>
     public IReadOnlyDictionary<Type, byte[]> PerComponent => CopyHashes(_perComponent);
 
-    /// <summary>Gets a defensive snapshot of non-empty archetype hashes keyed by their dense ordinal.</summary>
+    /// <summary>
+    /// Gets a defensive snapshot of non-empty archetype hashes keyed by their
+    /// dense ordinal in signature order: component identities, then entity ids
+    /// and field values in physical row order.
+    /// </summary>
     public IReadOnlyDictionary<int, byte[]> PerArchetype => CopyHashes(_perArchetype);
 
     internal WorldDigestResult(
@@ -64,50 +71,5 @@ public readonly struct WorldDigestResult
         foreach (var (key, hash) in hashes)
             copy.Add(key, (byte[])hash.Clone());
         return new ReadOnlyDictionary<TKey, byte[]>(copy);
-    }
-}
-
-/// <summary>
-/// Accumulates hash input data and computes SHA-256 at the end.
-/// Replaces IncrementalHash (unavailable in System.IO.Hashing 8.x).
-/// </summary>
-internal sealed class HashBuilder : IDisposable
-{
-    private readonly MemoryStream _stream = new();
-
-    internal void Append(int value)
-    {
-        var bytes = BitConverter.GetBytes(value);
-        _stream.Write(bytes, 0, bytes.Length);
-    }
-
-    internal void Append(ReadOnlySpan<byte> data)
-    {
-        _stream.Write(data);
-    }
-
-    internal byte[] GetHashAndReset()
-    {
-        _stream.Position = 0;
-        var hash = System.Security.Cryptography.SHA256.HashData(_stream);
-        _stream.SetLength(0);
-        return hash;
-    }
-
-    public void Dispose() => _stream.Dispose();
-}
-
-/// <summary>Static helpers for WorldDigest.</summary>
-internal static class DigestHelper
-{
-    internal static byte[] CombineHashes(params byte[][] hashes)
-    {
-        using var builder = new HashBuilder();
-        foreach (var h in hashes)
-        {
-            builder.Append(BitConverter.GetBytes(h.Length));
-            builder.Append(h.AsSpan());
-        }
-        return builder.GetHashAndReset();
     }
 }

@@ -11,6 +11,12 @@ namespace MiniArch.Diagnostics;
 /// to pinpoint which entities and components caused it.
 /// </summary>
 /// <remarks>
+/// Component values are compared like <see cref="World.Checksum"/> and
+/// <see cref="World.CanonicalChecksum"/> compare them: field by field, ignoring
+/// CLR padding, with any non-zero <c>bool</c> equal to <c>true</c> (the
+/// persistence normalisation). A component type that <c>WorldSnapshot</c>
+/// cannot encode is compared by its raw bytes.
+/// <para/>
 /// <b>Quiescent worlds only.</b> Both worlds must be free of pending
 /// reservations (outstanding <c>CommandStream.Create</c> calls that have
 /// not yet been submitted). Comparing a world with reserved-but-unmaterialised
@@ -134,7 +140,8 @@ public static class WorldDiff
         var rowA = recA.RowIndex;
         var rowB = recB.RowIndex;
 
-        // Fast path: same archetype, same signature → compare columns in order.
+        // Fast path: same signature and raw-equal cells. Raw-equal always means
+        // value-equal; any raw difference is judged by the full comparison.
         if (ReferenceEquals(archA, archB) || archA.Signature.Equals(archB.Signature))
         {
             for (var col = 0; col < archA.Signature.Count; col++)
@@ -182,7 +189,7 @@ public static class WorldDiff
             {
                 var bytesA = archA.GetComponentBytes(colA, rowA);
                 var bytesB = archB.GetComponentBytes(colB, rowB);
-                if (!bytesA.SequenceEqual(bytesB))
+                if (!WorldSnapshot.ValueCodec.For(compType).Equal(bytesA, bytesB))
                     diffs.Add(new ComponentDiff(compType, ComponentDiffKind.ValueDifferent));
             }
         }
@@ -366,7 +373,11 @@ public enum ComponentDiffKind
     OnlyInA,
     /// <summary>Component exists on the entity in world B but not in world A.</summary>
     OnlyInB,
-    /// <summary>Component exists in both worlds but the raw byte values differ.</summary>
+    /// <summary>
+    /// Component exists in both worlds but its field values differ (CLR
+    /// padding ignored, any non-zero bool equal to true; raw bytes for types
+    /// that <c>WorldSnapshot</c> cannot encode).
+    /// </summary>
     ValueDifferent
 }
 

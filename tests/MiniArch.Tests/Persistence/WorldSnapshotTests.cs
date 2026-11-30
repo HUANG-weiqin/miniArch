@@ -1692,6 +1692,9 @@ public sealed class WorldSnapshotTests
 
             Assert.Equal(File.ReadAllBytes(ab), File.ReadAllBytes(ba));
             Assert.Equal(File.ReadAllBytes(ab + ".sha256"), File.ReadAllBytes(ba + ".sha256"));
+            // Diagnostics identify types by identity too, so registration order
+            // must not move WorldDigest either.
+            Assert.Equal(File.ReadAllText(ab + ".digest"), File.ReadAllText(ba + ".digest"));
         }
         finally
         {
@@ -1734,6 +1737,13 @@ public sealed class WorldSnapshotTests
 
         File.WriteAllBytes(output, SaveToBytes(world));
         File.WriteAllBytes(output + ".sha256", world.CanonicalChecksum());
+        var digest = MiniArch.Diagnostics.WorldDigest.Compute(world);
+        File.WriteAllLines(output + ".digest",
+        [
+            $"Total={Convert.ToHexString(digest.Total)}",
+            .. digest.PerArchetype.Select(entry => $"PerArchetype[{entry.Key}]={Convert.ToHexString(entry.Value)}"),
+            .. digest.PerComponent.Select(entry => $"PerComponent[{entry.Key.Name}]={Convert.ToHexString(entry.Value)}"),
+        ]);
     }
 
     [Fact]
