@@ -716,7 +716,6 @@ public sealed partial class World
 
     /// <summary>
     /// Returns <c>entity.Version + 1</c>, wrapping to 1 on overflow past <see cref="int.MaxValue"/>.
-    /// Must be called before any mutation (archetype RemoveAt or record write).
     /// </summary>
     private static int NextEntityVersion(Entity entity)
     {

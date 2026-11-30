@@ -1025,7 +1025,7 @@ public static class WorldSnapshot
     /// CLR padding ignored, any non-zero bool equal to 1, little-endian.
     /// Diagnostics use it so their value equality matches the checksums.
     /// A storable type that WorldSnapshot cannot encode (pointer-sized or
-    /// overlapping fields, nested Auto layout) falls back to its raw bytes.
+    /// overlapping fields) falls back to its raw bytes.
     /// </summary>
     internal readonly struct ValueCodec
     {

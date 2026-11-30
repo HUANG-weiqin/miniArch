@@ -395,7 +395,7 @@ HeroComing.Perf 真实场景也验证过：把同一机制试套到 `CollisionSy
 |---|---|---|
 | ✅ 已实施：`CaptureState` 只拷活行（flat 与 chunked 统一为一种 packed backup） | `RollbackState.Perf` 改前→改后 capture µs：steady 100k 168→88；flat 原型峰值 60k 后 1k 活 86→30；chunked 原型峰值 400k 后 1k 活 1311→191。steady 1k 不变（1.1） | 死行不可观察；与 canonical 字节无关 |
 | ✅ 已实施：`RestoreState` 去掉 `RecalculateReservedCount()`，直接置 0 | 与上行合计 capture+restore：steady 100k 310→176 µs；chunked 峰值场景 1847→418 µs | 见 `kb-code-review-findings.md` 非 bug 表 |
-| ✅ 已实施（wave 2，`3111d75`）：删除 chunked 平坦实体缓存（`_cachedFlatEntities` + generation + 锁），实体枚举改按 chunk | 删除前 probe：1M 实体 chunked 原型每帧 1 次 Create+Destroy 后 `foreach (var e in query)`：1582 µs vs 静态 939 µs；按 chunk 遍历稳定约 430 µs。这组数字来自 scratch probe（不在仓库内）；改后 A/B 待主会话补录，可用工具见 `kb-perf-harnesses.md` | 段顺序 = 缓存拼接顺序，Query 顺序契约不变；同时删掉一份派生状态与并行发布锁 |
+| ✅ 已实施（wave 2，`3111d75`）：删除 chunked 平坦实体缓存（`_cachedFlatEntities` + generation + 锁），实体枚举改按 chunk | 删除前 probe：1M 实体 chunked 原型每帧 1 次 Create+Destroy 后 `foreach (var e in query)`：1582 µs vs 静态 939 µs；按 chunk 遍历稳定约 430 µs。这组数字来自 scratch probe（不在仓库内）；改后 A/B 见 `kb-changelog.md` wave 2/3 条目：S1 纯迭代持平、S13 +9%、稀疏 Destroy 快约 6 倍且 0 B | 段顺序 = 缓存拼接顺序，Query 顺序契约不变；同时删掉一份派生状态与并行发布锁 |
 | Checksum/CanonicalChecksum/Save 外包缓冲 sink（每 16 KB 调一次 `AppendData`/`Write`） | 10K 实体：CanonicalChecksum 3.8 → 1.35 ms，Checksum 3.3 → 0.95 ms；三种输出 SHA256 逐字节一致 | 不碰 `BuildCanonicalLayout` |
 | `FrameDelta.Validate` 复用集合（现每次 new 4 个 `HashSet<Entity>` + 每 Create 一个 `HashSet<int>`） | 8 op 每次 1.8 KB，512 op 每次约 91 KB；复用后 0 B | 无回调、不重入 |
 

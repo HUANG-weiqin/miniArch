@@ -162,4 +162,4 @@ dotnet run -c Release --project tools/perf/ManagedEntityMap.ValueLab -- --correc
 
 - 所有性能测量必须 `-c Release`（AGENTS.md 铁律），跑前清场（见 `kb-hero-pipeline-regression.md` 运行前提）
 - `ThroughputRunner` 2026-11-30 删除的各 case `WarmUp` 方法从未被调用（`5253b5f`），预热前后都是 `--warmup N` 次 `RunIteration`；不要把这次删除当成测量方式变化
-- wave 2（2026-11-30）改动的存储/Query 热路径（按 chunk 的实体枚举、`ChunkView` 访问、零拷贝晋升、`ArrayGrowth`）的 A/B 由主会话补录到 `kb-changelog.md`；在此之前不要引用这些路径的新旧对比数字
+- wave 2（2026-11-30）改动的存储/Query 热路径（按 chunk 的实体枚举、`ChunkView` 访问、零拷贝晋升、`ArrayGrowth`）的 A/B 见 `kb-changelog.md` 的“wave 2/3 的 perf A/B”条目（Hero、FrifloGameScenarios S1/S3/S5/S11/S13、CommandBufferGame、DestroyMany、RollbackState 两轮交替）

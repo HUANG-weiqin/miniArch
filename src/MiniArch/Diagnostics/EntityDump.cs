@@ -17,22 +17,16 @@ public static class EntityDump
         world.AssertNotDisposed();
 
         var id = entity.Id;
-        var records = world.EntityRecords;
-
-        if ((uint)id >= (uint)records.Length)
+        if (!world.TryGetLocation(entity, out var record))
         {
-            return new EntityReport(false, id, entity.Version, Array.Empty<ComponentInfo>());
+            // Dead or stale handle: report the slot's current version when the
+            // slot exists, otherwise the handle's own version.
+            var records = world.EntityRecords;
+            var slotVersion = (uint)id < (uint)records.Length ? records[id].Version : entity.Version;
+            return new EntityReport(false, id, slotVersion, Array.Empty<ComponentInfo>());
         }
 
-        var record = records[id];
         var version = record.Version;
-        var isAlive = record.IsOccupied && record.Version == entity.Version;
-
-        if (!isAlive)
-        {
-            return new EntityReport(false, id, version, Array.Empty<ComponentInfo>());
-        }
-
         var arch = record.Archetype!;
         var row = record.RowIndex;
         var components = new List<ComponentInfo>();

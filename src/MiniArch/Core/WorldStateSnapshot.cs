@@ -12,9 +12,10 @@ namespace MiniArch.Core;
 /// it contains raw internal arrays (<c>EntityRecord[]</c> and archetype pointers)
 /// that are tied to the current process memory layout.
 /// <para/>
-/// For persistence, checksums, or networking, use <see cref="WorldSnapshot"/>
+/// For persistence or networking, use <see cref="WorldSnapshot"/>
 /// (<c>WorldSnapshot.Save</c> / <c>WorldSnapshot.Load</c>) instead, which
 /// encodes to a versioned byte stream suitable for file/network transfer.
+/// For checksums, use <see cref="World.Checksum"/> or <see cref="World.CanonicalChecksum"/>.
 /// </summary>
 /// <remarks>
 /// <b>Lifecycle contract:</b>

@@ -819,7 +819,7 @@ public sealed class ArchetypeTests
     }
 
     // Previously a BUG: AddEntityChunked always filled the last segment (index _segmentCount-1).
-    // If interior segments were empty, GetSegmentAndLocal's arithmetic mapping would
+    // If interior segments were empty, GetChunkAndLocal's arithmetic mapping would
     // diverge from the flat entity array, causing WriteColumnOrderedTo (Save) and
     // FeedRowData (CanonicalChecksum) to read from the wrong segment.
     //
@@ -868,7 +868,7 @@ public sealed class ArchetypeTests
         // Flat[segCap] = seg1[0] = the entity we just added. ✓
         Assert.Equal(finalEntity, flatEntities[segCap]);
 
-        // GetSegmentAndLocal(segCap) → (1, 0) = seg1[0] which now has the entity. ✓
+        // GetChunkAndLocal(segCap) → (1, 0) = seg1[0] which now has the entity. ✓
         var viaRow = archetype.GetEntity(segCap);
         Assert.Equal(finalEntity, viaRow);
 

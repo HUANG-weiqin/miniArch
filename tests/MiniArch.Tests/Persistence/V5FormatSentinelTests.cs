@@ -112,7 +112,7 @@ public sealed class V5FormatSentinelTests
         for (var index = 0; index < 2; index++)
             live.Add(world.Create(Scalars(index)));
 
-        // Archetype {Padded, Mode}: 7 rows over two segments.
+        // Archetype {Padded, Mode}: 7 rows, grown past the initial capacity of 4.
         var padded = new List<Entity>();
         for (var index = 0; index < 7; index++)
             padded.Add(world.Create(new GoldenPadded { Tag = (byte)(index + 1), Value = 1000 + index }, (GoldenMode)(index % 3 - 1)));
