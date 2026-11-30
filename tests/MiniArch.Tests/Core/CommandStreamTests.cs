@@ -367,7 +367,7 @@ public sealed class CommandStreamTests
         var stream = new CommandStream(world);
 
         var delta = await stream.SubmitAndSnapshotAsync();
-        Assert.Empty(delta.CreatedEntities());
+        Assert.True(delta.IsEmpty);
     }
 
     [Fact]
@@ -402,11 +402,12 @@ public sealed class CommandStreamTests
         var delta = stream.Snapshot();
 
         // Created-then-destroyed entity should be released, not created
-        Assert.Contains(created, delta.ReservedEntities());
-        Assert.Contains(created, delta.ReleasedEntities());
-        Assert.DoesNotContain(created, delta.CreatedEntities().Select(c => c.Entity));
-        // Should NOT appear in DestroyedEntities (it was never alive)
-        Assert.DoesNotContain(created, delta.DestroyedEntities());
+        var ops = delta.Ops();
+        Assert.Contains((DeltaOpKind.Reserve, created), ops);
+        Assert.Contains((DeltaOpKind.Release, created), ops);
+        Assert.DoesNotContain((DeltaOpKind.Create, created), ops);
+        // Should NOT be destroyed (it was never alive)
+        Assert.DoesNotContain((DeltaOpKind.Destroy, created), ops);
     }
 
     [Fact]
@@ -421,9 +422,10 @@ public sealed class CommandStreamTests
 
         var delta = await stream.SubmitAndSnapshotAsync();
 
-        Assert.Contains(created, delta.ReservedEntities());
-        Assert.Contains(created, delta.ReleasedEntities());
-        Assert.DoesNotContain(created, delta.DestroyedEntities());
+        var ops = delta.Ops();
+        Assert.Contains((DeltaOpKind.Reserve, created), ops);
+        Assert.Contains((DeltaOpKind.Release, created), ops);
+        Assert.DoesNotContain((DeltaOpKind.Destroy, created), ops);
     }
 
     // ══════════════════════════════════════════════════════════—
@@ -517,8 +519,8 @@ public sealed class CommandStreamTests
         Assert.NotEqual(stale.Version, recycled.Version);
 
         var delta = stream.Snapshot();
-        Assert.Contains(stale, delta.DestroyedEntities());
-        Assert.DoesNotContain(recycled, delta.DestroyedEntities());
+        Assert.Contains((DeltaOpKind.Destroy, stale), delta.Ops());
+        Assert.DoesNotContain((DeltaOpKind.Destroy, recycled), delta.Ops());
     }
 
     [Fact]
@@ -543,7 +545,7 @@ public sealed class CommandStreamTests
         stream.Destroy(unknown);
         var delta = stream.Snapshot();
 
-        Assert.Contains(unknown, delta.DestroyedEntities());
+        Assert.Contains((DeltaOpKind.Destroy, unknown), delta.Ops());
     }
 
     [Fact]
@@ -864,8 +866,7 @@ public sealed class CommandStreamTests
         // No components -- empty entity is now fully supported
         var delta = stream.Snapshot();
 
-        Assert.NotEmpty(delta.CreatedEntities());
-        Assert.True(delta.HasEntity(e));
+        Assert.Contains((DeltaOpKind.Create, e), delta.Ops());
 
         var replica = new World();
         new CommandStream(replica).Replay(delta);
@@ -1180,8 +1181,8 @@ public sealed class CommandStreamTests
         Assert.False(world.TryGet<Velocity>(e, out _));
 
         var delta = await task;
-        Assert.NotEmpty(delta.SetCommands());
-        Assert.NotEmpty(delta.RemoveCommands());
+        Assert.Contains((DeltaOpKind.Set, e), delta.Ops());
+        Assert.Contains((DeltaOpKind.Remove, e), delta.Ops());
     }
 
     [Fact]
@@ -1195,7 +1196,7 @@ public sealed class CommandStreamTests
         var delta = await stream.SubmitAndSnapshotAsync();
 
         Assert.False(world.IsAlive(e));
-        Assert.Single(delta.DestroyedEntities());
+        Assert.Equal(e, Assert.Single(delta.Ops(), op => op.Kind == DeltaOpKind.Destroy).Entity);
     }
 
     [Fact]
@@ -1412,8 +1413,7 @@ public sealed class CommandStreamTests
         // Clear stream and call again — target should be cleared
         var stream2 = new CommandStream(world);
         await stream2.SubmitAndSnapshotIntoAsync(target);
-        Assert.Empty(target.CreatedEntities());
-        Assert.Empty(target.DestroyedEntities());
+        Assert.True(target.IsEmpty);
     }
 
     [Fact]
@@ -1453,8 +1453,8 @@ public sealed class CommandStreamTests
         Assert.False(world.TryGet<Velocity>(e, out _));
 
         await task;
-        Assert.NotEmpty(target.SetCommands());
-        Assert.NotEmpty(target.RemoveCommands());
+        Assert.Contains((DeltaOpKind.Set, e), target.Ops());
+        Assert.Contains((DeltaOpKind.Remove, e), target.Ops());
     }
 
     [Fact]
@@ -1469,7 +1469,7 @@ public sealed class CommandStreamTests
         await stream.SubmitAndSnapshotIntoAsync(target);
 
         Assert.False(world.IsAlive(e));
-        Assert.Single(target.DestroyedEntities());
+        Assert.Equal(e, Assert.Single(target.Ops(), op => op.Kind == DeltaOpKind.Destroy).Entity);
     }
 
     [Fact]
@@ -1681,10 +1681,10 @@ public sealed class CommandStreamTests
         var delta = stream.Snapshot();
 
         // Clone-then-destroy -- released, not created
-        Assert.Empty(delta.CreatedEntities());
-        Assert.Empty(delta.DestroyedEntities());
-        Assert.Contains(clone, delta.ReservedEntities());
-        Assert.Contains(clone, delta.ReleasedEntities());
+        var ops = delta.Ops();
+        Assert.DoesNotContain(ops, op => op.Kind is DeltaOpKind.Create or DeltaOpKind.Destroy);
+        Assert.Contains((DeltaOpKind.Reserve, clone), ops);
+        Assert.Contains((DeltaOpKind.Release, clone), ops);
 
         var replica = new World();
         var rEntity = replica.Create(new Position(1, 2));
