@@ -187,28 +187,16 @@ public sealed partial class World
     }
 
     /// <summary>
-    /// Returns whether an entity is alive.
+    /// Returns whether an entity is alive. Returns false after Dispose (a
+    /// disposed World has no entities) instead of throwing.
     /// </summary>
-    /// <remarks>
-    /// Intentionally omits <see cref="AssertNotDisposed"/>: after Dispose,
-    /// <c>_entitySlotCount</c> is 0 so the bounds check returns false for all
-    /// IDs — semantically correct (nothing is alive) without the branch overhead.
-    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool IsAlive(Entity entity)
-    {
-        if ((uint)entity.Id >= (uint)_entitySlotCount)
-            return false;
-
-        ref var record = ref _records[entity.Id];
-        return record.IsOccupied && record.Version == entity.Version;
-    }
+    public bool IsAlive(Entity entity) => TryGetLocation(entity, out _);
 
     /// <summary>
     /// Copies the record of a live entity. The single liveness check: the id
-    /// is a created slot, the slot is occupied and the versions match. Like
-    /// <see cref="IsAlive"/>, it does not check disposal: a disposed World has
-    /// no slots, so nothing is found.
+    /// is a created slot, the slot is occupied and the versions match. It does
+    /// not check disposal: a disposed World has no slots, so nothing is found.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryGetLocation(Entity entity, out EntityRecord record)
