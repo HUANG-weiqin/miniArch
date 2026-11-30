@@ -494,7 +494,7 @@ public sealed class ParallelQueryAllocationTests
 
     private static (World World, Query Query, int Rows, int Chunks) MakeQuery(int route, int queryId)
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
         var description = new QueryDescription().With<Marker>();
         if (route == 0) return (world, world.Query(in description), 0, 0);
         if (route == 1)

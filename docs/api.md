@@ -32,8 +32,8 @@
 | `CaptureState()` | Save mutable state into an opaque handle for in-place rollback |
 | `RestoreState(WorldStateSnapshot)` | Revert world to a previously captured state |
 | `EntityCount` | Property: number of alive entities (O(1)) |
-| `Checksum()` | SHA-256 rollback/lockstep projection: slot versions, then non-empty archetypes in physical row order (entity ids and field values); excludes chunk capacity, empty archetypes and the free list |
-| `CanonicalChecksum()` | SHA-256 over the exact v5 `WorldSnapshot.Save` payload without its CRC trailer: chunk capacity, slot versions, non-empty archetypes and their schemas, ordered free list |
+| `Checksum()` | SHA-256 rollback/lockstep projection: slot versions, then non-empty archetypes in physical row order (entity ids and field values); excludes the initial archetype capacity, empty archetypes and the free list |
+| `CanonicalChecksum()` | SHA-256 over the exact v5 `WorldSnapshot.Save` payload without its CRC trailer: initial archetype capacity, slot versions, non-empty archetypes and their schemas, ordered free list |
 | `GetArchetypeStats()` | Returns per-archetype statistics |
 | `Dispose()` | Release resources |
 
@@ -82,9 +82,7 @@ public readonly record struct Entity(int Id, int Version)
 | `ForEachChunkParallel<TForEach>(TForEach)` | Multi-threaded via struct job |
 | `OrderByEntityId()` | Sorted ascending by entity ID |
 | `OrderByEntityIdDescending()` | Sorted descending by entity ID |
-| `OrderByComponent<T>(Comparison<T>)` | Sorted by component value (batch-linear scan) |
-| `OrderByComponentDescending<T>(Comparison<T>)` | Descending variant |
-| `RefreshCount` | Times the cached result has been invalidated |
+| `OrderByComponent<T>(Comparison<T>)` | Sorted by component value, equal values by entity ID; reverse the comparison for descending order |
 
 > **See also:** [IChunkForEach](#ichunkforeach-zero-alloc-chunk-iteration) for the struct-generic pattern.
 
@@ -98,14 +96,12 @@ public readonly record struct Entity(int Id, int Version)
 public int Count { get; }
 public ReadOnlySpan<Entity> GetEntities()
 public Span<T> GetSpan<T>() where T : unmanaged
-public bool TryGetComponentIndex<T>(out int columnIndex) where T : unmanaged
-public Span<T> UnsafeGetComponentSpanAt<T>(int columnIndex) where T : unmanaged
+public bool TryGetSpan<T>(out Span<T> span) where T : unmanaged
 ```
 
-`UnsafeGetComponentSpanAt<T>` is an opt-in hot-path API. The index must come from
-`TryGetComponentIndex<T>` on the same chunk/archetype and is invalid after any
-structural change. Debug builds reject a mismatched index; Release builds leave it
-unchecked. Prefer `GetSpan<T>` unless profiling proves the cached-index path matters.
+`GetSpan<T>` requires the chunk's archetype to contain `T`: Debug builds assert it,
+Release builds leave it unchecked and fail with `IndexOutOfRangeException`. Use
+`TryGetSpan<T>` for a component that only some matched archetypes have.
 
 ---
 
@@ -391,7 +387,7 @@ canonical field shape must match the local component type.
 The canonical payload describes **non-empty archetypes only**: an archetype left empty by
 `Destroy` or by `RestoreState` contributes neither an archetype entry nor a schema entry, so
 two worlds that differ only by such leftovers produce the same `CanonicalChecksum()` and the
-same `Save` bytes. Chunk capacity, every slot version, a hierarchy-count field fixed at zero,
+same `Save` bytes. The initial archetype capacity, every slot version, a hierarchy-count field fixed at zero,
 and the ordered free list are still part of the payload. Older v5 files with a zero hierarchy
 count remain readable; files with nonzero hierarchy counts are rejected rather than silently
 losing relations. Older FrameDelta `0x04`/`0x05` relationship operations are likewise rejected
@@ -482,7 +478,7 @@ struct SumJob : IChunkForEach
 - `default(Entity)` is invalid; real entities start at `Version = 1`
 - `World.IsAlive(entity)` is the authoritative validity check
 - `Destroy(Entity)` removes only that entity; bulk `Destroy(span)` and `Destroy(query)` remove their explicitly selected entities, not entities reached through component `Entity` references
-- `UnsafeGetComponentSpanAt<T>` trusts a same-archetype cached column index in Release and must be locally justified by profiling
+- `ChunkView.GetSpan<T>` does not check in Release that the chunk has `T`; use `TryGetSpan<T>` for optional components
 - `CommandStream.Add<T>` is strict at consume time: adding a component already present on a surviving entity throws when that operation is applied; earlier commands in the same submit may already have mutated the World (call `Validate()` first for component-presence preflight)
 - `Set<T>()` throws if the entity does not have the component; use `Add<T>()` to add a new component
 - `WorldSnapshot` only supports unmanaged component types

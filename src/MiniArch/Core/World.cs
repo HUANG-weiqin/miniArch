@@ -38,8 +38,8 @@ namespace MiniArch;
 /// </remarks>
 public sealed partial class World : IDisposable
 {
-    private const int DefaultChunkCapacity = 128;
-    internal const int MaxChunkCapacity = 1 << 20;
+    private const int DefaultInitialArchetypeCapacity = 128;
+    internal const int MaxInitialArchetypeCapacity = 1 << 20;
 
     private readonly Dictionary<Signature, Archetype> _archetypes = new();
     // Secondary index of every archetype whose ComponentMask is canonical (all
@@ -101,7 +101,7 @@ public sealed partial class World : IDisposable
     private int _entitySlotCount;
     private Dictionary<QueryDescription, MiniArch.Core.QueryCache> _queries = new();
     private Archetype[] _archetypeSnapshot = Array.Empty<Archetype>();
-    private readonly int _chunkCapacity;
+    private readonly int _initialArchetypeCapacity;
     private int[] _freeIds;
     private int _freeIdCount;
 
@@ -123,13 +123,20 @@ public sealed partial class World : IDisposable
     /// <summary>
     /// Creates a world.
     /// </summary>
-    public World(int chunkCapacity = DefaultChunkCapacity, int entityCapacity = 64)
+    /// <param name="initialArchetypeCapacity">
+    /// Rows each new archetype allocates up front, capped at one segment; storage
+    /// doubles from there. Segment (chunk) size comes from component sizes only.
+    /// The value is stored by <see cref="WorldSnapshot.Save"/> and covered by
+    /// <see cref="CanonicalChecksum"/>.
+    /// </param>
+    /// <param name="entityCapacity">Entity slots allocated up front.</param>
+    public World(int initialArchetypeCapacity = DefaultInitialArchetypeCapacity, int entityCapacity = 64)
     {
-        if (chunkCapacity <= 0 || chunkCapacity > MaxChunkCapacity)
+        if (initialArchetypeCapacity <= 0 || initialArchetypeCapacity > MaxInitialArchetypeCapacity)
         {
             throw new ArgumentOutOfRangeException(
-                nameof(chunkCapacity),
-                $"Chunk capacity must be in the range [1, {MaxChunkCapacity}].");
+                nameof(initialArchetypeCapacity),
+                $"Initial archetype capacity must be in the range [1, {MaxInitialArchetypeCapacity}].");
         }
 
         if (entityCapacity < 0)
@@ -137,7 +144,7 @@ public sealed partial class World : IDisposable
             throw new ArgumentOutOfRangeException(nameof(entityCapacity), "Entity capacity must be non-negative.");
         }
 
-        _chunkCapacity = chunkCapacity;
+        _initialArchetypeCapacity = initialArchetypeCapacity;
         _records = new EntityRecord[entityCapacity];
         _entitySlotCount = 0;
         _freeIds = entityCapacity == 0 ? [] : new int[entityCapacity];
@@ -207,7 +214,7 @@ public sealed partial class World : IDisposable
 #if DEBUG
         Debug.Assert(_structureChangeInProgress == 0,
             "Structural change detected during query iteration! " +
-            "Query iteration and structural changes (Create/Destroy/Add/Set/Remove) " +
+            "Query iteration and structural changes (Create/Destroy/Add/Remove) " +
             "must not overlap in the same thread. Snapshot the query before parallel work.");
 #endif
     }
@@ -246,7 +253,7 @@ public sealed partial class World : IDisposable
         return result;
     }
 
-    internal int ChunkCapacity => _chunkCapacity;
+    internal int InitialArchetypeCapacity => _initialArchetypeCapacity;
 
     internal int EntitySlotCount => _entitySlotCount;
 
@@ -285,7 +292,7 @@ public sealed partial class World : IDisposable
     {
         AssertNotDisposed();
 
-        if (filter.RequiredTypes.Count == 0 && filter.ExcludedTypes.Count == 0 && filter.AnyTypes.Count == 0)
+        if (filter.GetRequiredTypes().IsEmpty && filter.GetExcludedTypes().IsEmpty && filter.GetAnyTypes().IsEmpty)
         {
             throw new ArgumentException(
                 "TransitionWatch filter requires at least one component. " +
@@ -393,7 +400,7 @@ public sealed partial class World : IDisposable
         var sourceInfo = RequireLocation(source);
         var archetype = sourceInfo.Archetype!;
         var entity = CreateInArchetype(archetype, out var destRow);
-        archetype.CopySharedComponentsFrom(sourceInfo.Archetype!, sourceInfo.RowIndex, destRow);
+        archetype.CopyRow(sourceInfo.RowIndex, destRow);
         return entity;
     }
 
@@ -422,7 +429,7 @@ public sealed partial class World : IDisposable
             return archetype;
         }
 
-        archetype = new Archetype(signature, ResolveComponentTypes(signature), _chunkCapacity);
+        archetype = new Archetype(signature, ResolveComponentTypes(signature), _initialArchetypeCapacity);
         _archetypes.Add(signature, archetype);
         CacheArchetypeByMaskIfCanonical(signature, archetype);
         PublishArchetypeSnapshot(archetype);
@@ -702,7 +709,7 @@ public sealed partial class World : IDisposable
                     {
                         var entity = ResolveReplayEntity(decoder.Entity, map, mapLen);
                         var comp = decoder.ReadComponentType();
-                        RemoveBoxed(entity, comp);
+                        RemoveComponent(entity, comp);
                         break;
                     }
 
@@ -744,12 +751,11 @@ public sealed partial class World : IDisposable
     private static void EnsurePlaceholderMap(ref Entity[] map, ref int mapLen, int seq)
     {
         if (seq < mapLen) return;
-        var newLen = map.Length == 0 ? 64 : map.Length;
-        while (newLen <= seq) newLen *= 2;
-        Array.Resize(ref map, newLen);
-        for (var i = mapLen; i < newLen; i++)
+        // The map is reused across replays: take the rest of the array before growing it.
+        ArrayGrowth.EnsureLength(ref map, seq + 1, 64);
+        for (var i = mapLen; i < map.Length; i++)
             map[i] = new Entity(-1, -1); // IsUnmappedSentinel: not yet mapped
-        mapLen = newLen;
+        mapLen = map.Length;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1096,7 +1102,7 @@ public sealed partial class World : IDisposable
     /// <summary>
     /// Computes the SHA-256 rollback/lockstep projection of live state: slot
     /// versions, then non-empty archetypes in physical row order (entity ids
-    /// and component field values). It excludes chunk capacity, empty
+    /// and component field values). It excludes initial archetype capacity, empty
     /// archetypes and the free list. Returns 32 raw bytes; use
     /// <c>Convert.ToHexString(world.Checksum())</c> for a hex string.
     /// </summary>
@@ -1104,7 +1110,7 @@ public sealed partial class World : IDisposable
 
     /// <summary>
     /// Computes SHA-256 over the exact canonical version-5 snapshot payload,
-    /// excluding its CRC32 trailer. It includes chunk capacity, slot versions,
+    /// excluding its CRC32 trailer. It includes initial archetype capacity, slot versions,
     /// non-empty archetypes and their component schemas, and ordered
     /// free-list state; two worlds match exactly when their canonical persistence
     /// payloads match.

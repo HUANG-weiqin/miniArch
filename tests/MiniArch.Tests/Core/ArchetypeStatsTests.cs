@@ -42,9 +42,9 @@ public sealed class ArchetypeStatsTests
     [Fact]
     public void GetArchetypeStats_capacity_grows_with_entities()
     {
-        using var world = new World(chunkCapacity: 2);
+        using var world = new World(initialArchetypeCapacity: 2);
 
-        // Create 3 entities with same signature, chunk capacity is 2 so it must grow
+        // Create 3 entities with same signature, initial archetype capacity is 2 so it must grow
         world.Create(new Position(1, 2));
         world.Create(new Position(1, 2));
         world.Create(new Position(1, 2));

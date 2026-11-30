@@ -53,8 +53,8 @@ public sealed class CommandStreamTests
     [Fact]
     public unsafe void Homogeneous_pending_run_preserves_direct_create_chunk_layout()
     {
-        using var expectedWorld = new World(chunkCapacity: 16, entityCapacity: 4);
-        using var actualWorld = new World(chunkCapacity: 16, entityCapacity: 4);
+        using var expectedWorld = new World(initialArchetypeCapacity: 16, entityCapacity: 4);
+        using var actualWorld = new World(initialArchetypeCapacity: 16, entityCapacity: 4);
         var stream = new CommandStream(actualWorld);
 
         for (var i = 0; i < 257; i++)
@@ -3010,7 +3010,7 @@ public sealed class DeferredCreateTests
         stream.Submit();
         // Verify the entity was materialized: a query finds it
         var found = false;
-        foreach (ref readonly var arch in MiniQueryCache.Create(world, new QueryDescription()).GetArchetypeSpan())
+        foreach (ref readonly var arch in world.GetOrCreateQueryCache(new QueryDescription()).GetArchetypeSpan())
             if (arch.GetEntities().Length > 0) found = true;
         Assert.True(found);
     }
@@ -3024,7 +3024,7 @@ public sealed class DeferredCreateTests
         stream.Add(entity, new Position(1, 2));
         stream.Submit();
         var found = 0;
-        foreach (ref readonly var arch in MiniQueryCache.Create(world, new QueryDescription()).GetArchetypeSpan())
+        foreach (ref readonly var arch in world.GetOrCreateQueryCache(new QueryDescription()).GetArchetypeSpan())
             found += arch.GetEntities().Length;
         Assert.Equal(1, found);
     }
@@ -3039,7 +3039,7 @@ public sealed class DeferredCreateTests
         stream.Create();
         stream.Submit();
         var found = 0;
-        foreach (ref readonly var arch in MiniQueryCache.Create(world, new QueryDescription()).GetArchetypeSpan())
+        foreach (ref readonly var arch in world.GetOrCreateQueryCache(new QueryDescription()).GetArchetypeSpan())
             found += arch.GetEntities().Length;
         Assert.Equal(3, found);
     }
@@ -3054,7 +3054,7 @@ public sealed class DeferredCreateTests
         stream.Destroy(entity);
         stream.Submit();
         var found = 0;
-        foreach (ref readonly var arch in MiniQueryCache.Create(world, new QueryDescription()).GetArchetypeSpan())
+        foreach (ref readonly var arch in world.GetOrCreateQueryCache(new QueryDescription()).GetArchetypeSpan())
             found += arch.GetEntities().Length;
         Assert.Equal(0, found);
     }
@@ -3082,7 +3082,7 @@ public sealed class DeferredCreateTests
         Assert.False(world.IsAlive(clone));
         stream.Submit();
         var found = 0;
-        foreach (ref readonly var arch in MiniQueryCache.Create(world, new QueryDescription()).GetArchetypeSpan())
+        foreach (ref readonly var arch in world.GetOrCreateQueryCache(new QueryDescription()).GetArchetypeSpan())
             found += arch.GetEntities().Length;
         Assert.Equal(2, found);
     }
@@ -3196,7 +3196,7 @@ public sealed class DeferredCreateTests
     private static int CountEntities(World w)
     {
         var count = 0;
-        foreach (ref readonly var arch in MiniQueryCache.Create(w, new QueryDescription()).GetArchetypeSpan())
+        foreach (ref readonly var arch in w.GetOrCreateQueryCache(new QueryDescription()).GetArchetypeSpan())
             count += arch.GetEntities().Length;
         return count;
     }
@@ -3204,7 +3204,7 @@ public sealed class DeferredCreateTests
     private static void AssertPosition(World w, int expectedX, int expectedY)
     {
         var desc = new QueryDescription().With<Position>();
-        foreach (ref readonly var arch in MiniQueryCache.Create(w, in desc).GetArchetypeSpan())
+        foreach (ref readonly var arch in w.GetOrCreateQueryCache(in desc).GetArchetypeSpan())
         {
             foreach (var entity in arch.GetEntities())
             {
@@ -3857,8 +3857,8 @@ public sealed class DeferredCreateTests
 
         // Force chunked mode
         var desc = new QueryDescription().With<Position>();
-        var coreQuery = MiniQueryCache.Create(world, in desc);
-        var archetype = Assert.Single(coreQuery.MatchedArchetypes);
+        var coreQuery = world.GetOrCreateQueryCache(in desc);
+        var archetype = Assert.Single(coreQuery.GetArchetypeSpan().ToArray());
         archetype.ForceChunkedForTesting();
         Assert.True(archetype.IsChunked);
 

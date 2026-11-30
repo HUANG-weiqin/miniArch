@@ -1,4 +1,4 @@
-﻿using System.Diagnostics.CodeAnalysis;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -40,13 +40,8 @@ public sealed partial class World
         }
     }
 
-    private void EnsureEntityCapacity(int requiredCount)
-    {
-        if (requiredCount <= _records.Length) return;
-        const int maxArray = 0x7FFFFFC7;
-        var newLength = Math.Max(requiredCount, Math.Min(_records.Length * 2, maxArray));
-        Array.Resize(ref _records, newLength);
-    }
+    private void EnsureEntityCapacity(int requiredCount) =>
+        ArrayGrowth.EnsureLength(ref _records, requiredCount, 0);
 
     /// <summary>
     /// Destroys only the specified entity.
@@ -161,7 +156,7 @@ public sealed partial class World
     {
         AssertNotDisposed();
 
-        var query = GetAdvancedQuery(in description);
+        var query = GetOrCreateQueryCache(in description);
         var archetypes = query.GetArchetypeSpan();
         if (archetypes.Length == 0)
             return;
@@ -176,12 +171,10 @@ public sealed partial class World
 
         EnsureFreeIdCapacity(_freeIdCount + totalKill);
 
-        for (var ai = 0; ai < archetypes.Length; ai++)
+        foreach (var archetype in archetypes)
         {
-            var archetype = archetypes[ai];
-            var entities = archetype.GetEntities();
-
-            KillEntityRecords(entities);
+            for (var chunk = 0; chunk < archetype.ChunkCount; chunk++)
+                KillEntityRecords(archetype.GetChunkEntities(chunk));
             archetype.ResetCount();
         }
     }
@@ -269,8 +262,7 @@ public sealed partial class World
     private void DestroySingle(Entity entity, EntityRecord info)
     {
         // Reserve the free-list slot before touching storage, like the batch paths.
-        if (_freeIdCount == _freeIds.Length)
-            EnsureFreeIdCapacity(_freeIdCount + 1);
+        EnsureFreeIdCapacity(_freeIdCount + 1);
         info.Archetype!.RemoveAt(info.RowIndex, _records);
         KillEntityRecord(entity);
     }
@@ -279,7 +271,7 @@ public sealed partial class World
     {
         _destroyOrderScratch.Clear();
         _destroyOrderScratch.EnsureCapacity(candidateCapacity);
-        EnsureDestroyVisitedCapacity(_entitySlotCount);
+        ArrayGrowth.EnsureLength(ref _destroyVisitedGen, _entitySlotCount, 0);
 
         if (++_destroyCurrentGen == 0)
         {
@@ -554,22 +546,8 @@ public sealed partial class World
         return id;
     }
 
-    private void EnsureFreeIdCapacity(int required)
-    {
-        if (_freeIds.Length >= required)
-            return;
-
-        const int maxArray = 0x7FFFFFC7;
-        var newCapacity = _freeIds.Length;
-        if (newCapacity == 0)
-            newCapacity = 4;
-        while (newCapacity < required)
-        {
-            if (newCapacity > maxArray / 2) { newCapacity = maxArray; break; }
-            newCapacity *= 2;
-        }
-        Array.Resize(ref _freeIds, newCapacity);
-    }
+    private void EnsureFreeIdCapacity(int required) =>
+        ArrayGrowth.EnsureLength(ref _freeIds, required, 4);
 
     /// <summary>
     /// Moves the free-list entry of slot <c>id</c> at <paramref name="expectedVersion"/>
@@ -632,18 +610,11 @@ public sealed partial class World
         if (!IsSlotReserved(entity))
             return false;
 
-        if (_freeIdCount == _freeIds.Length)
-            EnsureFreeIdCapacity(_freeIdCount + 1);
+        EnsureFreeIdCapacity(_freeIdCount + 1);
         KillEntityRecord(entity);
         _reservedCount--;
         ReservedReleaseEpoch++;
         return true;
-    }
-
-    private void EnsureDestroyVisitedCapacity(int slotCount)
-    {
-        if (_destroyVisitedGen.Length < slotCount)
-            Array.Resize(ref _destroyVisitedGen, Math.Max(slotCount, _destroyVisitedGen.Length * 2));
     }
 
     private void EnsureDestroyBatchCapacity(int count)
@@ -652,8 +623,7 @@ public sealed partial class World
         var groupCapacity = Math.Min(count, _archetypes.Count);
         if (_destroyGroupArchetypes.Length < groupCapacity)
         {
-            var newLen = Math.Max(groupCapacity, _destroyGroupArchetypes.Length * 2);
-            if (newLen < 16) newLen = 16;
+            var newLen = ArrayGrowth.NextLength(_destroyGroupArchetypes.Length, groupCapacity, 16);
 
             Array.Resize(ref _destroyGroupArchetypes, newLen);
             Array.Resize(ref _destroyGroupCounts, newLen);
@@ -663,8 +633,7 @@ public sealed partial class World
 
         if (_destroyCandidateNext.Length < count)
         {
-            var newLen = Math.Max(count, _destroyCandidateNext.Length * 2);
-            if (newLen < 16) newLen = 16;
+            var newLen = ArrayGrowth.NextLength(_destroyCandidateNext.Length, count, 16);
 
             Array.Resize(ref _destroyCandidateNext, newLen);
             Array.Resize(ref _destroyCandidateRows, newLen);

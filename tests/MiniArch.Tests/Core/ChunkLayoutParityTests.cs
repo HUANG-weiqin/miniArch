@@ -26,9 +26,9 @@ public sealed class ChunkLayoutParityTests
     // that Submitted 300 creates (row by row) saw chunks [256, 45] while the
     // replica that Replayed the same delta saw one flat chunk [301].
     [Fact]
-    public void BUG_replayed_frame_reproduces_submitted_chunk_layout()
+    public async Task BUG_replayed_frame_reproduces_submitted_chunk_layout()
     {
-        using var host = new World(chunkCapacity: InitialCapacity);
+        using var host = new World(initialArchetypeCapacity: InitialCapacity);
         host.Create(new Blob8K { Value = -1 });
         var stream = new CommandStream(host);
         for (var i = 0; i < FrameCreates; i++)
@@ -36,9 +36,9 @@ public sealed class ChunkLayoutParityTests
             var e = stream.Create();
             stream.Add(e, new Blob8K { Value = i });
         }
-        var delta = stream.SubmitAndSnapshotAsync().GetAwaiter().GetResult();
+        var delta = await stream.SubmitAndSnapshotAsync();
 
-        using var replica = new World(chunkCapacity: InitialCapacity);
+        using var replica = new World(initialArchetypeCapacity: InitialCapacity);
         replica.Create(new Blob8K { Value = -1 });
         new CommandStream(replica).Replay(delta);
 
@@ -49,13 +49,13 @@ public sealed class ChunkLayoutParityTests
     [Fact]
     public void Direct_create_submit_clone_and_load_share_one_chunk_layout()
     {
-        using var direct = new World(chunkCapacity: InitialCapacity);
+        using var direct = new World(initialArchetypeCapacity: InitialCapacity);
         for (var i = 0; i <= FrameCreates; i++)
             direct.Create(new Blob8K { Value = i });
         var expected = Layout(direct);
         Assert.Equal(new[] { 256, 45 }, expected);
 
-        using var submitted = new World(chunkCapacity: InitialCapacity);
+        using var submitted = new World(initialArchetypeCapacity: InitialCapacity);
         var stream = new CommandStream(submitted);
         for (var i = 0; i <= FrameCreates; i++)
         {

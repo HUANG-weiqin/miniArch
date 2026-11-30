@@ -232,7 +232,7 @@ public sealed partial class CommandStream
         var required = _world.EntitySlotCount;
         if (_preflightGenerations.Length < required)
         {
-            var newLength = Math.Max(required, Math.Max(16, _preflightGenerations.Length * 2));
+            var newLength = ArrayGrowth.NextLength(_preflightGenerations.Length, required, 16);
             Array.Resize(ref _preflightGenerations, newLength);
             Array.Resize(ref _preflightPresence, newLength);
         }

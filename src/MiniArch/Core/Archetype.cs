@@ -12,14 +12,18 @@ namespace MiniArch.Core;
 /// <item><b>Non-chunked</b> (small archetype): a single flat
 /// <c>_data</c> buffer + <c>_entities</c> array of at most
 /// <see cref="_segmentCapacity"/> rows. Doubles until the growth target
-/// would exceed one segment, then promotes.</item>
+/// would exceed one segment, then promotes: the flat arrays grow to exactly
+/// one segment and become segment 0, so no row is copied twice.</item>
 /// <item><b>Chunked</b> (large archetype): a <see cref="Segment"/>[] where each
 /// segment owns its own <c>Entities</c>/<c>Data</c> arrays of fixed size
 /// <see cref="_segmentCapacity"/> (target ~2 MB per segment, rounded up to a
 /// power of two so row resolution uses <c>SHR</c>/<c>AND</c> instead of
-/// <c>DIV</c>). Promotion is one-way; <see cref="IsChunked"/> never reverts.
-/// <see cref="ChunkView"/> exposes one segment per chunk to public consumers.</item>
+/// <c>DIV</c>). Promotion is one-way; <see cref="IsChunked"/> never reverts.</item>
 /// </list>
+/// Either way the rows form <see cref="ChunkCount"/> chunks: one per segment,
+/// or the flat arrays as chunk 0. Global row <c>r</c> lives in chunk
+/// <c>r &gt;&gt; shift</c> in both modes, because flat storage never holds more
+/// than one segment of rows. <see cref="ChunkView"/> exposes one chunk per view.
 /// </remarks>
 internal sealed partial class Archetype
 {
@@ -34,12 +38,6 @@ internal sealed partial class Archetype
     // --- Storage (chunked mode) ---
     private Segment[] _segments = null!;
     private int _segmentCount;
-
-    // Cached flat entity view for chunked mode, rebuilt on layout change.
-    private long _flatEntitiesGeneration;
-    private Entity[]? _cachedFlatEntities;
-    private long _cachedFlatEntitiesGeneration = -1;
-    private object? _flatEntityCacheSync;
 
     // Fixed entity capacity per segment (power of two), computed from component sizes once.
     // All segments share the same capacity so column byte offsets are identical.
@@ -72,8 +70,8 @@ internal sealed partial class Archetype
         // Flat storage never holds more than one segment; rows past it promote.
         _capacity = Math.Min(capacity, segCap);
         _entities = new Entity[_capacity];
-        (_columnByteOffsets, var dataBytes) = ComputeColumnLayout(_elementSizes, _capacity);
-        _data = GC.AllocateArray<byte>(dataBytes);
+        _columnByteOffsets = new int[_elementSizes.Length];
+        _data = GC.AllocateArray<byte>(ComputeColumnLayout(_elementSizes, _capacity, _columnByteOffsets));
     }
 
     /// <summary>
@@ -142,7 +140,7 @@ internal sealed partial class Archetype
     private static int ComputeSegmentEntityCapacity(Type[] componentTypes, int[] elementSizes)
     {
         var perEntity = ComputeAlignedPerEntitySize(elementSizes);
-        if (perEntity > ArrayMaxLength)
+        if (perEntity > Array.MaxLength)
             ThrowEntityTooLarge(componentTypes, perEntity);
 
         return ComputeSegmentEntityCapacityForSize(perEntity);
@@ -151,10 +149,10 @@ internal sealed partial class Archetype
     internal static int ComputeSegmentEntityCapacityForSize(int perEntityBytes)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(perEntityBytes);
-        if (perEntityBytes > ArrayMaxLength)
+        if (perEntityBytes > Array.MaxLength)
             throw new InvalidOperationException(
                 $"Component storage requires {perEntityBytes} bytes per entity, " +
-                $"which exceeds the maximum array element count of {ArrayMaxLength}.");
+                $"which exceeds the maximum array element count of {Array.MaxLength}.");
 
         // Empty component list: no per-entity storage constraints, use large segment.
         if (perEntityBytes == 0)
@@ -164,7 +162,7 @@ internal sealed partial class Archetype
         // TargetSegmentBytes rows (one byte per row), far below 2^31.
         var target = BitOperations.RoundUpToPowerOf2(
             (uint)Math.Max(1, TargetSegmentBytes / perEntityBytes));
-        var maxByArray = (uint)(ArrayMaxLength / perEntityBytes);
+        var maxByArray = (uint)(Array.MaxLength / perEntityBytes);
         var safeByArray = 1u << BitOperations.Log2(maxByArray);
         return checked((int)Math.Min(target, safeByArray));
     }
@@ -189,11 +187,11 @@ internal sealed partial class Archetype
         throw new InvalidOperationException(
             $"Component storage exceeds .NET array limit. " +
             $"Archetype signature [{sig}] has per-entity size {perEntity} bytes, " +
-            $"which exceeds the maximum array element count of {ArrayMaxLength}. " +
+            $"which exceeds the maximum array element count of {Array.MaxLength}. " +
             $"Reduce component sizes or split into smaller component types.");
     }
 
-    // A segment stores no row count: see GetSegmentCount.
+    // A segment stores no row count: see GetChunkRowCount.
     internal struct Segment
     {
         public Entity[] Entities;

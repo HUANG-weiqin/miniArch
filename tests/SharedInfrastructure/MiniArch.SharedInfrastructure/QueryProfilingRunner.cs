@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Reflection;
 using MiniArch.Core;
 
 namespace MiniArchBenchmarks;
@@ -186,14 +185,6 @@ public readonly record struct QueryProfilingResult(
 
 public static class QueryProfilingRunner
 {
-    private static readonly ConstructorInfo QueryConstructor = typeof(MiniQueryCache)
-        .GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic)
-        .Single(ctor => ctor.GetParameters().Length == 2);
-
-    private static readonly FieldInfo QueryFilterField = typeof(MiniQueryCache)
-        .GetField("_filter", BindingFlags.Instance | BindingFlags.NonPublic)
-        ?? throw new InvalidOperationException("Unable to find Query._filter.");
-
     public static int RunFromCommandLine(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken cancellationToken)
     {
         if (!QueryProfilingOptions.TryParse(args, out var options, out var error))
@@ -273,13 +264,8 @@ public static class QueryProfilingRunner
             : CloneFreshQuery(template, world);
     }
 
-    private static MiniQueryCache CloneFreshQuery(MiniQueryCache template, MiniWorld world)
-    {
-        var filter = QueryFilterField.GetValue(template)
-            ?? throw new InvalidOperationException("Unable to read Query._filter.");
-
-        return (MiniQueryCache)QueryConstructor.Invoke(new object[] { world, filter });
-    }
+    private static MiniQueryCache CloneFreshQuery(MiniQueryCache template, MiniWorld world) =>
+        new(world, template.Filter);
 
     private static MiniQueryCache BuildQuery(MiniWorld world, QueryProfilingScenario scenario)
     {
@@ -291,7 +277,7 @@ public static class QueryProfilingRunner
 
         return scenario switch
         {
-            QueryProfilingScenario.WithAll => MiniQueryCache.Create(world, in description),
+            QueryProfilingScenario.WithAll => world.GetOrCreateQueryCache(in description),
             QueryProfilingScenario.WithAllWithout => BuildWithoutQuery(world, description),
             QueryProfilingScenario.WithAllAny => BuildAnyQuery(world, description),
             _ => throw new ArgumentOutOfRangeException(nameof(scenario))
@@ -301,13 +287,13 @@ public static class QueryProfilingRunner
     private static MiniQueryCache BuildWithoutQuery(MiniWorld world, QueryDescription description)
     {
         var filtered = description.Without<ExcludedTag>();
-        return MiniQueryCache.Create(world, in filtered);
+        return world.GetOrCreateQueryCache(in filtered);
     }
 
     private static MiniQueryCache BuildAnyQuery(MiniWorld world, QueryDescription description)
     {
         var filtered = description.WithAny<AnyTagA>().WithAny<AnyTagB>();
-        return MiniQueryCache.Create(world, in filtered);
+        return world.GetOrCreateQueryCache(in filtered);
     }
 
     private static int Execute(MiniQueryCache query)
@@ -316,10 +302,14 @@ public static class QueryProfilingRunner
         var archetypes = query.GetArchetypeSpan();
         for (var archetypeIndex = 0; archetypeIndex < archetypes.Length; archetypeIndex++)
         {
-            var entities = archetypes[archetypeIndex].GetEntities();
-            for (var row = 0; row < entities.Length; row++)
+            var archetype = archetypes[archetypeIndex];
+            for (var chunk = 0; chunk < archetype.ChunkCount; chunk++)
             {
-                checksum += entities[row].Id;
+                var entities = archetype.GetChunkEntities(chunk);
+                for (var row = 0; row < entities.Length; row++)
+                {
+                    checksum += entities[row].Id;
+                }
             }
         }
 
@@ -343,10 +333,14 @@ public static class QueryProfilingRunner
         var archetypes = query.GetArchetypeSpan();
         for (var archetypeIndex = 0; archetypeIndex < archetypes.Length; archetypeIndex++)
         {
-            var entities = archetypes[archetypeIndex].GetEntities();
-            for (var row = 0; row < entities.Length; row++)
+            var archetype = archetypes[archetypeIndex];
+            for (var chunk = 0; chunk < archetype.ChunkCount; chunk++)
             {
-                checksum += entities[row].Id;
+                var entities = archetype.GetChunkEntities(chunk);
+                for (var row = 0; row < entities.Length; row++)
+                {
+                    checksum += entities[row].Id;
+                }
             }
         }
 

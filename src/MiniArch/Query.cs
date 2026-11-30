@@ -8,7 +8,7 @@ namespace MiniArch;
 /// Entity-only query facade that supports direct foreach enumeration
 /// and chunk-level batch access.
 ///
-/// <para><b>Iteration order contract</b> (promoted to semantic guarantee):</para>
+/// <para><b>Iteration order contract</b>:</para>
 /// <list type="bullet">
 ///   <item><b>Archetype order</b> — matched archetypes are sorted
 ///   lexicographically by their component type identities. Each signature's
@@ -19,10 +19,10 @@ namespace MiniArch;
 ///   in their physical storage order: new entities are appended to the end;
 ///   entity removal (Destroy / component removal) uses swap-remove (the last
 ///   entity fills the vacated slot), which reorders survivors deterministically.</item>
-///   <item><b>All access paths consistent</b> — <c>foreach</c>,
-///   <see cref="GetChunks"/> → <see cref="ChunkView.GetEntities"/>,
-///   and <c>Advanced.GetArchetypeSpan</c> → <c>archetype.GetEntities</c>
-///   all produce the same entity order.</item>
+///   <item><b>All access paths consistent</b> — <c>foreach</c> and
+///   <see cref="GetChunks"/> → <see cref="ChunkView.GetEntities"/> produce
+///   the same entity order, which is also the order in which
+///   <see cref="World.Destroy(in QueryDescription)"/> frees entities.</item>
 ///   <item><b>Deterministic</b> — given the same world state and sequence of
 ///   structural changes, the iteration order is identical regardless of
 ///   component registrations in other worlds (verified by
@@ -35,9 +35,10 @@ namespace MiniArch;
 /// <see cref="OrderByComponent{T}(Comparison{T})"/>.
 /// </para>
 /// <para>
-/// Entity enumeration and chunk views are unchecked borrows. Do not perform
-/// Create/Destroy/Clear/Add/Remove/RestoreState until enumeration and all derived
-/// spans have ended. Violating this contract can invalidate cached rows and counts.
+/// Entity enumeration and chunk views are unchecked borrows. Do not perform a
+/// structural change (Create, Clone(Entity), Destroy, Add, Remove, CommandStream
+/// Submit/Replay) or RestoreState until enumeration and all derived spans have
+/// ended. Violating this contract can invalidate cached rows and counts.
 /// </para>
 /// </summary>
 public readonly struct Query
@@ -50,70 +51,40 @@ public readonly struct Query
     }
 
     /// <summary>
-    /// Gets the underlying advanced query.
-    /// </summary>
-    internal MiniArch.Core.QueryCache Advanced => _query;
-
-    /// <summary>
     /// Returns the struct enumerator used by foreach.
     /// </summary>
     public QueryEnumerator GetEnumerator() => new(_query);
 
     /// <summary>
-    /// Returns entities sorted by <see cref="Entity.Id"/> using an internally pooled buffer.
+    /// Returns entities sorted by <see cref="Entity.Id"/>. The sorted array is
+    /// cached on the query and reused while the matched entity set is unchanged;
+    /// a cache miss allocates a new array. Every enumeration scans the matched
+    /// entities to check the cache.
     /// </summary>
     public OrderedEntityQuery OrderByEntityId() => new OrderedEntityQuery(_query, descending: false);
 
     /// <summary>
     /// Returns entities sorted by <see cref="Entity.Id"/> in descending order.
+    /// Shares the sorted-array cache of <see cref="OrderByEntityId"/>.
     /// </summary>
     public OrderedEntityQuery OrderByEntityIdDescending() => new OrderedEntityQuery(_query, descending: true);
 
     /// <summary>
-    /// Returns entities sorted by component <typeparamref name="T"/>.
-    /// Reads all T values in a single linear scan for cache-friendly sorting.
+    /// Returns entities sorted by component <typeparamref name="T"/> with
+    /// <paramref name="comparison"/>; entities with equal keys are ordered by
+    /// <see cref="Entity.Id"/>. For descending keys reverse the comparison,
+    /// <c>(a, b) =&gt; comparison(b, a)</c>. Each enumeration reads the values
+    /// into a pooled buffer and sorts it.
     /// </summary>
     public OrderedComponentQuery<T> OrderByComponent<T>(Comparison<T> comparison)
         where T : unmanaged
     {
         ArgumentNullException.ThrowIfNull(comparison);
-        return new OrderedComponentQuery<T>(_query, comparison, descending: false);
-    }
-
-    /// <summary>
-    /// Returns entities sorted by component <typeparamref name="T"/> in descending order.
-    /// </summary>
-    public OrderedComponentQuery<T> OrderByComponentDescending<T>(Comparison<T> comparison)
-        where T : unmanaged
-    {
-        ArgumentNullException.ThrowIfNull(comparison);
-        return new OrderedComponentQuery<T>(_query, comparison, descending: true);
-    }
-
-    /// <summary>
-    /// Returns entities sorted by component <typeparamref name="T"/>
-    /// using a reusable <see cref="IComparer{T}"/>.
-    /// </summary>
-    public OrderedComponentQuery<T> OrderByComponent<T>(IComparer<T> comparer)
-        where T : unmanaged
-    {
-        ArgumentNullException.ThrowIfNull(comparer);
-        return new OrderedComponentQuery<T>(_query, comparer.Compare, descending: false);
-    }
-
-    /// <summary>
-    /// Returns entities sorted by component <typeparamref name="T"/> in descending order
-    /// using a reusable <see cref="IComparer{T}"/>.
-    /// </summary>
-    public OrderedComponentQuery<T> OrderByComponentDescending<T>(IComparer<T> comparer)
-        where T : unmanaged
-    {
-        ArgumentNullException.ThrowIfNull(comparer);
-        return new OrderedComponentQuery<T>(_query, comparer.Compare, descending: true);
+        return new OrderedComponentQuery<T>(_query, ComponentSortEntry<T>.Order(comparison));
     }
 
     // ================================================================
-    //  Batch / chunk-level API (replaces .Advanced access)
+    //  Batch / chunk-level API
     // ================================================================
 
     /// <summary>
@@ -124,11 +95,6 @@ public readonly struct Query
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ReadOnlySpan<ChunkView> GetChunks() => _query.GetChunkViewSpan();
-
-    /// <summary>
-    /// Gets the refresh count (diagnostic).
-    /// </summary>
-    public int RefreshCount => _query.RefreshCount;
 
     // ================================================================
     //  Chunk-level iteration (sequential + parallel)
@@ -262,7 +228,7 @@ public interface IChunkForEach
     /// <summary>
     /// Processes one matched chunk, or a row range of it under
     /// <see cref="Query.ForEachChunkParallel{TForEach}(TForEach)"/>. Reads/writes happen via
-    /// <see cref="ChunkView.GetSpan{T}"/> / <see cref="ChunkView.UnsafeGetComponentSpanAt{T}"/>.
+    /// <see cref="ChunkView.GetSpan{T}"/> / <see cref="ChunkView.TryGetSpan{T}"/>.
     /// </summary>
     void OnChunk(ChunkView chunk);
 }
@@ -275,9 +241,10 @@ public struct QueryEnumerator
     private readonly MiniArch.Core.Archetype[] _archetypes;
     private readonly int _archetypeCount;
     private int _archetypeIndex;
+    private int _chunkIndex;
     private int _rowIndex;
-    private Entity[]? _entities;
-    private int _count;
+    private Entity[]? _entities; // entity array of the current chunk
+    private int _count;          // live rows of the current chunk
     private Entity _current;
 
     internal QueryEnumerator(MiniArch.Core.QueryCache query)
@@ -285,6 +252,7 @@ public struct QueryEnumerator
         _archetypes = query.GetArchetypeArray(out var archetypeCount);
         _archetypeCount = archetypeCount;
         _archetypeIndex = -1;
+        _chunkIndex = 0;
         _rowIndex = -1;
         _entities = null;
         _count = 0;
@@ -301,34 +269,41 @@ public struct QueryEnumerator
     /// </summary>
     public bool MoveNext()
     {
+        _rowIndex++;
+        if (_rowIndex < _count)
+        {
+            _current = _entities![_rowIndex];
+            return true;
+        }
+
+        return MoveNextChunk();
+    }
+
+    // Moves to the first row of the next non-empty chunk, across archetypes.
+    private bool MoveNextChunk()
+    {
         while (true)
         {
             if (_entities is not null)
-            {
-                _rowIndex++;
-                if (_rowIndex < _count)
-                {
-                    _current = _entities[_rowIndex];
-                    return true;
-                }
-            }
-
-            _archetypeIndex++;
-            if (_archetypeIndex >= _archetypeCount)
-            {
+                _chunkIndex++;
+            else if (++_archetypeIndex >= _archetypeCount)
                 return false;
-            }
 
             var archetype = _archetypes[_archetypeIndex];
-            if (archetype.EntityCount == 0)
+            var rows = _chunkIndex < archetype.ChunkCount ? archetype.GetChunkRowCount(_chunkIndex) : 0;
+            if (rows == 0)
             {
+                // Rows fill chunks front to back: the archetype has no more rows.
                 _entities = null;
+                _chunkIndex = 0;
                 continue;
             }
 
-            _entities = archetype.GetEntityStorageUnsafe();
-            _count = archetype.EntityCount;
-            _rowIndex = -1;
+            _entities = archetype.GetChunk(_chunkIndex).Entities;
+            _count = rows;
+            _rowIndex = 0;
+            _current = _entities[0];
+            return true;
         }
     }
 }
@@ -355,9 +330,8 @@ public readonly struct OrderedEntityQuery
 
 /// <summary>
 /// Struct enumerator over entities sorted by <see cref="Entity.Id"/>.
-/// Uses fingerprint-based sort cache on the QueryCache:
-///   - count pre-check (fast-fail for structural changes)
-///   - salted SplitMix64 fingerprint for identity changes
+/// Uses the sorted-array cache on the QueryCache, validated by the matched
+/// entity count and a salted SplitMix64 fingerprint of the matched entities:
 ///   - hit: returns cached sorted array, no allocation
 ///   - miss: materialize + sort + cache
 /// Cache stores ascending; descending iterates in reverse.
@@ -440,12 +414,12 @@ public struct OrderedEntityEnumerator : IDisposable
             return;
 
         // ── Try fingerprint cache ──
-        if (_query.TryGetEntityIdSortCache(archetypes, archetypeCount, count,
-                out var cachedEntities, out var cachedCount))
+        var fingerprint = _query.ComputeFingerprint(archetypes, archetypeCount);
+        if (_query.TryGetEntityIdSortCache(count, fingerprint, out var cachedEntities))
         {
             _entities = cachedEntities;
-            _count = cachedCount;
-            _index = _descending ? cachedCount : -1;
+            _count = count;
+            _index = _descending ? count : -1;
             return;
         }
 
@@ -458,16 +432,18 @@ public struct OrderedEntityEnumerator : IDisposable
         for (var i = 0; i < archetypeCount; i++)
         {
             var archetype = archetypes[i];
-            var storage = archetype.GetEntityStorageUnsafe();
-            var rowCount = archetype.EntityCount;
-            Array.Copy(storage, 0, entities, entityIndex, rowCount);
-            entityIndex += rowCount;
+            for (var chunk = 0; chunk < archetype.ChunkCount; chunk++)
+            {
+                var chunkEntities = archetype.GetChunkEntities(chunk);
+                chunkEntities.CopyTo(entities.AsSpan(entityIndex));
+                entityIndex += chunkEntities.Length;
+            }
         }
 
         Array.Sort(entities, 0, count);
 
         // Store ascending in cache (descending handled by MoveNext direction)
-        _query.SetEntityIdSortCache(archetypes, archetypeCount, count, entities);
+        _query.SetEntityIdSortCache(fingerprint, entities);
 
         _index = _descending ? count : -1;
     }
@@ -475,26 +451,24 @@ public struct OrderedEntityEnumerator : IDisposable
 
 /// <summary>
 /// Entity query facade that sorts matching entities by component <typeparamref name="T"/>.
-/// Internally batch-reads all T values in a single linear scan per archetype,
-/// then sorts using the provided comparison.
+/// Internally batch-reads all T values in a single linear scan per chunk,
+/// then sorts by the provided comparison, breaking ties by <see cref="Entity.Id"/>.
 /// </summary>
 public readonly struct OrderedComponentQuery<T> where T : unmanaged
 {
     private readonly MiniArch.Core.QueryCache _query;
-    private readonly Comparison<T> _comparison;
-    private readonly bool _descending;
+    private readonly Comparison<ComponentSortEntry<T>> _order;
 
-    internal OrderedComponentQuery(MiniArch.Core.QueryCache query, Comparison<T> comparison, bool descending)
+    internal OrderedComponentQuery(MiniArch.Core.QueryCache query, Comparison<ComponentSortEntry<T>> order)
     {
         _query = query;
-        _comparison = comparison;
-        _descending = descending;
+        _order = order;
     }
 
     /// <summary>
     /// Returns the struct enumerator used by foreach.
     /// </summary>
-    public OrderedComponentEnumerator<T> GetEnumerator() => new(_query, _comparison, _descending);
+    public OrderedComponentEnumerator<T> GetEnumerator() => new(_query, _order);
 }
 
 /// <summary>
@@ -503,22 +477,18 @@ public readonly struct OrderedComponentQuery<T> where T : unmanaged
 public struct OrderedComponentEnumerator<T> : IDisposable where T : unmanaged
 {
     private readonly MiniArch.Core.QueryCache _query;
-    private readonly Comparison<T> _comparison;
-    private readonly bool _descending;
-    private Entity[]? _entities;
-    private T[]? _values;
+    private readonly Comparison<ComponentSortEntry<T>> _order;
+    private ComponentSortEntry<T>[]? _entries;
     private int _count;
     private int _index;
     private bool _initialized;
     private Entity _current;
 
-    internal OrderedComponentEnumerator(MiniArch.Core.QueryCache query, Comparison<T> comparison, bool descending)
+    internal OrderedComponentEnumerator(MiniArch.Core.QueryCache query, Comparison<ComponentSortEntry<T>> order)
     {
         _query = query;
-        _comparison = comparison;
-        _descending = descending;
-        _entities = null;
-        _values = null;
+        _order = order;
+        _entries = null;
         _count = 0;
         _index = -1;
         _initialized = false;
@@ -542,27 +512,21 @@ public struct OrderedComponentEnumerator<T> : IDisposable where T : unmanaged
         if (_index >= _count)
             return false;
 
-        _current = _entities![_index];
+        _current = _entries![_index].Entity;
         return true;
     }
 
     /// <summary>
-    /// Returns the rented sort buffers.
+    /// Returns the rented sort buffer.
     /// </summary>
     public void Dispose()
     {
-        var entities = _entities;
-        var values = _values;
-        if (entities is not null)
+        var entries = _entries;
+        if (entries is not null)
         {
-            _entities = null;
+            _entries = null;
             _count = 0;
-            ArrayPool<Entity>.Shared.Return(entities);
-        }
-        if (values is not null)
-        {
-            _values = null;
-            ArrayPool<T>.Shared.Return(values);
+            ArrayPool<ComponentSortEntry<T>>.Shared.Return(entries);
         }
     }
 
@@ -591,72 +555,49 @@ public struct OrderedComponentEnumerator<T> : IDisposable where T : unmanaged
             }
         }
 
-        var entities = ArrayPool<Entity>.Shared.Rent(count);
-        var values = ArrayPool<T>.Shared.Rent(count);
-        _entities = entities;
-        _values = values;
+        var entries = ArrayPool<ComponentSortEntry<T>>.Shared.Rent(count);
+        _entries = entries;
         _count = count;
 
         var index = 0;
         for (var i = 0; i < archetypeCount; i++)
         {
             var archetype = archetypes[i];
-            var rowCount = archetype.EntityCount;
-            if (rowCount == 0)
-                continue;
-
-            var entitySpan = archetype.GetEntityStorageUnsafe();
-            entitySpan.AsSpan(0, rowCount).CopyTo(entities.AsSpan(index));
-
-            var columnIndex = archetype.GetComponentIndex(componentType);
-            var valueIndex = index;
-            foreach (var chunk in archetype.AsChunkViews())
+            var columnIndex = archetype.GetComponentIndexFast(componentType);
+            for (var chunk = 0; chunk < archetype.ChunkCount; chunk++)
             {
-                var componentSpan = chunk.UnsafeGetComponentSpanAt<T>(columnIndex);
-                componentSpan.CopyTo(values.AsSpan(valueIndex));
-                valueIndex += componentSpan.Length;
+                var entities = archetype.GetChunkEntities(chunk);
+                var values = archetype.GetChunkComponentSpan<T>(chunk, columnIndex);
+                for (var row = 0; row < entities.Length; row++)
+                    entries[index++] = new ComponentSortEntry<T>(values[row], entities[row]);
             }
-
-            index += rowCount;
         }
 
-        // Sort values as keys, rearranging entities accordingly.
-        var comparison = _comparison; // local copy avoids CS1673 in struct
-        var comparer = ComparisonCache<T>.Acquire(comparison, _descending);
-        Array.Sort(values, entities, 0, count, comparer);
+        entries.AsSpan(0, count).Sort(_order);
     }
 }
 
-/// <summary>
-/// Factory for <see cref="IComparer{T}"/> wrappers around <see cref="Comparison{T}"/>.
-/// Returns a new immutable <see cref="ComparisonComparer"/> per call — the allocation
-/// is negligible compared to the O(n log n) sort and the pooled arrays it rents.
-/// Previously used a <c>[ThreadStatic]</c> cache with mutable fields, but the
-/// mutable-reuse pattern broke the <see cref="IComparer{T}"/> immutability contract
-/// and risked corruption under same-thread reentrant sorting (outer sort callback
-/// triggering an inner sort that overwrites the shared comparer's state).
-/// </summary>
-internal static class ComparisonCache<T>
+/// <summary>One entity and its sort key, as sorted by <see cref="Query.OrderByComponent{T}(Comparison{T})"/>.</summary>
+internal readonly struct ComponentSortEntry<T>(T value, Entity entity) where T : unmanaged
 {
-    internal static IComparer<T> Acquire(Comparison<T> comparison, bool descending)
-    {
-        return new ComparisonComparer(comparison, descending);
-    }
+    public readonly T Value = value;
+    public readonly Entity Entity = entity;
 
-    private sealed class ComparisonComparer : IComparer<T>
-    {
-        private readonly Comparison<T> _comparison;
-        private readonly bool _descending;
-
-        public ComparisonComparer(Comparison<T> comparison, bool descending)
+    /// <summary>
+    /// The order of <see cref="Query.OrderByComponent{T}(Comparison{T})"/>: the
+    /// caller's comparison of component values, then <see cref="Entity.Id"/>.
+    /// Ids are unique among live entities, so the order is total and does not
+    /// depend on storage history or on the sort algorithm. The delegate is
+    /// immutable, so concurrent and nested enumerations share it.
+    /// </summary>
+    /// <remarks>
+    /// A <see cref="Comparison{T}"/> rather than an <see cref="IComparer{T}"/>:
+    /// sorting with a comparer wraps it in a new delegate on every sort.
+    /// </remarks>
+    public static Comparison<ComponentSortEntry<T>> Order(Comparison<T> comparison) =>
+        (x, y) =>
         {
-            _comparison = comparison;
-            _descending = descending;
-        }
-
-        public int Compare(T? x, T? y)
-        {
-            return _descending ? _comparison(y!, x!) : _comparison(x!, y!);
-        }
-    }
+            var order = comparison(x.Value, y.Value);
+            return order != 0 ? order : x.Entity.Id.CompareTo(y.Entity.Id);
+        };
 }

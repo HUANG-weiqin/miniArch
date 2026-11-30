@@ -158,7 +158,7 @@ public static class WorldSnapshot
 
         WriteInt32(ref sink, Magic);
         WriteInt32(ref sink, FormatVersion);
-        WriteInt32(ref sink, world.ChunkCapacity);
+        WriteInt32(ref sink, world.InitialArchetypeCapacity);
         WriteInt32(ref sink, world.EntitySlotCount);
         WriteInt32(ref sink, layout.Schemas.Length);
         WriteInt32(ref sink, layout.Archetypes.Length);
@@ -310,12 +310,12 @@ public static class WorldSnapshot
         var reader = new SnapshotReader(payload);
         reader.Skip(2 * sizeof(int), "snapshot header");
 
-        var chunkCapacity = reader.ReadInt32("chunk capacity");
+        var initialArchetypeCapacity = reader.ReadInt32("initial archetype capacity");
         var slotCount = reader.ReadInt32("entity slot count");
         var schemaCount = reader.ReadInt32("schema count");
         var archetypeCount = reader.ReadInt32("archetype count");
         var hierarchyCount = reader.ReadInt32("hierarchy count");
-        ValidateHeaderCounts(chunkCapacity, slotCount, schemaCount, archetypeCount, hierarchyCount);
+        ValidateHeaderCounts(initialArchetypeCapacity, slotCount, schemaCount, archetypeCount, hierarchyCount);
 
         var slotBytes = checked((long)slotCount * sizeof(int));
         if (slotBytes > reader.Remaining)
@@ -409,18 +409,18 @@ public static class WorldSnapshot
         if (reader.Remaining != 0)
             throw new InvalidDataException($"WorldSnapshot has {reader.Remaining} unexpected trailing byte(s).");
 
-        return new ValidatedSnapshot(chunkCapacity, slotCount, schemas);
+        return new ValidatedSnapshot(initialArchetypeCapacity, slotCount, schemas);
     }
 
     private static void ValidateHeaderCounts(
-        int chunkCapacity,
+        int initialArchetypeCapacity,
         int slotCount,
         int schemaCount,
         int archetypeCount,
         int hierarchyCount)
     {
-        if (chunkCapacity <= 0 || chunkCapacity > World.MaxChunkCapacity)
-            throw new InvalidDataException($"Snapshot chunk capacity ({chunkCapacity}) is out of range [1, {World.MaxChunkCapacity}].");
+        if (initialArchetypeCapacity <= 0 || initialArchetypeCapacity > World.MaxInitialArchetypeCapacity)
+            throw new InvalidDataException($"Snapshot initial archetype capacity ({initialArchetypeCapacity}) is out of range [1, {World.MaxInitialArchetypeCapacity}].");
         if (slotCount < 0 || slotCount > MaxReasonableSlots)
             throw new InvalidDataException($"Snapshot entity slot count ({slotCount}) is out of range [0, {MaxReasonableSlots}].");
         if (schemaCount < 0 || schemaCount > MaxReasonableSchemas)
@@ -494,7 +494,7 @@ public static class WorldSnapshot
     {
         var reader = new SnapshotReader(payload);
         reader.Skip(2 * sizeof(int), "snapshot header");
-        _ = reader.ReadInt32("chunk capacity");
+        _ = reader.ReadInt32("initial archetype capacity");
         _ = reader.ReadInt32("entity slot count");
         var schemaCount = reader.ReadInt32("schema count");
         var archetypeCount = reader.ReadInt32("archetype count");
@@ -516,7 +516,7 @@ public static class WorldSnapshot
         World? world = null;
         try
         {
-            world = new World(validated.ChunkCapacity, entityCapacity: 0);
+            world = new World(validated.InitialArchetypeCapacity, entityCapacity: 0);
             world.InitializeSnapshotSlots(validated.SlotCount);
             for (var index = 0; index < slotVersions.Length; index++)
                 world.SetSnapshotEntityVersion(index, slotVersions[index]);
@@ -1307,7 +1307,7 @@ public static class WorldSnapshot
     private sealed record CanonicalColumn(SchemaEntry Schema, int RuntimeColumnIndex);
     private sealed record CanonicalArchetype(Archetype Archetype, CanonicalColumn[] Columns, int[] SortedRows);
     private sealed record CanonicalLayout(SchemaEntry[] Schemas, CanonicalArchetype[] Archetypes);
-    private sealed record ValidatedSnapshot(int ChunkCapacity, int SlotCount, SchemaEntry[] Schemas);
+    private sealed record ValidatedSnapshot(int InitialArchetypeCapacity, int SlotCount, SchemaEntry[] Schemas);
     private sealed record PlanLookup(ComponentPlan? Plan, ExceptionDispatchInfo? Error);
     private sealed record TypeDefinition(byte[] ShapeBytes, int WireWidth, int NativeSize, LeafOp[] Leaves);
     private readonly record struct LeafOp(int ManagedOffset, PrimitiveKind Kind);

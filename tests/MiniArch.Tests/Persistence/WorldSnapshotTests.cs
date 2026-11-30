@@ -127,7 +127,7 @@ public sealed class WorldSnapshotTests
         var wire = Convert.FromBase64String("AQEBAgEBAQECAwECAAECAQMCAQA=");
         var expected = Convert.FromBase64String(
             "Q1JBTQUAAAAIAAAAAgAAAAAAAAABAAAAAAAAAAIAAAABAAAAAAAAAAIAAAAAAAAAAQAAAAAAAAAZ/hEo");
-        using var world = new World(chunkCapacity: 8);
+        using var world = new World(initialArchetypeCapacity: 8);
 
         new CommandStream(world).Replay(TestDelta.FromWire(wire));
 
@@ -138,7 +138,7 @@ public sealed class WorldSnapshotTests
     [Fact]
     public void Unmanaged_world_can_round_trip_preserving_entity_metadata_values_and_archetype_membership()
     {
-        var world = new World(chunkCapacity: 2);
+        var world = new World(initialArchetypeCapacity: 2);
 
         var first = world.CreateEmpty();
         var second = world.CreateEmpty();
@@ -178,7 +178,7 @@ public sealed class WorldSnapshotTests
     [Fact]
     public void Snapshot_round_trip_preserves_multiple_archetypes_and_multiple_chunks()
     {
-        var world = new World(chunkCapacity: 2);
+        var world = new World(initialArchetypeCapacity: 2);
 
         var positionOnly = new Entity[3];
         var moving = new Entity[3];
@@ -801,7 +801,7 @@ public sealed class WorldSnapshotTests
         // so TryResolvePlaceholder doesn't return entities from the
         // rolled-back frame.
 
-        var world = new World(chunkCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4);
         // Create a baseline entity so the world isn't empty.
         world.Create(new Position(0, 0));
 
@@ -892,7 +892,7 @@ public sealed class WorldSnapshotTests
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
         arch.AddSegmentForTesting();
-        Assert.True(arch.SegmentCount >= 2, $"expected >=2 segments, got {arch.SegmentCount}");
+        Assert.True(arch.ChunkCount >= 2, $"expected >=2 segments, got {arch.ChunkCount}");
 
         var checksumPre = world.Checksum();
         var snapshot = world.CaptureState();
@@ -922,7 +922,7 @@ public sealed class WorldSnapshotTests
         Assert.Equal(EntityCount, world.EntityCount);
 
         // The archetype is still chunked with the same segment layout after restore.
-        Assert.True(arch.SegmentCount >= 2);
+        Assert.True(arch.ChunkCount >= 2);
     }
 
     [Fact]
@@ -940,7 +940,7 @@ public sealed class WorldSnapshotTests
         var arch = info.Archetype!;
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
-        var segmentsAtCapture = arch.SegmentCount;
+        var segmentsAtCapture = arch.ChunkCount;
 
         var snapshot = world.CaptureState();
 
@@ -949,8 +949,8 @@ public sealed class WorldSnapshotTests
         const int PredictedCount = 5000;
         var predicted = new Entity[PredictedCount];
         for (var i = 0; i < predicted.Length; i++)
-            predicted[i] = world.Create(new BigPayload(2));        Assert.True(arch.SegmentCount > segmentsAtCapture,
-            $"prediction should have grown segments from {segmentsAtCapture}, got {arch.SegmentCount}");
+            predicted[i] = world.Create(new BigPayload(2));        Assert.True(arch.ChunkCount > segmentsAtCapture,
+            $"prediction should have grown segments from {segmentsAtCapture}, got {arch.ChunkCount}");
 
         world.RestoreState(snapshot);
 
@@ -1005,7 +1005,7 @@ public sealed class WorldSnapshotTests
     [Fact]
     public void Save_load_round_trip_with_explicitly_chunked_archetype()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
 
         var originalEntities = new Entity[50];
         for (var i = 0; i < 50; i++)
@@ -1430,7 +1430,7 @@ public sealed class WorldSnapshotTests
         for (var i = 1; i < segmentCapacity * 3; i++)
             entities.Add(world.Create(new BigPayload(i), new Health(i)));
         Assert.True(archetype.IsChunked);
-        Assert.True(archetype.SegmentCount >= 3);
+        Assert.True(archetype.ChunkCount >= 3);
 
         var liveCount = segmentCapacity + 37;
         world.Destroy(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(entities)[liveCount..]);
@@ -1747,7 +1747,7 @@ public sealed class WorldSnapshotTests
             }
         }
 
-        using var world = new World(chunkCapacity: 2);
+        using var world = new World(initialArchetypeCapacity: 2);
         world.Create(new RegistrationOrderA(10), new RegistrationOrderB(20));
         world.Create(new RegistrationOrderA(30));
         var recycled = world.Create(new RegistrationOrderB(40));
@@ -1954,7 +1954,7 @@ public sealed class WorldSnapshotTests
         Assert.Equal(new BigPayload(1), GetComponent<BigPayload>(world, bp));
     }
 
-    // BUG REPROOF: Non-chunked archetype with small chunkCapacity undergoes
+    // BUG REPROOF: Non-chunked archetype with small initial capacity undergoes
     // EnsureCapacity doubling between Capture and Restore, changing column
     // byte offsets. CopyDataFrom copies old-layout backup data into the
     // new-layout _data buffer at the wrong offsets. The real scenario:
@@ -1963,8 +1963,8 @@ public sealed class WorldSnapshotTests
     [Fact]
     public void BUG_nonchunked_restore_after_capacity_doubling_does_not_restore_modified_column()
     {
-        // Use small chunkCapacity so EntityCount quickly triggers doubling.
-        var world = new World(chunkCapacity: 4);
+        // Use a small initial archetype capacity so EntityCount quickly triggers doubling.
+        var world = new World(initialArchetypeCapacity: 4);
 
         var e1 = world.Create(new Position(10, 20), new Velocity(1, 2));
         var snap = world.CaptureState();
@@ -2345,11 +2345,11 @@ public sealed class WorldSnapshotTests
     [Theory]
     [InlineData(0)]
     [InlineData(int.MaxValue)]
-    public void Snapshot_load_rejects_invalid_chunk_capacity(int chunkCapacity)
+    public void Snapshot_load_rejects_invalid_initial_archetype_capacity(int initialArchetypeCapacity)
     {
         using var world = new World();
         var data = SaveToBytes(world);
-        WriteInt32(data, 8, chunkCapacity);
+        WriteInt32(data, 8, initialArchetypeCapacity);
         RewriteCrc(data);
 
         _ = Assert.Throws<InvalidDataException>(

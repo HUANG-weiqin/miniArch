@@ -1,3 +1,5 @@
+using MiniArch.Core;
+
 namespace MiniArch;
 
 /// <summary>
@@ -84,8 +86,7 @@ public sealed class ChangeWatch<TComponent, TValue, THandler>
                 {
                     var entity = entities[i];
                     var value = _handler.Project(in components[i]);
-                    if ((uint)entity.Id >= (uint)_oldValues.Length)
-                        Array.Resize(ref _oldValues, Math.Max(entity.Id + 1, _oldValues.Length * 2));
+                    ArrayGrowth.EnsureLength(ref _oldValues, entity.Id + 1, 0);
                     _oldValues[entity.Id] = value;
                     _baseline.Add(entity);
                 }
@@ -129,8 +130,7 @@ public sealed class ChangeWatch<TComponent, TValue, THandler>
                     if (oldValue.Equals(newValue))
                         continue;
 
-                    if (count == _buffer.Length)
-                        Array.Resize(ref _buffer, Math.Max(count + 1, _buffer.Length * 2));
+                    ArrayGrowth.EnsureLength(ref _buffer, count + 1, 0);
                     _buffer[count++] = new Change { Entity = entity, OldValue = oldValue, NewValue = newValue };
                 }
             }

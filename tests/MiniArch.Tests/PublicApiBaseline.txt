@@ -13,8 +13,7 @@ delegate: MiniArch.ChunkAction : System.MulticastDelegate [System.Runtime.Serial
 struct: MiniArch.ChunkView
   Method: GetEntities() -> System.ReadOnlySpan<MiniArch.Entity>
   Method: GetSpan() -> System.Span<T> where T : struct, System.ValueType
-  Method: TryGetComponentIndex(out System.Int32& columnIndex) -> System.Boolean where T : struct, System.ValueType
-  Method: UnsafeGetComponentSpanAt(System.Int32 columnIndex) -> System.Span<T> where T : struct, System.ValueType
+  Method: TryGetSpan(out System.Span<T>& span) -> System.Boolean where T : struct, System.ValueType
   Property: Count -> System.Int32 [get; ]
 class: MiniArch.ComponentBucketQuery`1 where TComponent : struct, System.ValueType, System.IEquatable<TComponent>
   Method: ContainsKey(TComponent key) -> System.Boolean
@@ -195,13 +194,9 @@ struct: MiniArch.Query
   Method: ForEachChunkParallel(TForEach forEach) -> System.Void where TForEach : struct, MiniArch.IChunkForEach, System.ValueType
   Method: GetChunks() -> System.ReadOnlySpan<MiniArch.ChunkView>
   Method: GetEnumerator() -> MiniArch.QueryEnumerator
-  Method: OrderByComponent(System.Collections.Generic.IComparer<T> comparer) -> MiniArch.OrderedComponentQuery<T> where T : struct, System.ValueType
   Method: OrderByComponent(System.Comparison<T> comparison) -> MiniArch.OrderedComponentQuery<T> where T : struct, System.ValueType
-  Method: OrderByComponentDescending(System.Collections.Generic.IComparer<T> comparer) -> MiniArch.OrderedComponentQuery<T> where T : struct, System.ValueType
-  Method: OrderByComponentDescending(System.Comparison<T> comparison) -> MiniArch.OrderedComponentQuery<T> where T : struct, System.ValueType
   Method: OrderByEntityId() -> MiniArch.OrderedEntityQuery
   Method: OrderByEntityIdDescending() -> MiniArch.OrderedEntityQuery
-  Property: RefreshCount -> System.Int32 [get; ]
 struct: MiniArch.QueryDescription
   Method: Equals(MiniArch.QueryDescription other) -> System.Boolean
   Method: Equals(System.Object obj) -> System.Boolean
@@ -210,10 +205,6 @@ struct: MiniArch.QueryDescription
   Method: With() -> MiniArch.QueryDescription where T : struct, System.ValueType
   Method: WithAny() -> MiniArch.QueryDescription where T : struct, System.ValueType
   Method: Without() -> MiniArch.QueryDescription where T : struct, System.ValueType
-  Property: AnyTypes -> System.Collections.Generic.IReadOnlyList<System.Type> [get; ]
-  Property: ExcludedTypes -> System.Collections.Generic.IReadOnlyList<System.Type> [get; ]
-  Property: IsExact -> System.Boolean [get; ]
-  Property: RequiredTypes -> System.Collections.Generic.IReadOnlyList<System.Type> [get; ]
   Operator: op_Equality(MiniArch.QueryDescription, MiniArch.QueryDescription) -> System.Boolean
   Operator: op_Inequality(MiniArch.QueryDescription, MiniArch.QueryDescription) -> System.Boolean
 struct: MiniArch.QueryEnumerator

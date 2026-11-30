@@ -11,7 +11,7 @@ public sealed partial class World
     public Query Query(in QueryDescription description)
     {
         AssertNotDisposed();
-        return new Query(GetAdvancedQuery(in description));
+        return new Query(GetOrCreateQueryCache(in description));
     }
 
     /// <summary>
@@ -59,7 +59,7 @@ public sealed partial class World
         return found;
     }
 
-    internal MiniArch.Core.QueryCache GetAdvancedQuery(in QueryDescription description)
+    internal MiniArch.Core.QueryCache GetOrCreateQueryCache(in QueryDescription description)
     {
         while (true)
         {

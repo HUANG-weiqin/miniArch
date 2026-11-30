@@ -159,14 +159,15 @@ internal sealed class WorldStateSnapshotPayload
     /// <summary>
     /// Returns <paramref name="buffer"/> when it holds at least
     /// <paramref name="required"/> elements; otherwise a new array of at least
-    /// twice its length. Old contents are dropped, not copied: every caller
-    /// overwrites the used range. Doubling keeps a pooled buffer from being
-    /// reallocated on every capture while the world slowly grows.
+    /// twice its length (<see cref="ArrayGrowth.NextLength"/>). Old contents are
+    /// dropped, not copied: every caller overwrites the used range. Doubling
+    /// keeps a pooled buffer from being reallocated on every capture while the
+    /// world slowly grows.
     /// </summary>
     internal static T[] GrowDiscarding<T>(T[]? buffer, int required) =>
         buffer is not null && buffer.Length >= required
             ? buffer
-            : new T[Math.Max(required, (int)Math.Min(2L * (buffer?.Length ?? 0), Array.MaxLength))];
+            : new T[ArrayGrowth.NextLength(buffer?.Length ?? 0, required, 0)];
 }
 
 /// <summary>

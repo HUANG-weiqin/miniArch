@@ -202,7 +202,7 @@ public sealed class ParallelQueryTests
     [Fact]
     public void ForEachChunkParallel_handles_chunked_mode_multiple_segments()
     {
-        var world = new World(chunkCapacity: 4, entityCapacity: 4);
+        var world = new World(initialArchetypeCapacity: 4, entityCapacity: 4);
         var first = world.Create(new Position(1, 1));
         Assert.True(world.TryGetLocation(first, out var info));
         var arch = info.Archetype!;

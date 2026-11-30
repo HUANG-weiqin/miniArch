@@ -390,16 +390,8 @@ public sealed partial class CommandStream
     {
         if (entityId < _frozen.PendingBatch.Length) return;
 
-        // Max reasonable size: .NET array limit is ~2.14B elements; cap growth
-        // below that to prevent overflow-induced infinite loop.
-        const int maxPendingBatch = 0x40000000; // ~1B entries
-        var newLen = _frozen.PendingBatch.Length == 0 ? 64 : _frozen.PendingBatch.Length;
-        while (newLen <= entityId)
-        {
-            if (newLen > maxPendingBatch / 2) { newLen = maxPendingBatch; break; }
-            newLen *= 2;
-        }
-        var next = new int[newLen];
+        // New slots start unmapped (-1), so grow by hand instead of Array.Resize.
+        var next = new int[ArrayGrowth.NextLength(_frozen.PendingBatch.Length, entityId + 1, 64)];
         Array.Fill(next, -1);
         if (_frozen.PendingBatch.Length > 0)
             Array.Copy(_frozen.PendingBatch, next, _frozen.PendingBatch.Length);
@@ -524,9 +516,7 @@ public sealed partial class CommandStream
     {
         if (_batchBufLen > int.MaxValue - size)
             ThrowBufferOverflow();
-        if (_batchBufLen + size > _frozen.BatchBuf.Length)
-            Array.Resize(ref _frozen.BatchBuf, Math.Max(_batchBufLen + size,
-                Math.Min(_frozen.BatchBuf.Length == 0 ? 4096 : _frozen.BatchBuf.Length * 2, 0x7FFFFFC7)));
+        ArrayGrowth.EnsureLength(ref _frozen.BatchBuf, _batchBufLen + size, 4096);
         var offset = _batchBufLen;
         _batchBufLen += size;
         return offset;
@@ -535,7 +525,7 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void CommitBatchComponent(int batchIdx, ComponentType type, int offset, int size)
     {
-        EnsureCapacity(ref _frozen.BatchComps, _batchCompTotal, 256);
+        ArrayGrowth.EnsureLength(ref _frozen.BatchComps, _batchCompTotal + 1, 256);
         _frozen.BatchComps[_batchCompTotal] = new BatchedComponent
         {
             Type = type,

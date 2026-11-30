@@ -162,7 +162,7 @@ public sealed partial class CommandStream
 
         private void Grow()
         {
-            var newLen = _types.Length == 0 ? 64 : _types.Length * 2;
+            var newLen = ArrayGrowth.NextLength(_types.Length, _count + 1, 64);
 
             var newTypes = ArrayPool<ComponentType>.Shared.Rent(newLen);
             var newOffsets = ArrayPool<int>.Shared.Rent(newLen);
@@ -264,7 +264,7 @@ public sealed partial class CommandStream
 #if DEBUG
             Debug.Assert(!_isReadOnly, "Cannot write to a read-only ComponentStore");
 #endif
-            EnsureStoreCapacity();
+            ArrayGrowth.EnsureLength(ref _entries, _count + 1, 256);
             var count = _count;
             ref var entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_entries), count);
             entry.Entity = entity;
@@ -279,7 +279,7 @@ public sealed partial class CommandStream
 #if DEBUG
             Debug.Assert(!_isReadOnly, "Cannot write to a read-only ComponentStore");
 #endif
-            EnsureStoreCapacity();
+            ArrayGrowth.EnsureLength(ref _entries, _count + 1, 256);
             var count = _count;
             ref var entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_entries), count);
             entry.Entity = entity;
@@ -331,7 +331,7 @@ public sealed partial class CommandStream
 
         private bool PruneStaleAndBuildSetLocationCache(World world)
         {
-            EnsureSetLocationRowCapacity(_count);
+            ArrayGrowth.EnsureLength(ref _setLocationRows, _count, 256);
 
             var write = 0;
             Archetype? uniformArchetype = null;
@@ -355,7 +355,7 @@ public sealed partial class CommandStream
                 }
                 else if (!cachePerEntryArchetype && archetype != uniformArchetype)
                 {
-                    EnsureSetLocationArchetypeCapacity(_count);
+                    ArrayGrowth.EnsureLength(ref _setLocationArchetypes, _count, 256);
                     Array.Fill(_setLocationArchetypes, uniformArchetype, 0, write);
                     cachePerEntryArchetype = true;
                 }
@@ -386,32 +386,10 @@ public sealed partial class CommandStream
 
         // ── Private helpers ──
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private void EnsureStoreCapacity()
-        {
-            if (_count < _entries.Length) return;
-            var newLen = _entries.Length == 0 ? 256 : _entries.Length * 2;
-            Array.Resize(ref _entries, newLen);
-        }
-
         private void ResetSetLocationCache()
         {
             _setLocationCacheKind = SetLocationCacheKind.None;
             _setLocationUniformArchetype = null;
-        }
-
-        private void EnsureSetLocationRowCapacity(int required)
-        {
-            if (_setLocationRows.Length >= required) return;
-            Array.Resize(ref _setLocationRows,
-                Math.Max(required, Math.Max(256, _setLocationRows.Length * 2)));
-        }
-
-        private void EnsureSetLocationArchetypeCapacity(int required)
-        {
-            if (_setLocationArchetypes.Length >= required) return;
-            Array.Resize(ref _setLocationArchetypes,
-                Math.Max(required, Math.Max(256, _setLocationArchetypes.Length * 2)));
         }
 
         // ── Read-only consumers ──
@@ -437,7 +415,7 @@ public sealed partial class CommandStream
 
             ResetSetLocationCache();
             if (useSetLocationCache)
-                EnsureSetLocationRowCapacity(count);
+                ArrayGrowth.EnsureLength(ref _setLocationRows, count, 256);
 
             ref var entriesRef = ref MemoryMarshal.GetArrayDataReference(_entries);
             Archetype? lastArchetype = null;
@@ -733,7 +711,7 @@ public sealed partial class CommandStream
                     if (entry.Kind == KindAdd)
                         world.ApplyTypedAdd(entry.Entity, record, compType, in entry.Value);
                     else
-                        world.RemoveBoxed(entry.Entity, record, compType);
+                        world.RemoveComponent(entry.Entity, record, compType);
                 }
             }
         }

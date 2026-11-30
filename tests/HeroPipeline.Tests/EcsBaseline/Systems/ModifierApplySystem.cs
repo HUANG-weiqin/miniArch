@@ -36,15 +36,8 @@ public sealed class ModifierApplySystem : ISystem
             ReadOnlySpan<RequestTarget> targets = chunk.GetSpan<RequestTarget>();
             ReadOnlySpan<ModifierSlot> slots = chunk.GetSpan<ModifierSlot>();
 
-            bool hasSet = chunk.TryGetComponentIndex<SetModifier>(out int setColumn);
-            bool hasDelta = chunk.TryGetComponentIndex<DeltaModifier>(out int deltaColumn);
-
-            ReadOnlySpan<SetModifier> setSpan = hasSet
-                ? chunk.UnsafeGetComponentSpanAt<SetModifier>(setColumn)
-                : default;
-            ReadOnlySpan<DeltaModifier> deltaSpan = hasDelta
-                ? chunk.UnsafeGetComponentSpanAt<DeltaModifier>(deltaColumn)
-                : default;
+            bool hasSet = chunk.TryGetSpan<SetModifier>(out Span<SetModifier> setSpan);
+            bool hasDelta = chunk.TryGetSpan<DeltaModifier>(out Span<DeltaModifier> deltaSpan);
 
             for (int i = 0; i < chunk.Count; i++)
             {

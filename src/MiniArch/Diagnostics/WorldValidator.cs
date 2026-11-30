@@ -60,7 +60,7 @@ public static class WorldValidator
                 continue;
             }
 
-            var storedEntity = arch.GetEntities()[rec.RowIndex];
+            var storedEntity = arch.GetEntity(rec.RowIndex);
             if (storedEntity.Id != id || storedEntity.Version != rec.Version)
             {
                 issues.Add(new ValidationIssue(ValidationCode.RecordRowMismatch,
@@ -114,14 +114,12 @@ public static class WorldValidator
         var seenEntityIds = _archSeen!;
         var records = world.EntityRecords;
 
-        // World.Archetypes never holds null, and GetEntities() is exactly
-        // EntityCount rows long.
+        // World.Archetypes never holds null; rows [0, EntityCount) are live.
         foreach (var arch in world.Archetypes)
         {
-            var entities = arch.GetEntities();
-            for (var i = 0; i < entities.Length; i++)
+            for (var i = 0; i < arch.EntityCount; i++)
             {
-                var entity = entities[i];
+                var entity = arch.GetEntity(i);
                 if (!seenEntityIds.Add(entity.Id))
                 {
                     issues.Add(new ValidationIssue(ValidationCode.DuplicateEntityId,

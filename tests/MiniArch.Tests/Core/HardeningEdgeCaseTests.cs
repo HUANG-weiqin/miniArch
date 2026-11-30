@@ -40,7 +40,7 @@ public sealed class HardeningEdgeCaseTests
     }
 
     private static byte[] BuildV5Snapshot(
-        int chunkCapacity,
+        int initialArchetypeCapacity,
         int slotCount,
         int schemaCount,
         int archetypeCount,
@@ -51,7 +51,7 @@ public sealed class HardeningEdgeCaseTests
         using var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
         writer.Write(0x4D415243);
         writer.Write(5);
-        writer.Write(chunkCapacity);
+        writer.Write(initialArchetypeCapacity);
         writer.Write(slotCount);
         writer.Write(schemaCount);
         writer.Write(archetypeCount);

@@ -20,7 +20,7 @@ namespace MiniArch.Diagnostics;
 /// The per-archetype hashes, and therefore the total, follow physical row
 /// order like <see cref="World.Checksum"/>. Use <see cref="World.CanonicalChecksum"/>
 /// to compare exact v5 persistence state independently of row order; that hash
-/// also observes chunk capacity, all slots and free-list order, but excludes
+/// also observes initial archetype capacity, all slots and free-list order, but excludes
 /// empty archetypes.
 /// </remarks>
 public static class WorldDigest
