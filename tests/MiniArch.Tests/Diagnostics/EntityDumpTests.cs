@@ -51,7 +51,6 @@ public class EntityDumpTests
         var e = world.Create(new Position(1, 2), new Velocity(4, 5, 6));
         var report = EntityDump.Describe(world, e);
         Assert.True(report.IsAlive);
-        Assert.NotNull(report.Archetype);
         Assert.Equal(2, report.Components.Count);
         Assert.Contains(report.Components, c => c.Type == typeof(Position));
         Assert.Contains(report.Components, c => c.Type == typeof(Velocity));
@@ -65,8 +64,7 @@ public class EntityDumpTests
         var report = EntityDump.Describe(world, e);
         var posInfo = report.Components[0];
         Assert.Equal(8, posInfo.SizeBytes); // Position: 2 ints = 8 bytes
-        Assert.NotNull(posInfo.RawBytes);
-        Assert.Equal(8, posInfo.RawBytes!.Length);
+        Assert.Equal(8, posInfo.RawBytes.Length);
     }
 
     [Fact]
@@ -76,9 +74,9 @@ public class EntityDumpTests
         var entity = world.Create(new Position(10, 20));
         var report = EntityDump.Describe(world, entity);
         var component = Assert.Single(report.Components);
-        var expected = component.RawBytes!.ToArray();
+        var expected = component.RawBytes.ToArray();
 
-        component.RawBytes![0] ^= 0xFF;
+        component.RawBytes[0] ^= 0xFF;
 
         Assert.Equal(expected, component.RawBytes);
     }

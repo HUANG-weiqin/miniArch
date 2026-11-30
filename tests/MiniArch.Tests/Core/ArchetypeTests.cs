@@ -1558,12 +1558,12 @@ public sealed class ArchetypeTests
         Assert.Equal(10, entities2.Length);
     }
 
-    // H4.2: RestoreFlatBackup bump generation. If count < previous _count
+    // H4.2: RestorePackedBackup bump generation. If count < previous _count
     // (shrink restore), cached entity array may be larger than _count.
     // AssertFlatCacheConsistent checks Length >= total → pass.
     // This test exercises shrink→restore→GetEntities path.
     [Fact]
-    public void RestoreFlatBackup_shrink_leaves_cache_consistent()
+    public void RestorePackedBackup_shrink_leaves_cache_consistent()
     {
         var registry = new ComponentRegistry();
         var comp = registry.GetOrCreate<Component1024>();
@@ -1581,9 +1581,9 @@ public sealed class ArchetypeTests
 
         // Capture the packed backup the way CaptureState does.
         var offsets = new int[1];
-        var buf = new byte[srcArch.ComputeFlatBackupLayout(20, offsets)];
+        var buf = new byte[srcArch.ComputePackedBackupLayout(20, offsets)];
         var backupEntities = new Entity[20];
-        srcArch.CopyToFlatBackup(backupEntities, buf, offsets);
+        srcArch.CopyToPackedBackup(backupEntities, buf, offsets);
 
         // Create chunked destination archetype with larger entity count
         var dstArch = new Archetype(sig, [typeof(Component1024)], capacity: 4);
@@ -1598,10 +1598,10 @@ public sealed class ArchetypeTests
         Assert.Equal(50, dstArch.EntityCount);
 
         // Restore the smaller backup (20 entities) into the larger chunked archetype
-        dstArch.RestoreFlatBackup(backupEntities, buf, offsets, 20);
+        dstArch.RestorePackedBackup(backupEntities, buf, offsets, 20);
 
         Assert.Equal(20, dstArch.EntityCount);
-        // RestoreFlatBackup bumps generation, so GetEntities rebuilds cache
+        // RestorePackedBackup bumps generation, so GetEntities rebuilds cache
         var restoredEntities = dstArch.GetEntities();
         Assert.Equal(20, restoredEntities.Length);
         for (var i = 0; i < 20; i++)
@@ -1764,10 +1764,10 @@ public sealed class ArchetypeTests
         Assert.Equal(new Velocity(6, 9), dstArch.GetComponentAt<Velocity>(1, 2));
     }
 
-    // H5.5: RestoreFlatBackup chunked path — restore a backup larger than
+    // H5.5: RestorePackedBackup chunked path — restore a backup larger than
     // the current chunked capacity. GrowChunked must add new segments.
     [Fact]
-    public void RestoreFlatBackup_large_backup_into_chunked_grows_segments()
+    public void RestorePackedBackup_large_backup_into_chunked_grows_segments()
     {
         var registry = new ComponentRegistry();
         var comp = registry.GetOrCreate<Component1024>();
@@ -1785,9 +1785,9 @@ public sealed class ArchetypeTests
 
         // Capture the packed backup the way CaptureState does.
         var offsets = new int[1];
-        var buf = new byte[src.ComputeFlatBackupLayout(5000, offsets)];
+        var buf = new byte[src.ComputePackedBackupLayout(5000, offsets)];
         var backupEntities = new Entity[5000];
-        src.CopyToFlatBackup(backupEntities, buf, offsets);
+        src.CopyToPackedBackup(backupEntities, buf, offsets);
 
         // Create small chunked destination
         var dst = new Archetype(sig, [typeof(Component1024)], capacity: 4);
@@ -1796,7 +1796,7 @@ public sealed class ArchetypeTests
         Assert.Equal(1, dst.SegmentCount);
 
         // Restore 5000 entities into it — must GrowChunked
-        dst.RestoreFlatBackup(backupEntities, buf, offsets, 5000);
+        dst.RestorePackedBackup(backupEntities, buf, offsets, 5000);
         Assert.Equal(5000, dst.EntityCount);
         Assert.True(dst.SegmentCount > 2);
 
@@ -1808,7 +1808,7 @@ public sealed class ArchetypeTests
         }
     }
 
-    // H5.6: RestoreFlatBackup segIdx loop — GrowChunked inside the while loop
+    // H5.6: RestorePackedBackup segIdx loop — GrowChunked inside the while loop
     // increases _segmentCount. The loop condition `segIdx >= _segmentCount`
     // is checked on each iteration, with segIdx incremented and _segmentCount
     // increased by GrowChunked. Already safe by inspection.
@@ -2048,7 +2048,7 @@ public sealed class ArchetypeTests
         }
     }
 
-    // H6.2: RestoreFlatBackup ensures capacity first, then copies.
+    // H6.2: RestorePackedBackup ensures capacity first, then copies.
     // Already covered by existing tests (BUG_capture_nonchunked_then_promote).
     //
     // H6.3: Pool reuse - large arrays recycled for smaller archetypes.

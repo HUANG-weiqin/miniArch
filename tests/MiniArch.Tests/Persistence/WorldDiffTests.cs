@@ -1,5 +1,7 @@
 using System.Collections.ObjectModel;
+using System.Runtime.InteropServices;
 using MiniArch.Diagnostics;
+using MiniArchTests.Diagnostics;
 
 namespace MiniArchTests.Persistence;
 
@@ -8,6 +10,70 @@ public sealed class WorldDiffTests
     private readonly record struct Position(int X, int Y);
     private readonly record struct Velocity(int X, int Y);
     private readonly record struct Health(int Value);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DiffPadded
+    {
+        public byte Tag;
+        public int Value;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DiffFlag
+    {
+        public bool Enabled;
+        public byte Marker;
+    }
+
+    [Fact]
+    public void BUG_WorldDiff_ignores_a_padding_only_difference_like_the_checksums()
+    {
+        using var worldA = new World();
+        using var worldB = new World();
+        var entityA = worldA.Create(new DiffPadded { Tag = 7, Value = 123456 });
+        var entityB = worldB.Create(new DiffPadded { Tag = 7, Value = 123456 });
+        PoisonPadding(worldA, entityA, 0xA5);
+        PoisonPadding(worldB, entityB, 0x5A);
+        Assert.Equal(worldA.Checksum(), worldB.Checksum());
+        Assert.Equal(worldA.CanonicalChecksum(), worldB.CanonicalChecksum());
+
+        var diff = WorldDiff.Compare(worldA, worldB);
+
+        Assert.True(diff.AreIdentical, string.Join("; ", diff.EntityDiffs.SelectMany(entity => entity.ComponentDiffs)));
+    }
+
+    [Fact]
+    public void BUG_WorldDiff_treats_any_nonzero_bool_as_true_like_the_checksums()
+    {
+        using var worldA = new World();
+        using var worldB = new World();
+        worldA.Create(new DiffFlag { Enabled = true, Marker = 3 });
+        var entityB = worldB.Create(new DiffFlag { Enabled = true, Marker = 3 });
+        DiagnosticsRawBytes.Set<DiffFlag>(worldB, entityB, 0, 0xFF);
+        Assert.Equal(worldA.CanonicalChecksum(), worldB.CanonicalChecksum());
+
+        var diff = WorldDiff.Compare(worldA, worldB);
+
+        Assert.True(diff.AreIdentical, string.Join("; ", diff.EntityDiffs.SelectMany(entity => entity.ComponentDiffs)));
+    }
+
+    private static void PoisonPadding(World world, Entity entity, byte value) =>
+        DiagnosticsRawBytes.Fill<DiffPadded>(
+            world, entity, sizeof(byte), Marshal.OffsetOf<DiffPadded>(nameof(DiffPadded.Value)).ToInt32(), value);
+
+    [Fact]
+    public void WorldDiff_reports_a_real_field_difference_next_to_padding()
+    {
+        using var worldA = new World();
+        using var worldB = new World();
+        worldA.Create(new DiffPadded { Tag = 7, Value = 1 });
+        worldB.Create(new DiffPadded { Tag = 7, Value = 2 });
+
+        var diff = WorldDiff.Compare(worldA, worldB);
+
+        var component = Assert.Single(Assert.Single(diff.EntityDiffs).ComponentDiffs);
+        Assert.Equal(ComponentDiffKind.ValueDifferent, component.Kind);
+    }
 
     [Fact]
     public void Identical_worlds_produce_identical_result()

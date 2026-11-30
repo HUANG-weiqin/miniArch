@@ -2352,12 +2352,10 @@ public sealed class CommandStreamTests
         var hb = HashWorld(b);
         if (ha != hb)
         {
-            var sa = a.GetStats();
-            var sb = b.GetStats();
             Assert.Fail(
                 $"Worlds diverge for [{context}].\n" +
-                $"  A: ec={sa.EntityCount}, ac={sa.ArchetypeCount}, hash={ha[..16]}\n" +
-                $"  B: ec={sb.EntityCount}, ac={sb.ArchetypeCount}, hash={hb[..16]}\n");
+                $"  A: ec={a.EntityCount}, ac={a.ArchetypeCount}, hash={ha[..16]}\n" +
+                $"  B: ec={b.EntityCount}, ac={b.ArchetypeCount}, hash={hb[..16]}\n");
         }
     }
 
@@ -3128,10 +3126,8 @@ public sealed class DeferredCreateTests
         var replicaB = new World();
         new CommandStream(replicaB).Replay(TestDelta.FromWire(wire));
 
-        var statsA = replicaA.GetStats();
-        var statsB = replicaB.GetStats();
-        Assert.Equal(statsA.EntityCount, statsB.EntityCount);
-        Assert.Equal(statsA.ArchetypeCount, statsB.ArchetypeCount);
+        Assert.Equal(replicaA.EntityCount, replicaB.EntityCount);
+        Assert.Equal(replicaA.ArchetypeCount, replicaB.ArchetypeCount);
         Assert.Equal(HashWorld(replicaA), HashWorld(replicaB));
     }
 

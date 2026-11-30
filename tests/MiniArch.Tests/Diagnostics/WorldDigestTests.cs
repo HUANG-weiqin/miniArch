@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using MiniArch.Diagnostics;
 
 namespace MiniArchTests.Diagnostics;
@@ -5,8 +6,61 @@ namespace MiniArchTests.Diagnostics;
 file readonly record struct Position(int X, int Y);
 file readonly record struct Velocity(int X, int Y, int Z);
 
+[StructLayout(LayoutKind.Sequential)]
+file struct DigestPadded
+{
+    public byte Tag;
+    public int Value;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+file struct DigestFlag
+{
+    public bool Enabled;
+    public byte Marker;
+}
+
 public class WorldDigestTests
 {
+    [Fact]
+    public void BUG_WorldDigest_ignores_a_padding_only_difference_like_the_checksums()
+    {
+        using var worldA = new World();
+        using var worldB = new World();
+        var entityA = worldA.Create(new DigestPadded { Tag = 7, Value = 123456 }, new Position(1, 2));
+        var entityB = worldB.Create(new DigestPadded { Tag = 7, Value = 123456 }, new Position(1, 2));
+        var valueOffset = Marshal.OffsetOf<DigestPadded>(nameof(DigestPadded.Value)).ToInt32();
+        DiagnosticsRawBytes.Fill<DigestPadded>(worldA, entityA, sizeof(byte), valueOffset, 0xA5);
+        DiagnosticsRawBytes.Fill<DigestPadded>(worldB, entityB, sizeof(byte), valueOffset, 0x5A);
+        Assert.Equal(worldA.Checksum(), worldB.Checksum());
+
+        AssertSameDigest(WorldDigest.Compute(worldA), WorldDigest.Compute(worldB));
+    }
+
+    [Fact]
+    public void BUG_WorldDigest_treats_any_nonzero_bool_as_true_like_the_checksums()
+    {
+        using var worldA = new World();
+        using var worldB = new World();
+        worldA.Create(new DigestFlag { Enabled = true, Marker = 3 });
+        var entityB = worldB.Create(new DigestFlag { Enabled = true, Marker = 3 });
+        DiagnosticsRawBytes.Set<DigestFlag>(worldB, entityB, 0, 0xFF);
+        Assert.Equal(worldA.Checksum(), worldB.Checksum());
+
+        AssertSameDigest(WorldDigest.Compute(worldA), WorldDigest.Compute(worldB));
+    }
+
+    private static void AssertSameDigest(WorldDigestResult expected, WorldDigestResult actual)
+    {
+        Assert.Equal(expected.PerComponent.Keys, actual.PerComponent.Keys);
+        foreach (var (type, hash) in expected.PerComponent)
+            Assert.True(hash.AsSpan().SequenceEqual(actual.PerComponent[type]), $"PerComponent[{type.Name}] differs.");
+        Assert.Equal(expected.PerArchetype.Keys, actual.PerArchetype.Keys);
+        foreach (var (key, hash) in expected.PerArchetype)
+            Assert.True(hash.AsSpan().SequenceEqual(actual.PerArchetype[key]), $"PerArchetype[{key}] differs.");
+        Assert.Equal(expected.Total, actual.Total);
+    }
+
     [Fact]
     public void EmptyWorld_DigestIsStable()
     {

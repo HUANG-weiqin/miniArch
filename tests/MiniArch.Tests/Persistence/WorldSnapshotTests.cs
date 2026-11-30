@@ -90,6 +90,11 @@ public sealed class WorldSnapshotTests
         public int Value;
     }
 
+    private struct NullableFieldComponent
+    {
+        public int? Value;
+    }
+
     [Fact]
     public void Legacy_flat_v5_snapshot_round_trips_byte_for_byte_and_preserves_allocator_order()
     {
@@ -1306,6 +1311,47 @@ public sealed class WorldSnapshotTests
     }
 
     [Fact]
+    public void CaptureState_amortizes_payload_growth_while_the_slot_table_grows()
+    {
+        // A spawning world grows its slot table by one entity per frame, and
+        // each pooled payload is reused every Depth frames. Sized exactly, the
+        // payload buffers would be reallocated on every reuse; grown by
+        // doubling, the warm-up absorbs the growth. Only CaptureState is
+        // measured, so storage growth from Create does not count.
+        using var world = new World();
+        for (var i = 0; i < 1100; i++)
+            world.Create(new Position(i, i));
+
+        const int Depth = 4;
+        var ring = new WorldStateSnapshot[Depth];
+        var frame = 0;
+        long CaptureFrame()
+        {
+            var slot = frame % Depth;
+            ring[slot].Dispose();
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            ring[slot] = world.CaptureState();
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            world.Create(new Position(frame, frame));
+            frame++;
+            return allocated;
+        }
+
+        for (var i = 0; i < 64; i++) CaptureFrame();
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        long allocated = 0;
+        for (var i = 0; i < 64; i++) allocated += CaptureFrame();
+        for (var i = 0; i < Depth; i++) ring[i].Dispose();
+
+        Assert.True(allocated == 0,
+            $"CaptureState allocated {allocated:N0} B over 64 frames while the slot table grew by one entity per frame.");
+    }
+
+    [Fact]
     public void BUG_Replay_after_RestoreState_reuses_placeholder_map_without_allocation()
     {
         using var source = new World();
@@ -1591,6 +1637,19 @@ public sealed class WorldSnapshotTests
     }
 
     [Fact]
+    public void Save_rejects_a_nullable_field_before_writing()
+    {
+        using var world = new World();
+        world.Create(new NullableFieldComponent { Value = 3 });
+        using var stream = new MemoryStream();
+
+        var exception = Assert.Throws<NotSupportedException>(() => WorldSnapshot.Save(stream, world));
+
+        Assert.Contains("Nullable", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(0, stream.Length);
+    }
+
+    [Fact]
     public void Unsupported_component_shapes_fail_before_snapshot_bytes_are_published()
     {
         if (Environment.GetEnvironmentVariable(UnsupportedProbeEnvironmentVariable) is not null)
@@ -1651,6 +1710,9 @@ public sealed class WorldSnapshotTests
 
             Assert.Equal(File.ReadAllBytes(ab), File.ReadAllBytes(ba));
             Assert.Equal(File.ReadAllBytes(ab + ".sha256"), File.ReadAllBytes(ba + ".sha256"));
+            // Diagnostics identify types by identity too, so registration order
+            // must not move WorldDigest either.
+            Assert.Equal(File.ReadAllText(ab + ".digest"), File.ReadAllText(ba + ".digest"));
         }
         finally
         {
@@ -1693,6 +1755,13 @@ public sealed class WorldSnapshotTests
 
         File.WriteAllBytes(output, SaveToBytes(world));
         File.WriteAllBytes(output + ".sha256", world.CanonicalChecksum());
+        var digest = MiniArch.Diagnostics.WorldDigest.Compute(world);
+        File.WriteAllLines(output + ".digest",
+        [
+            $"Total={Convert.ToHexString(digest.Total)}",
+            .. digest.PerArchetype.Select(entry => $"PerArchetype[{entry.Key}]={Convert.ToHexString(entry.Value)}"),
+            .. digest.PerComponent.Select(entry => $"PerComponent[{entry.Key.Name}]={Convert.ToHexString(entry.Value)}"),
+        ]);
     }
 
     [Fact]
@@ -1803,7 +1872,7 @@ public sealed class WorldSnapshotTests
 
     // Regression: multi-column cross-mode restore. Backup taken non-chunked
     // has column data laid out at old-capacity offsets; after promotion the
-    // archetype uses segment-capacity offsets. RestoreFlatBackup must rebase
+    // archetype uses segment-capacity offsets. RestorePackedBackup must rebase
     // each column independently.
     [Fact]
     public void Restore_flat_backup_to_chunked_preserves_multi_column_data()
@@ -1934,7 +2003,7 @@ public sealed class WorldSnapshotTests
     }
 
     // Capture flat → predict (promote to chunked) → restore → verify count.
-    // Exercises RestoreFlatBackup loading a flat backup into a now-chunked archetype.
+    // Exercises RestorePackedBackup loading a backup captured from flat storage into a now-chunked archetype.
     [Fact]
     public void Capture_nonchunked_promoted_during_prediction_restores_correctly()
     {
@@ -2183,17 +2252,67 @@ public sealed class WorldSnapshotTests
     }
 
     [Fact]
+    public void Schema_import_rejects_malformed_name_lengths_as_invalid_data()
+    {
+        // 0xFF FF FF FF 0F decodes to -1; a fifth byte above 0x0F overflows 32 bits.
+        foreach (var lengthBytes in new[]
+                 {
+                     new byte[] { 0xFF, 0xFF, 0xFF, 0xFF, 0x0F },
+                     new byte[] { 0x80, 0x80, 0x80, 0x80, 0x10 },
+                     new byte[] { 0x80, 0x80 },
+                 })
+        {
+            using var ms = new MemoryStream();
+            using (var writer = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
+            {
+                writer.Write(0x4D435343);
+                writer.Write(1);
+                writer.Write(1);
+                writer.Write(lengthBytes);
+            }
+
+            _ = Assert.Throws<InvalidDataException>(() => ComponentSchema.Import(ms.ToArray()));
+        }
+    }
+
+    [Fact]
+    public void Schema_import_rejects_nullable_and_void_as_invalid_data()
+    {
+        foreach (var type in new[] { typeof(int?), typeof(void) })
+        {
+            var data = BuildComponentSchemaBlob(type.AssemblyQualifiedName!);
+
+            _ = Assert.Throws<InvalidDataException>(() => ComponentSchema.Import(data));
+        }
+    }
+
+    [Fact]
+    public void BUG_schema_import_accepts_a_pointer_field_struct_like_storage()
+    {
+        using (var world = new World())
+            world.Create(new PointerComponent());
+
+        var data = BuildComponentSchemaBlob(typeof(PointerComponent).AssemblyQualifiedName!);
+
+        Assert.Equal([typeof(PointerComponent)], ComponentSchema.Import(data));
+    }
+
+    [Fact]
     public void Snapshot_load_rejects_unsupported_schema_types_as_invalid_data()
     {
         var shape = GetSchemaShape<int>();
-        foreach (var type in new[]
+        foreach (var identity in new[]
                  {
-                     typeof(string),
-                     typeof(ManagedReferenceComponent),
-                     typeof(AutoLayoutLoadComponent),
+                     "Some.NonExistent.Type, FakeAssembly",
+                     typeof(List<>).AssemblyQualifiedName!,
+                     typeof(string).AssemblyQualifiedName!,
+                     typeof(ManagedReferenceComponent).AssemblyQualifiedName!,
+                     typeof(AutoLayoutLoadComponent).AssemblyQualifiedName!,
+                     typeof(int?).AssemblyQualifiedName!,
+                     typeof(void).AssemblyQualifiedName!,
                  })
         {
-            var data = BuildV5SnapshotWithSchemas([(type.AssemblyQualifiedName!, shape)]);
+            var data = BuildV5SnapshotWithSchemas([(identity, shape)]);
             _ = Assert.Throws<InvalidDataException>(
                 () => WorldSnapshot.Load(new MemoryStream(data, writable: false)));
         }

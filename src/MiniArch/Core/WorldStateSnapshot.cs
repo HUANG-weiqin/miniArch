@@ -7,8 +7,8 @@ namespace MiniArch.Core;
 /// recycled for the next capture, achieving <b>zero allocation in steady
 /// state</b>.
 /// <para/>
-/// Designed for GGPO-style frame rollback (60fps save/restore cycles at
-/// &lt;1000 entities). <b>NOT</b> for persistence or cross-process use:
+/// Designed for GGPO-style frame rollback (60fps save/restore cycles).
+/// <b>NOT</b> for persistence or cross-process use:
 /// it contains raw internal arrays (<c>EntityRecord[]</c> and archetype pointers)
 /// that are tied to the current process memory layout.
 /// <para/>
@@ -78,11 +78,7 @@ public readonly struct WorldStateSnapshot : IDisposable
     /// later reused by another <see cref="World.CaptureState"/> call.
     /// </summary>
     public bool IsRecycled =>
-        _payload is null ||
-        _payload.IsRecycled ||
-        _payload.Generation != _generation ||
-        _payload.SourceWorld is null ||
-        _payload.SourceWorld.IsDisposed;
+        !TryGetLivePayload(out var payload) || payload.SourceWorld is not { IsDisposed: false };
 
     /// <summary>
     /// Releases this snapshot without restoring its captured state. Disposing
@@ -103,7 +99,7 @@ public readonly struct WorldStateSnapshot : IDisposable
 
     internal bool TryGetLivePayload(out WorldStateSnapshotPayload payload)
     {
-        if (_payload is null || _payload.IsRecycled || _payload.Generation != _generation)
+        if (_payload is null || _payload.Generation != _generation)
         {
             payload = null!;
             return false;
@@ -125,26 +121,32 @@ internal sealed class WorldStateSnapshotPayload
     internal ArchetypeBackupEntry[] ArchetypeBackups = [];
     internal int ArchetypeBackupCount;
 
-    internal bool IsRecycled = true;
+    // A lease is live while its generation equals this value. Starting and
+    // ending a lease both advance it, so a released lease never matches again.
     internal ulong Generation;
     internal World? SourceWorld;
 
     internal ulong BeginLease()
     {
-        Clear();
-        Generation = unchecked(Generation + 1);
-        if (Generation == 0)
-            Generation = 1;
-        IsRecycled = false;
+        AdvanceGeneration();
         return Generation;
     }
 
-    internal void Clear()
+    internal void EndLease()
     {
+        AdvanceGeneration();
         EntitySlotCount = 0;
         FreeIdCount = 0;
         ArchetypeBackupCount = 0;
         SourceWorld = null;
+    }
+
+    // Generation 0 is never issued.
+    private void AdvanceGeneration()
+    {
+        Generation = unchecked(Generation + 1);
+        if (Generation == 0)
+            Generation = 1;
     }
 
     internal void ReleaseStorage()
@@ -154,24 +156,17 @@ internal sealed class WorldStateSnapshotPayload
         ArchetypeBackups = [];
     }
 
-    internal void EnsureRecordsCapacity(int capacity)
-    {
-        if (Records.Length < capacity)
-            Array.Resize(ref Records, capacity);
-    }
-
-    internal void EnsureFreeIdsCapacity(int capacity)
-    {
-        if (FreeIds.Length < capacity)
-            Array.Resize(ref FreeIds, capacity);
-    }
-
-    internal void EnsureArchetypeBackupsCapacity(int capacity)
-    {
-        if (ArchetypeBackups.Length < capacity)
-            Array.Resize(ref ArchetypeBackups, capacity);
-    }
-
+    /// <summary>
+    /// Returns <paramref name="buffer"/> when it holds at least
+    /// <paramref name="required"/> elements; otherwise a new array of at least
+    /// twice its length. Old contents are dropped, not copied: every caller
+    /// overwrites the used range. Doubling keeps a pooled buffer from being
+    /// reallocated on every capture while the world slowly grows.
+    /// </summary>
+    internal static T[] GrowDiscarding<T>(T[]? buffer, int required) =>
+        buffer is not null && buffer.Length >= required
+            ? buffer
+            : new T[Math.Max(required, (int)Math.Min(2L * (buffer?.Length ?? 0), Array.MaxLength))];
 }
 
 /// <summary>
@@ -202,10 +197,10 @@ internal struct ArchetypeBackupEntry
         if (ColumnByteOffsets is null || ColumnByteOffsets.Length != columnCount)
             ColumnByteOffsets = new int[columnCount];
 
-        var totalBytes = arch.ComputeFlatBackupLayout(Count, ColumnByteOffsets);
-        Entities = GrowToFit(Entities, Count);
-        Data = GrowToFit(Data, totalBytes);
-        arch.CopyToFlatBackup(Entities, Data, ColumnByteOffsets);
+        var totalBytes = arch.ComputePackedBackupLayout(Count, ColumnByteOffsets);
+        Entities = WorldStateSnapshotPayload.GrowDiscarding(Entities, Count);
+        Data = WorldStateSnapshotPayload.GrowDiscarding(Data, totalBytes);
+        arch.CopyToPackedBackup(Entities, Data, ColumnByteOffsets);
     }
 
     /// <summary>
@@ -217,12 +212,6 @@ internal struct ArchetypeBackupEntry
         if (Count == 0)
             return;
 
-        Archetype.RestoreFlatBackup(Entities, Data, ColumnByteOffsets, Count);
+        Archetype.RestorePackedBackup(Entities, Data, ColumnByteOffsets, Count);
     }
-
-    // Doubling keeps a slowly growing archetype from reallocating every frame.
-    private static T[] GrowToFit<T>(T[]? buffer, int required) =>
-        buffer is not null && buffer.Length >= required
-            ? buffer
-            : new T[Math.Max(required, (int)Math.Min(2L * (buffer?.Length ?? 0), Array.MaxLength))];
 }

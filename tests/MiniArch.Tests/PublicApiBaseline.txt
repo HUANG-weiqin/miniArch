@@ -54,16 +54,11 @@ class: MiniArch.Core.FrameDelta
   Field: MaxFrameBytes -> System.Int32 [static] = 16777216
   Field: MaxOpsPerFrame -> System.Int32 [static] = 1000000
 class: MiniArch.Core.WorldSnapshot
-  Method: ComputeCanonicalChecksum(MiniArch.World world) -> System.Byte[]
-  Method: ComputeChecksum(MiniArch.World world) -> System.Byte[]
   Method: Load(System.IO.Stream stream) -> MiniArch.World
   Method: Save(System.IO.Stream stream, MiniArch.World world) -> System.Void
 struct: MiniArch.Core.WorldStateSnapshot
   Method: Dispose() -> System.Void
   Property: IsRecycled -> System.Boolean [get; ]
-struct: MiniArch.Diagnostics.ArchetypeInfo
-  Property: ComponentTypes -> System.Collections.ObjectModel.ReadOnlyCollection<System.Type> [get; ]
-  Property: EntityCount -> System.Int32 [get; ]
 class: MiniArch.Diagnostics.ComponentDiff
   Method: ToString() -> System.String
   Property: ComponentType -> System.Type [get; ]
@@ -94,7 +89,6 @@ class: MiniArch.Diagnostics.EntityDump
   Method: Describe(MiniArch.World world, MiniArch.Entity entity) -> MiniArch.Diagnostics.EntityReport
 struct: MiniArch.Diagnostics.EntityReport
   Method: ToString() -> System.String
-  Property: Archetype -> System.Nullable<MiniArch.Diagnostics.ArchetypeInfo> [get; ]
   Property: Components -> System.Collections.ObjectModel.ReadOnlyCollection<MiniArch.Diagnostics.ComponentInfo> [get; ]
   Property: Id -> System.Int32 [get; ]
   Property: IsAlive -> System.Boolean [get; ]
@@ -119,33 +113,23 @@ enum: MiniArch.Diagnostics.FreeSlotDiffKind
   Field: OrderMismatch -> MiniArch.Diagnostics.FreeSlotDiffKind [static, literal] = OrderMismatch (1)
   Field: VersionMismatch -> MiniArch.Diagnostics.FreeSlotDiffKind [static, literal] = VersionMismatch (0)
   Field: value__ -> System.Int32
-enum: MiniArch.Diagnostics.ValidationCategory
-  Field: Archetype -> MiniArch.Diagnostics.ValidationCategory [static, literal] = Archetype (2)
-  Field: EntitySlot -> MiniArch.Diagnostics.ValidationCategory [static, literal] = EntitySlot (0)
-  Field: FreeList -> MiniArch.Diagnostics.ValidationCategory [static, literal] = FreeList (1)
-  Field: value__ -> System.Int32
 enum: MiniArch.Diagnostics.ValidationCode
-  Field: ArchetypeEntityCount -> MiniArch.Diagnostics.ValidationCode [static, literal] = ArchetypeEntityCount (4)
-  Field: DuplicateEntityId -> MiniArch.Diagnostics.ValidationCode [static, literal] = DuplicateEntityId (5)
-  Field: FreeListDuplicate -> MiniArch.Diagnostics.ValidationCode [static, literal] = FreeListDuplicate (3)
-  Field: FreeListOccupied -> MiniArch.Diagnostics.ValidationCode [static, literal] = FreeListOccupied (2)
-  Field: OrphanedSlot -> MiniArch.Diagnostics.ValidationCode [static, literal] = OrphanedSlot (0)
-  Field: SlotCapacityWarning -> MiniArch.Diagnostics.ValidationCode [static, literal] = SlotCapacityWarning (6)
+  Field: DuplicateEntityId -> MiniArch.Diagnostics.ValidationCode [static, literal] = DuplicateEntityId (6)
+  Field: FreeListDuplicate -> MiniArch.Diagnostics.ValidationCode [static, literal] = FreeListDuplicate (5)
+  Field: FreeListInvalidVersion -> MiniArch.Diagnostics.ValidationCode [static, literal] = FreeListInvalidVersion (4)
+  Field: FreeListOccupied -> MiniArch.Diagnostics.ValidationCode [static, literal] = FreeListOccupied (3)
+  Field: FreeListOutOfRange -> MiniArch.Diagnostics.ValidationCode [static, literal] = FreeListOutOfRange (2)
+  Field: RecordRowMismatch -> MiniArch.Diagnostics.ValidationCode [static, literal] = RecordRowMismatch (0)
+  Field: ReservedCountMismatch -> MiniArch.Diagnostics.ValidationCode [static, literal] = ReservedCountMismatch (7)
   Field: SlotCollision -> MiniArch.Diagnostics.ValidationCode [static, literal] = SlotCollision (1)
   Field: value__ -> System.Int32
 struct: MiniArch.Diagnostics.ValidationIssue
   Method: ToString() -> System.String
-  Property: Category -> MiniArch.Diagnostics.ValidationCategory [get; ]
   Property: Code -> MiniArch.Diagnostics.ValidationCode [get; ]
   Property: Description -> System.String [get; ]
-  Property: Severity -> MiniArch.Diagnostics.ValidationSeverity [get; ]
 struct: MiniArch.Diagnostics.ValidationResult
   Property: IsValid -> System.Boolean [get; ]
   Property: Issues -> System.Collections.ObjectModel.ReadOnlyCollection<MiniArch.Diagnostics.ValidationIssue> [get; ]
-enum: MiniArch.Diagnostics.ValidationSeverity
-  Field: Error -> MiniArch.Diagnostics.ValidationSeverity [static, literal] = Error (0)
-  Field: Warning -> MiniArch.Diagnostics.ValidationSeverity [static, literal] = Warning (1)
-  Field: value__ -> System.Int32
 class: MiniArch.Diagnostics.WorldDiff
   Method: Compare(MiniArch.World worldA, MiniArch.World worldB) -> MiniArch.Diagnostics.WorldDiffResult
 class: MiniArch.Diagnostics.WorldDiffResult
@@ -280,7 +264,6 @@ class: MiniArch.World
   Method: GetArchetypeStats() -> MiniArch.ArchetypeStats[]
   Method: GetRef(MiniArch.Entity entity) -> T& where T : struct, System.ValueType
   Method: GetSingleton() -> MiniArch.Entity where T : struct, System.ValueType
-  Method: GetStats() -> MiniArch.WorldStats
   Method: Has(MiniArch.Entity entity) -> System.Boolean where T : struct, System.ValueType
   Method: IsAlive(MiniArch.Entity entity) -> System.Boolean
   Method: Query(in MiniArch.QueryDescription& description) -> MiniArch.Query
@@ -292,8 +275,3 @@ class: MiniArch.World
   Method: Watch(System.Nullable<MiniArch.QueryDescription> query = default) -> MiniArch.ChangeWatch<TComponent, TValue, THandler> where TComponent : struct, System.ValueType, TValue : struct, System.ValueType, System.IEquatable<TValue>, THandler : struct, MiniArch.IChangeHandler<TComponent, TValue>, System.ValueType
   Property: EntityCapacity -> System.Int32 [get; ]
   Property: EntityCount -> System.Int32 [get; ]
-struct: MiniArch.WorldStats
-  Property: ArchetypeCount -> System.Int32 [get; ]
-  Property: EntityCapacity -> System.Int32 [get; ]
-  Property: EntityCount -> System.Int32 [get; ]
-  Property: RecycledEntityCount -> System.Int32 [get; ]

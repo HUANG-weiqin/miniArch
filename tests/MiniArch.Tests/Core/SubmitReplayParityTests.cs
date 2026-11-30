@@ -355,14 +355,12 @@ public sealed class SubmitReplayParityTests
         var hb = HashWorld(b);
         if (ha != hb)
         {
-            var sa = a.GetStats();
-            var sb = b.GetStats();
             Assert.Fail(
                 $"Worlds diverge for [{context}].\n" +
-                $"  A: ec={sa.EntityCount}, ac={sa.ArchetypeCount}, " +
-                $"slots={sa.EntityCapacity}, hash={ha[..16]}\n" +
-                $"  B: ec={sb.EntityCount}, ac={sb.ArchetypeCount}, " +
-                $"slots={sb.EntityCapacity}, hash={hb[..16]}");
+                $"  A: ec={a.EntityCount}, ac={a.ArchetypeCount}, " +
+                $"slots={a.EntitySlotCount}, hash={ha[..16]}\n" +
+                $"  B: ec={b.EntityCount}, ac={b.ArchetypeCount}, " +
+                $"slots={b.EntitySlotCount}, hash={hb[..16]}");
         }
     }
 

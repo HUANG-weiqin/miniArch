@@ -231,15 +231,6 @@ public sealed partial class World : IDisposable
     }
 
     /// <summary>
-    /// Gets a snapshot of world-level statistics.
-    /// </summary>
-    public WorldStats GetStats()
-    {
-        AssertNotDisposed();
-        return new WorldStats(EntityCount, _records.Length, _freeIdCount, _archetypes.Count);
-    }
-
-    /// <summary>
     /// Gets archetype-level statistics for all archetypes.
     /// </summary>
     public ArchetypeStats[] GetArchetypeStats()
@@ -974,8 +965,9 @@ public sealed partial class World : IDisposable
     /// Multiple snapshots may be live simultaneously; each call returns an
     /// independent handle drawn from the world's pool. In steady state
     /// (warm pool sized to peak concurrent usage) this method allocates zero
-    /// GC memory. Suitable for GGPO-style 60fps frame save/restore cycles at
-    /// &lt;1000 entities, including rollback windows deeper than 1 frame.
+    /// GC memory. Suitable for GGPO-style 60fps frame save/restore cycles,
+    /// including rollback windows deeper than 1 frame. Cost grows with entity
+    /// slots plus live component rows; there is no fixed entity cap.
     /// Restore the returned lease, or dispose it when evicting an unconsumed
     /// checkpoint so its pooled payload can be reused.
     /// </summary>
@@ -992,20 +984,22 @@ public sealed partial class World : IDisposable
         var generation = snap.BeginLease();
 
         // Records
-        snap.EnsureRecordsCapacity(_entitySlotCount);
+        snap.Records = WorldStateSnapshotPayload.GrowDiscarding(snap.Records, _entitySlotCount);
         Array.Copy(_records, snap.Records, _entitySlotCount);
         snap.EntitySlotCount = _entitySlotCount;
 
         // Free ids
-        snap.EnsureFreeIdsCapacity(_freeIdCount);
+        snap.FreeIds = WorldStateSnapshotPayload.GrowDiscarding(snap.FreeIds, _freeIdCount);
         Array.Copy(_freeIds, snap.FreeIds, _freeIdCount);
         snap.FreeIdCount = _freeIdCount;
 
         // Per-archetype data. _archetypes never removes entries, so its
         // enumeration order is creation order and entry i always backs the
         // same archetype. Empty archetypes keep their entry (Count = 0) so
-        // pooled buffers never shift to an archetype of a different shape.
-        snap.EnsureArchetypeBackupsCapacity(_archetypes.Count);
+        // pooled buffers never shift to an archetype of a different shape;
+        // growing must therefore preserve the existing entries.
+        if (snap.ArchetypeBackups.Length < _archetypes.Count)
+            Array.Resize(ref snap.ArchetypeBackups, _archetypes.Count);
         var backupIdx = 0;
         foreach (var arch in _archetypes.Values)
             snap.ArchetypeBackups[backupIdx++].CaptureFrom(arch);
@@ -1050,22 +1044,17 @@ public sealed partial class World : IDisposable
 
         var nextTimeline = checked(CommandTimeline + 1);
 
-        // Records
-        if (_records.Length < snap.EntitySlotCount)
-            Array.Resize(ref _records, snap.EntitySlotCount);
+        // The slot table and free-id buffer only grow while the world is
+        // alive, so both still hold everything this world captured.
         Array.Copy(snap.Records, _records, snap.EntitySlotCount);
         _entitySlotCount = snap.EntitySlotCount;
-
-        // Free ids
-        if (_freeIds.Length < snap.FreeIdCount)
-            Array.Resize(ref _freeIds, snap.FreeIdCount);
         Array.Copy(snap.FreeIds, _freeIds, snap.FreeIdCount);
         _freeIdCount = snap.FreeIdCount;
 
         // CaptureState rejects outstanding reservations, so the restored slot
         // table has none; no need to rescan it.
         _reservedCount = 0;
-        AssertNoReservedSlots();
+        Debug.Assert(CountReservedSlots() == 0, "A captured world state must not contain reserved entity slots.");
 
         // Reset all archetypes to empty, then restore backed-up ones.
         // This handles prediction-created archetypes that have no backup.
@@ -1097,8 +1086,7 @@ public sealed partial class World : IDisposable
 
     private void RecycleStateSnapshotPayload(WorldStateSnapshotPayload snapshot)
     {
-        snapshot.IsRecycled = true;
-        snapshot.Clear();
+        snapshot.EndLease();
         if (_disposed)
             snapshot.ReleaseStorage();
         else
@@ -1106,10 +1094,10 @@ public sealed partial class World : IDisposable
     }
 
     /// <summary>
-    /// Computes the legacy SHA-256 lockstep projection of live entity state.
-    /// It excludes chunk capacity and free-list state, and skips empty
-    /// archetypes. Its physical-row projection is suitable for rollback parity.
-    /// Returns 32 raw bytes; use
+    /// Computes the SHA-256 rollback/lockstep projection of live state: slot
+    /// versions, then non-empty archetypes in physical row order (entity ids
+    /// and component field values). It excludes chunk capacity, empty
+    /// archetypes and the free list. Returns 32 raw bytes; use
     /// <c>Convert.ToHexString(world.Checksum())</c> for a hex string.
     /// </summary>
     public byte[] Checksum() => Core.WorldSnapshot.ComputeChecksum(this);
@@ -1161,16 +1149,10 @@ public sealed partial class World : IDisposable
         _freeIdCount = entityIds.Length;
     }
 
-    internal void CopyFreeIdsFrom(World source)
-    {
-        var count = source._freeIdCount;
-        if (_freeIds.Length < count)
-            Array.Resize(ref _freeIds, count);
-        Array.Copy(source._freeIds, _freeIds, count);
-        _freeIdCount = count;
-    }
+    internal void RecalculateReservedCount() => _reservedCount = CountReservedSlots();
 
-    internal void RecalculateReservedCount()
+    // Every slot is occupied, free or reserved.
+    private int CountReservedSlots()
     {
         var occupiedCount = 0;
         for (var i = 0; i < _entitySlotCount; i++)
@@ -1179,21 +1161,7 @@ public sealed partial class World : IDisposable
                 occupiedCount++;
         }
 
-        _reservedCount = _entitySlotCount - _freeIdCount - occupiedCount;
-    }
-
-    [Conditional("DEBUG")]
-    private void AssertNoReservedSlots()
-    {
-        var occupiedCount = 0;
-        for (var i = 0; i < _entitySlotCount; i++)
-        {
-            if (_records[i].IsOccupied)
-                occupiedCount++;
-        }
-
-        Debug.Assert(_entitySlotCount - _freeIdCount - occupiedCount == 0,
-            "A captured world state must not contain reserved entity slots.");
+        return _entitySlotCount - _freeIdCount - occupiedCount;
     }
 
     private void ValidateSnapshotEntitySlot(int entityId)

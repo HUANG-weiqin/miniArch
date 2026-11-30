@@ -7,44 +7,11 @@ public sealed class WorldStatsTests
     private readonly record struct Health(int Hp);
 
     [Fact]
-    public void GetStats_empty_world()
+    public void GetArchetypeStats_is_empty_for_an_empty_world()
     {
         using var world = new World();
 
-        var stats = world.GetStats();
-
-        Assert.Equal(0, stats.EntityCount);
-        Assert.True(stats.EntityCapacity > 0);
-        Assert.Equal(0, stats.RecycledEntityCount);
-        // Empty world has no archetypes (empty signature entities go into an archetype on Create)
-        Assert.Equal(0, stats.ArchetypeCount);
-    }
-
-    [Fact]
-    public void GetStats_reflects_entities_and_archetypes()
-    {
-        using var world = new World();
-        var e1 = world.Create(new Position(1, 2));
-        var e2 = world.Create(new Position(1, 2), new Velocity(3, 4));
-        var e3 = world.Create(new Health(100));
-
-        var stats = world.GetStats();
-
-        Assert.Equal(3, stats.EntityCount);
-        Assert.Equal(3, stats.ArchetypeCount);
-    }
-
-    [Fact]
-    public void GetStats_reflects_recycled_after_destroy()
-    {
-        using var world = new World();
-        var e = world.Create(new Position(1, 2));
-        world.Destroy(e);
-
-        var stats = world.GetStats();
-
-        Assert.Equal(0, stats.EntityCount);
-        Assert.Equal(1, stats.RecycledEntityCount);
+        Assert.Empty(world.GetArchetypeStats());
     }
 
     [Fact]
@@ -90,18 +57,17 @@ public sealed class WorldStatsTests
     }
 
     [Fact]
-    public void GetStats_snapshot_is_consistent_with_archetype_stats()
+    public void GetArchetypeStats_entity_counts_sum_to_world_entity_count()
     {
         using var world = new World();
         world.Create(new Position(1, 2));
         world.Create(new Position(1, 2), new Velocity(3, 4));
         world.Destroy(world.Create(new Health(100)));
 
-        var globalStats = world.GetStats();
         var archetypeStats = world.GetArchetypeStats();
 
-        var totalEntities = archetypeStats.Sum(s => s.EntityCount);
-        Assert.Equal(globalStats.EntityCount, totalEntities);
+        Assert.Equal(3, archetypeStats.Length);
+        Assert.Equal(world.EntityCount, archetypeStats.Sum(s => s.EntityCount));
     }
 
     [Fact]

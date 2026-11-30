@@ -808,10 +808,10 @@ internal sealed partial class Archetype
     /// <summary>
     /// Fills <paramref name="offsets"/> with the packed backup layout for
     /// <paramref name="count"/> rows — each column's rows back to back — and
-    /// returns its total byte size. <see cref="CopyToFlatBackup"/> writes this
-    /// layout and <see cref="RestoreFlatBackup"/> reads it.
+    /// returns its total byte size. <see cref="CopyToPackedBackup"/> writes this
+    /// layout and <see cref="RestorePackedBackup"/> reads it.
     /// </summary>
-    internal int ComputeFlatBackupLayout(int count, Span<int> offsets)
+    internal int ComputePackedBackupLayout(int count, Span<int> offsets)
     {
         var totalBytes = 0;
         for (var col = 0; col < _elementSizes.Length; col++)
@@ -824,11 +824,11 @@ internal sealed partial class Archetype
 
     /// <summary>
     /// Copies the live rows into a packed backup laid out by
-    /// <see cref="ComputeFlatBackupLayout"/> for <see cref="EntityCount"/> rows.
+    /// <see cref="ComputePackedBackupLayout"/> for <see cref="EntityCount"/> rows.
     /// Dead rows past the count are skipped, so the cost follows live rows,
     /// not capacity.
     /// </summary>
-    internal void CopyToFlatBackup(Entity[] entities, byte[] data, ReadOnlySpan<int> offsets)
+    internal void CopyToPackedBackup(Entity[] entities, byte[] data, ReadOnlySpan<int> offsets)
     {
         ref var dataRef = ref MemoryMarshal.GetArrayDataReference(data);
         if (!IsChunked)
@@ -874,12 +874,12 @@ internal sealed partial class Archetype
 
     /// <summary>
     /// Restores <paramref name="count"/> rows from a packed backup written by
-    /// <see cref="CopyToFlatBackup"/>: column <c>c</c>'s rows start at
+    /// <see cref="CopyToPackedBackup"/>: column <c>c</c>'s rows start at
     /// <paramref name="srcOffsets"/>[c]. Works for flat and chunked storage,
     /// including an archetype promoted to chunked after the capture; chunked
     /// rows are refilled into segments front to back.
     /// </summary>
-    internal void RestoreFlatBackup(Entity[] srcEntities, byte[] srcData, int[] srcOffsets, int count)
+    internal void RestorePackedBackup(Entity[] srcEntities, byte[] srcData, int[] srcOffsets, int count)
     {
         EnsureCapacity(count);
 
@@ -1045,34 +1045,32 @@ internal sealed partial class Archetype
 
     private static void ThrowIfManagedComponent(Type type)
     {
-        if (!ManagedReferenceCheck.IsManaged(type))
+        if (ComponentLayout.IsManaged(type))
         {
-            // Enum layout is fixed by its primitive underlying type. Reflection
-            // reports LayoutKind.Auto, but there are no fields to reorder.
-            if (type.IsEnum)
-                return;
-
-            // LayoutKind.Auto lets the CLR reorder fields for optimal alignment.
-            // Archetype and command/delta paths store and copy native component
-            // cells, so host-specific field positions could assign different
-            // logical values after a raw cell transfer. WorldSnapshot v5 uses a
-            // field codec, but the shared storage boundary must remain safe for
-            // every raw-cell path. Reject Auto layout to enforce determinism.
-            var layout = type.StructLayoutAttribute;
-            if (layout is not null && layout.Value == LayoutKind.Auto)
-            {
-                throw new NotSupportedException(
-                    $"Component {type.FullName ?? type.Name} uses LayoutKind.Auto, " +
-                    "which allows the CLR to reorder fields. This breaks cross-host " +
-                    "determinism because different hosts may produce different byte " +
-                    "layouts. Apply [StructLayout(LayoutKind.Sequential)] to the type.");
-            }
-            return;
+            throw new NotSupportedException(
+                $"Component {ComponentSchemaCodec.GetDisplayName(type)} contains managed references " +
+                "and cannot be stored in flat byte chunks.");
         }
 
-        throw new NotSupportedException(
-            $"Component {type.FullName ?? type.Name} contains managed references " +
-            "and cannot be stored in flat byte chunks.");
+        // LayoutKind.Auto lets the CLR reorder fields for optimal alignment.
+        // Archetype and command/delta paths store and copy native component
+        // cells, so host-specific field positions could assign different
+        // logical values after a raw cell transfer. An Auto field nested in a
+        // Sequential struct (DateTime, DateTimeOffset, ValueTuple, a user Auto
+        // struct) carries its host-specific layout too, so the whole field
+        // graph must be free of Auto layout.
+        if (ComponentLayout.FindAutoLayout(type) is { } autoType)
+        {
+            var location = autoType == type
+                ? ""
+                : $" through field type {ComponentSchemaCodec.GetDisplayName(autoType)}";
+            throw new NotSupportedException(
+                $"Component {ComponentSchemaCodec.GetDisplayName(type)} uses LayoutKind.Auto{location}, " +
+                "which allows the CLR to reorder fields. This breaks cross-host " +
+                "determinism because different hosts may produce different byte " +
+                "layouts. Apply [StructLayout(LayoutKind.Sequential)] to the type " +
+                "or replace the field.");
+        }
     }
 
     private static void AssertPositiveElementSize(int elementSize, Type componentType)

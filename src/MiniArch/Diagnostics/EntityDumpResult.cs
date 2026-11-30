@@ -16,21 +16,17 @@ public readonly struct EntityReport
     /// <summary>The entity's version (incremented on destroy/recycle).</summary>
     public int Version { get; }
 
-    /// <summary>Archetype info, null when the entity is dead.</summary>
-    public ArchetypeInfo? Archetype { get; }
-
-    /// <summary>Component list, empty when the entity is dead.</summary>
+    /// <summary>
+    /// The entity's components in archetype column order, which names its
+    /// archetype. Empty when the entity is dead.
+    /// </summary>
     public ReadOnlyCollection<ComponentInfo> Components { get; }
 
-    internal EntityReport(
-        bool isAlive, int id, int version,
-        ArchetypeInfo? archetype,
-        IList<ComponentInfo> components)
+    internal EntityReport(bool isAlive, int id, int version, IList<ComponentInfo> components)
     {
         IsAlive = isAlive;
         Id = id;
         Version = version;
-        Archetype = archetype;
         Components = new ReadOnlyCollection<ComponentInfo>(components);
     }
 
@@ -46,20 +42,12 @@ public readonly struct EntityReport
 
         var sb = new System.Text.StringBuilder();
         sb.AppendLine($"Entity #{Id} (v{Version}) — ALIVE");
-        if (Archetype.HasValue)
-        {
-            var a = Archetype.Value;
-            sb.AppendLine($"  Archetype: [{string.Join(", ", a.ComponentTypes)}] ({a.EntityCount} entities)");
-        }
         if (Components.Count > 0)
         {
             sb.AppendLine("  Components:");
             foreach (var c in Components)
             {
-                var rawBytes = c.RawBytes;
-                var hex = rawBytes is not null
-                    ? BitConverter.ToString(rawBytes).Replace("-", " ")
-                    : "(unreadable)";
+                var hex = BitConverter.ToString(c.RawBytes).Replace("-", " ");
                 sb.AppendLine($"    {c.Type.Name} ({c.SizeBytes} B): {hex}");
             }
         }
@@ -67,40 +55,23 @@ public readonly struct EntityReport
     }
 }
 
-/// <summary>Summary of an archetype's state.</summary>
-public readonly struct ArchetypeInfo
-{
-    /// <summary>Number of living entities in this archetype.</summary>
-    public int EntityCount { get; }
-
-    /// <summary>Component types that define this archetype's signature.</summary>
-    public ReadOnlyCollection<Type> ComponentTypes { get; }
-
-    internal ArchetypeInfo(int entityCount, IReadOnlyList<Type> componentTypes)
-    {
-        EntityCount = entityCount;
-        ComponentTypes = new ReadOnlyCollection<Type>(new List<Type>(componentTypes));
-    }
-}
-
 /// <summary>Single component value on an entity.</summary>
 public readonly struct ComponentInfo
 {
-    private readonly byte[]? _rawBytes;
+    private readonly byte[] _rawBytes;
 
     /// <summary>The component type.</summary>
     public Type Type { get; }
 
-    /// <summary>Size in bytes (0 for zero-sized components).</summary>
-    public int SizeBytes { get; }
+    /// <summary>Size in bytes.</summary>
+    public int SizeBytes => _rawBytes.Length;
 
-    /// <summary>Gets a defensive copy of the component value bytes. Null when unreadable.</summary>
-    public byte[]? RawBytes => _rawBytes is null ? null : (byte[])_rawBytes.Clone();
+    /// <summary>Defensive copy of the component bytes.</summary>
+    public byte[] RawBytes => (byte[])_rawBytes.Clone();
 
-    internal ComponentInfo(Type type, int sizeBytes, byte[]? rawBytes)
+    internal ComponentInfo(Type type, byte[] rawBytes)
     {
         Type = type;
-        SizeBytes = sizeBytes;
         _rawBytes = rawBytes;
     }
 }
