@@ -50,13 +50,11 @@ struct: MiniArch.Core.EntityAccessor
   Method: Has() -> System.Boolean where T : struct, System.ValueType
   Method: Set(in T& value) -> System.Void where T : struct, System.ValueType
 struct: MiniArch.Core.EntitySlot
-  Property: HasValue -> System.Boolean [get; ]
   Property: Value -> MiniArch.Entity [get; ]
   Operator: op_Implicit(MiniArch.Core.EntitySlot) -> MiniArch.Entity
 class: MiniArch.Core.FrameDelta
   Method: AsSpan() -> System.ReadOnlySpan<System.Byte>
   Method: Deserialize(System.ReadOnlySpan<System.Byte> wire) -> System.Void
-  Method: HasEntity(MiniArch.Entity entity) -> System.Boolean
   Method: Validate() -> System.Void
   Property: DeltaCount -> System.Int32 [get; ]
   Property: IsEmpty -> System.Boolean [get; ]

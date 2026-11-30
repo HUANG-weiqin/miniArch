@@ -308,7 +308,6 @@ Entity-bearing `LayoutKind.Auto` graphs remain unsupported and fail fast. Exact 
 public readonly struct EntitySlot
 {
     public Entity Value { get; }
-    public bool HasValue { get; }
     public static implicit operator Entity(EntitySlot slot) => slot.Value;
 }
 ```
@@ -330,7 +329,6 @@ it cannot be stored as an ECS component.
 | `MaxFrameBytes` | Maximum produced or accepted wire size (16 MiB) |
 | `MaxOpsPerFrame` | Maximum produced or accepted operation count (1,000,000) |
 | `DeltaCount` | Total number of delta entries |
-| `HasEntity(Entity)` | Check if an entity is referenced |
 | `IsEmpty` | Whether the delta has no entries |
 | `AsSpan()` | Expose the packed wire bytes without copying |
 | `Deserialize(ReadOnlySpan<byte>)` | Validate and copy wire bytes into a reusable delta |

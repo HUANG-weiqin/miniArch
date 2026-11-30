@@ -54,9 +54,6 @@ public readonly struct EntitySlot
     /// </summary>
     public Entity Value => _slot is not null ? _slot.Entity : _entity;
 
-    /// <summary>Whether this slot holds a non-default entity handle.</summary>
-    public bool HasValue => Value != default;
-
     /// <summary>
     /// Implicit conversion to <see cref="Entity"/>. Returns the current value
     /// of <see cref="Value"/> —placeholder before resolution, real entity after.

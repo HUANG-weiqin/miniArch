@@ -199,7 +199,6 @@ public sealed class EntitySlotTests
     {
         EntitySlot slot = default;
         Assert.Equal(default(Entity), slot.Value);
-        Assert.False(slot.HasValue);
     }
 
     [Fact]

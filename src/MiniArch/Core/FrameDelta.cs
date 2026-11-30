@@ -691,7 +691,7 @@ public sealed class FrameDelta
         _length = pos + size;
     }
 
-    // ── Decoder API (used by ReplayCore, HasEntity) ────────────────────
+    // ── Decoder API ────────────────────────────────────────────────────
 
     internal OpDecoder GetDecoder() => new(_buffer, _length, 0);
 
@@ -855,46 +855,6 @@ public sealed class FrameDelta
         }
 
         public int CurrentPosition => _pos;
-    }
-
-    // ── Entity scan ────────────────────────────────────────────────────
-
-    /// <summary>
-    /// Checks whether <paramref name="entity"/> appears as an operation endpoint.
-    /// Component payload Entity fields are not scanned.
-    /// O(n) linear scan over every operation.
-    /// </summary>
-    public bool HasEntity(Entity entity)
-    {
-        var decoder = GetDecoder();
-        while (decoder.MoveNext())
-        {
-            if (decoder.Entity.Equals(entity)) return true;
-            switch (decoder.Kind)
-            {
-                case DeltaOpKind.Add:
-                case DeltaOpKind.Set:
-                    decoder.SkipData();
-                    break;
-                case DeltaOpKind.Remove:
-                    decoder.ReadComponentType();
-                    break;
-                case DeltaOpKind.Create:
-                    decoder.SkipCreatePayload();
-                    break;
-                case DeltaOpKind.Reserve:
-                case DeltaOpKind.Release:
-                case DeltaOpKind.Destroy:
-                    // No extra payload beyond the entity read by MoveNext.
-                    break;
-                default:
-                    // MoveNext already rejects unknown op kinds, so reaching here
-                    // would indicate a logic bug rather than a corrupt stream.
-                    throw new InvalidOperationException(
-                        $"Unhandled DeltaOpKind {decoder.Kind} in HasEntity scan.");
-            }
-        }
-        return false;
     }
 
     // ── Varint helpers ─────────────────────────────────────────────────
