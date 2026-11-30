@@ -15,8 +15,7 @@ using FrameReadModels.ValueLab;
 Console.Error.WriteLine("ERROR: FrameReadModels ValueLab must be built in Release config.");
 Console.Error.WriteLine("  dotnet run -c Release --project tools/perf/FrameReadModels.ValueLab");
 Environment.ExitCode = 1;
-return;
-#endif
+#else
 
 const string CorrectnessOnlyArg = "--correctness-only";
 const string QuickArg = "--quick";
@@ -167,3 +166,4 @@ static void PrintUsage()
     Console.WriteLine();
     Console.WriteLine("Default: correctness (quick size) + quick benchmarks.");
 }
+#endif

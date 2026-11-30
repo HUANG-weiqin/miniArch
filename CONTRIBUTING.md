@@ -12,7 +12,7 @@ dotnet test miniArch.sln
 # Run benchmarks
 dotnet run -c Release --project tests/MiniArch.Benchmarks
 
-# Check for dead code (requires ripgrep: winget install BurntSushi.ripgrep.MSVC)
+# List dead-code candidates under src/ (name-based; the build after a deletion is the proof)
 .\tools\scripts\deadcode.ps1
 ```
 

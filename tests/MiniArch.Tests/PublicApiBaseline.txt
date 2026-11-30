@@ -7,6 +7,7 @@ class: MiniArch.ChangeWatch`3 where TComponent : struct, System.ValueType, TValu
   Method: Snapshot(MiniArch.World world) -> System.Void
   Property: Handler -> THandler& [get; ]
 delegate: MiniArch.ChunkAction : System.MulticastDelegate [System.Runtime.Serialization.ISerializable]
+  Constructor: ChunkAction(System.Object object, System.IntPtr method)
   Method: BeginInvoke(MiniArch.ChunkView chunk, System.AsyncCallback callback, System.Object object) -> System.IAsyncResult
   Method: EndInvoke(System.IAsyncResult result) -> System.Void
   Method: Invoke(MiniArch.ChunkView chunk) -> System.Void
@@ -16,6 +17,8 @@ struct: MiniArch.ChunkView
   Method: TryGetSpan(out System.Span<T>& span) -> System.Boolean where T : struct, System.ValueType
   Property: Count -> System.Int32 [get; ]
 class: MiniArch.ComponentBucketQuery`1 where TComponent : struct, System.ValueType, System.IEquatable<TComponent>
+  Constructor: ComponentBucketQuery`1(MiniArch.World world)
+  Constructor: ComponentBucketQuery`1(MiniArch.World world, MiniArch.QueryDescription scope)
   Method: ContainsKey(TComponent key) -> System.Boolean
   Method: Get(TComponent key, System.Span<MiniArch.Entity> destination) -> System.Int32
 class: MiniArch.ComponentSchema
@@ -23,6 +26,7 @@ class: MiniArch.ComponentSchema
   Method: Fingerprint() -> System.Byte[]
   Method: Import(System.Byte[] data) -> System.Type[]
 class: MiniArch.Core.CommandStream
+  Constructor: CommandStream(MiniArch.World world, System.Boolean deferredEntities = False)
   Method: Add(MiniArch.Entity entity, T component) -> System.Void where T : struct, System.ValueType
   Method: Clear() -> System.Void
   Method: Clone(MiniArch.Entity source) -> MiniArch.Entity
@@ -45,6 +49,7 @@ struct: MiniArch.Core.EntitySlot
   Property: Value -> MiniArch.Entity [get; ]
   Operator: op_Implicit(MiniArch.Core.EntitySlot) -> MiniArch.Entity
 class: MiniArch.Core.FrameDelta
+  Constructor: FrameDelta()
   Method: AsSpan() -> System.ReadOnlySpan<System.Byte>
   Method: Deserialize(System.ReadOnlySpan<System.Byte> wire) -> System.Void
   Method: Validate() -> System.Void
@@ -146,6 +151,7 @@ struct: MiniArch.Diagnostics.WorldDigestResult
 class: MiniArch.Diagnostics.WorldValidator
   Method: Validate(MiniArch.World world) -> MiniArch.Diagnostics.ValidationResult
 struct: MiniArch.Entity
+  Constructor: Entity(System.Int32 Id, System.Int32 Version)
   Method: CompareTo(MiniArch.Entity other) -> System.Int32
   Method: Deconstruct(out System.Int32& Id, out System.Int32& Version) -> System.Void
   Method: Equals(MiniArch.Entity other) -> System.Boolean
@@ -159,6 +165,7 @@ struct: MiniArch.Entity
   Operator: op_Equality(MiniArch.Entity, MiniArch.Entity) -> System.Boolean
   Operator: op_Inequality(MiniArch.Entity, MiniArch.Entity) -> System.Boolean
 class: MiniArch.FrameLookup`1 where TKey : struct, System.ValueType, System.IEquatable<TKey>
+  Constructor: FrameLookup`1(System.Int32 initialKeyCapacity = 0, System.Int32 initialRowCapacity = 0)
   Method: Build(MiniArch.World world, MiniArch.QueryDescription query, TSel selector = default) -> System.Void where TSel : struct, MiniArch.IFrameKeySelector<TKey>, System.ValueType
   Method: Clear() -> System.Void
   Method: EnsureCapacity(System.Int32 minKeyCapacity, System.Int32 minRowCapacity) -> System.Void
@@ -222,6 +229,7 @@ class: MiniArch.TransitionWatch`1 where THandler : struct, MiniArch.ITransitionH
   Method: Snapshot(MiniArch.World world) -> System.Void
   Property: Handler -> THandler& [get; ]
 class: MiniArch.World
+  Constructor: World(System.Int32 initialArchetypeCapacity = 128, System.Int32 entityCapacity = 64)
   Method: Access(MiniArch.Entity entity) -> MiniArch.Core.EntityAccessor
   Method: Add(MiniArch.Entity entity, T component) -> System.Void where T : struct, System.ValueType
   Method: CanonicalChecksum() -> System.Byte[]

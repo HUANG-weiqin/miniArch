@@ -204,16 +204,14 @@ public sealed class HardeningEdgeCaseTests
     /// <summary>
     /// Create(Entity(huge, 1)) without Reserve, replayed WITHOUT Validate.
     ///
-    /// Replay does not grow _records from wire ids (no OOM), so the Create
-    /// reads _records[100M], which is out of bounds → IndexOutOfRangeException.
-    ///
-    /// This documents a gap: for small entity IDs (within the current
-    /// _records), Replay without Validate creates a ghost entity; for huge
-    /// entity IDs it crashes with IndexOutOfRangeException. Always use
-    /// Validate() before Replay() for untrusted deltas.
+    /// Unvalidated replay of an invalid delta is undefined (Validate() is the
+    /// contract for untrusted wire), so only the memory-safety property is
+    /// pinned: Replay never sizes entity storage from a wire id, so the replay
+    /// fails without allocating 100M slots. The exception type is not part of
+    /// the contract.
     /// </summary>
     [Fact]
-    public void Replay_create_with_huge_entity_id_without_validate_crashes_index_out_of_range()
+    public void Replay_create_with_huge_entity_id_without_validate_fails_without_growing_storage()
     {
         var hugeId = 100_000_000;
         var buf = new List<byte>();
@@ -224,30 +222,11 @@ public sealed class HardeningEdgeCaseTests
         var delta = TestDelta.FromWire(buf.ToArray());
 
         var world = new World();
-        // No OOM, but the Create crashes because _records was never grown to 100M.
-        Assert.Throws<IndexOutOfRangeException>(() => new CommandStream(world).Replay(delta));
+        var ex = Record.Exception(() => new CommandStream(world).Replay(delta));
 
-        // World is in an inconsistent state after the crash (documented gap).
-        // EntityCount may be unreliable — calling destroy on what was created.
-        Assert.Equal(0, world.EntityCount);
-    }
-
-    /// <summary>
-    /// Degenerate create-only delta with small entity ID (0) — proves the
-    /// small-entity path works as a baseline: ghost entity is created,
-    /// no crash, no OOM.
-    /// </summary>
-    [Fact]
-    public void Replay_create_small_entity_without_validate_creates_ghost()
-    {
-        var delta = TestDelta.FromWire([(byte)DeltaOpKind.Create, 0x01, 0x01, 0x00]);
-        // Create(Entity(0, 1), compCount = 0) — small ID, fits in _records.
-
-        var world = new World();
-        new CommandStream(world).Replay(delta); // no Validate
-
-        // Ghost entity created: counts in query but not in EntityCount.
-        Assert.Equal(0, world.EntityCount);
+        Assert.NotNull(ex);
+        Assert.IsNotType<OutOfMemoryException>(ex);
+        Assert.True(world.EntityCapacity < hugeId);
     }
 
     /// <summary>

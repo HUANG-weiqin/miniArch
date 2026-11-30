@@ -285,10 +285,6 @@ node_modules/
 **/*.mdmp
 **/*.cab
 
-# Because we use resharper
-Directory.Build.props
-Directory.Build.targets
-
 # JetBrains Rider
 .idea/
 *.sln.iml
@@ -299,14 +295,10 @@ Directory.Build.targets
 # Test output
 test_output.txt
 
-# Local scripts
-tools/scripts/*.ps1
-
 # Profiling traces
 *.nettrace
 
-# Benchmark artifacts
-benchmarks/
+# Profiling output
 profiles/
 
 # Worktree workspaces
