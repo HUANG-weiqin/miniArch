@@ -2059,6 +2059,199 @@ public sealed class WorldSnapshotTests
     }
 
     [Fact]
+    public void Export_and_Import_round_trips_schema_independent_of_world()
+    {
+        var world = new World();
+        var entity = world.CreateEmpty();
+        world.Add<Position>(entity, new Position(0, 0));
+        world.Add<Velocity>(entity, new Velocity(0, 0));
+        world.Add<Health>(entity, new Health(0));
+
+        // Export: pure schema — no entity data, no world state
+        var schemaBytes = ComponentSchema.Export();
+        Assert.NotNull(schemaBytes);
+        Assert.True(schemaBytes.Length > 0, "Schema should not be empty");
+
+        // Import: resolve type names back to Type objects
+        var schemaTypes = ComponentSchema.Import(schemaBytes);
+
+        // Every registered type is present exactly once
+        Assert.Contains(typeof(Position), schemaTypes);
+        Assert.Contains(typeof(Velocity), schemaTypes);
+        Assert.Contains(typeof(Health), schemaTypes);
+        Assert.Equal(1, schemaTypes.Count(t => t == typeof(Position)));
+
+        world.Dispose();
+    }
+
+    [Fact]
+    public void Importing_same_schema_twice_is_idempotent()
+    {
+        var world = new World();
+        var entity = world.CreateEmpty();
+        world.Add<Position>(entity, new Position(0, 0));
+
+        var schemaBytes = ComponentSchema.Export();
+
+        // First import
+        var first = ComponentSchema.Import(schemaBytes);
+        // Second import — types already registered
+        var second = ComponentSchema.Import(schemaBytes);
+
+        // Same Type[] content
+        Assert.Equal(first, second);
+
+        world.Dispose();
+    }
+
+    [Fact]
+    public void Schema_import_rejects_corrupt_data()
+    {
+        // Bad magic: first 4 bytes should be 0x4D435343
+        var badMagic = new byte[] { 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 };
+        _ = Assert.Throws<InvalidDataException>(() => ComponentSchema.Import(badMagic));
+
+        // Unsupported format version
+        using (var ms = new MemoryStream())
+        using (var writer = new BinaryWriter(ms, Encoding.UTF8))
+        {
+            writer.Write(0x4D435343); // magic
+            writer.Write(999);        // bogus version
+            writer.Write(0);          // count
+            writer.Flush();
+            _ = Assert.Throws<InvalidDataException>(() => ComponentSchema.Import(ms.ToArray()));
+        }
+
+        // Truncated (count says 10 but no data follows)
+        using (var ms = new MemoryStream())
+        using (var writer = new BinaryWriter(ms, Encoding.UTF8))
+        {
+            writer.Write(0x4D435343); // magic
+            writer.Write(1);          // version
+            writer.Write(10);         // count — but no strings follow
+            writer.Flush();
+            _ = Assert.Throws<InvalidDataException>(() => ComponentSchema.Import(ms.ToArray()));
+        }
+
+        // Negative count
+        using (var ms = new MemoryStream())
+        using (var writer = new BinaryWriter(ms, Encoding.UTF8))
+        {
+            writer.Write(0x4D435343);
+            writer.Write(1);
+            writer.Write(-1);
+            writer.Flush();
+            _ = Assert.Throws<InvalidDataException>(() => ComponentSchema.Import(ms.ToArray()));
+        }
+
+        // Empty byte array (EndOfStreamException → InvalidDataException)
+        _ = Assert.Throws<InvalidDataException>(() => ComponentSchema.Import(Array.Empty<byte>()));
+
+        // Trailing bytes
+        var goodBytes = ComponentSchema.Export();
+        var padded = goodBytes.Concat(new byte[] { 1, 2, 3 }).ToArray();
+        _ = Assert.Throws<InvalidDataException>(() => ComponentSchema.Import(padded));
+    }
+
+    [Fact]
+    public void Schema_import_rejects_unresolvable_type()
+    {
+        using var ms = new MemoryStream();
+        using var writer = new BinaryWriter(ms, Encoding.UTF8);
+        writer.Write(0x4D435343); // magic
+        writer.Write(1);          // version
+        writer.Write(1);          // count
+        writer.Write("Some.NonExistent.Type, FakeAssembly");
+        writer.Flush();
+        _ = Assert.Throws<InvalidDataException>(() => ComponentSchema.Import(ms.ToArray()));
+    }
+
+    [Fact]
+    public void Schema_import_rejects_duplicate_type()
+    {
+        using var ms = new MemoryStream();
+        using var writer = new BinaryWriter(ms, Encoding.UTF8);
+        writer.Write(0x4D435343); // magic
+        writer.Write(1);          // version
+        writer.Write(2);          // count — two entries, same name
+        var typeName = typeof(Position).AssemblyQualifiedName!;
+        writer.Write(typeName);
+        writer.Write(typeName);
+        writer.Flush();
+        _ = Assert.Throws<InvalidDataException>(() => ComponentSchema.Import(ms.ToArray()));
+    }
+
+    [Fact]
+    public void Schema_import_rejects_generic_type()
+    {
+        using var ms = new MemoryStream();
+        using var writer = new BinaryWriter(ms, Encoding.UTF8);
+        writer.Write(0x4D435343);
+        writer.Write(1);
+        writer.Write(1);
+        // An open generic type (not a concrete component)
+        writer.Write(typeof(List<>).AssemblyQualifiedName!);
+        writer.Flush();
+        _ = Assert.Throws<InvalidDataException>(() => ComponentSchema.Import(ms.ToArray()));
+    }
+
+    [Fact]
+    public void Schema_import_handles_empty_schema()
+    {
+        using var ms = new MemoryStream();
+        using var writer = new BinaryWriter(ms, Encoding.UTF8);
+        writer.Write(0x4D435343); // magic
+        writer.Write(1);          // version
+        writer.Write(0);          // count = 0 → empty schema
+        writer.Flush();
+
+        var types = ComponentSchema.Import(ms.ToArray());
+        Assert.NotNull(types);
+        Assert.Empty(types);
+    }
+
+    [Fact]
+    public void Schema_import_null_throws_argument_null()
+    {
+        _ = Assert.Throws<ArgumentNullException>(() => ComponentSchema.Import(null!));
+    }
+
+    [Fact]
+    public void Schema_import_rejects_class_type()
+    {
+        var data = BuildComponentSchemaBlob(typeof(string).AssemblyQualifiedName!);
+
+        _ = Assert.Throws<InvalidDataException>(() => ComponentSchema.Import(data));
+    }
+
+    [Fact]
+    public void Schema_import_rejects_managed_field_struct()
+    {
+        var data = BuildComponentSchemaBlob(typeof(ManagedReferenceComponent).AssemblyQualifiedName!);
+
+        _ = Assert.Throws<InvalidDataException>(() => ComponentSchema.Import(data));
+    }
+
+    [Fact]
+    public void Schema_import_rejects_duplicate_resolved_type()
+    {
+        var data = BuildComponentSchemaBlob(
+            typeof(int).FullName!,
+            typeof(int).AssemblyQualifiedName!);
+
+        _ = Assert.Throws<InvalidDataException>(() => ComponentSchema.Import(data));
+    }
+
+    [Fact]
+    public void Schema_import_rejects_overlong_type_name_without_large_allocation()
+    {
+        var data = BuildComponentSchemaBlobWithRawStringByteLength(1024 * 1024);
+
+        var ex = Assert.Throws<InvalidDataException>(() => ComponentSchema.Import(data));
+        Assert.Contains("exceeds", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void Snapshot_load_rejects_unsupported_schema_types_as_invalid_data()
     {
         var shape = GetSchemaShape<int>();
@@ -2295,6 +2488,31 @@ public sealed class WorldSnapshotTests
         AssertInvalidSnapshot(data);
 
         Assert.DoesNotContain(schemaType, ComponentRegistry.Shared.GetRegisteredTypes());
+    }
+
+    private static byte[] BuildComponentSchemaBlob(params string[] schemaNames)
+    {
+        using var ms = new MemoryStream();
+        using var writer = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
+        writer.Write(0x4D435343);
+        writer.Write(1);
+        writer.Write(schemaNames.Length);
+        foreach (var name in schemaNames)
+            ComponentSchemaCodec.WriteSchemaName(writer, name);
+        writer.Flush();
+        return ms.ToArray();
+    }
+
+    private static byte[] BuildComponentSchemaBlobWithRawStringByteLength(int byteLength)
+    {
+        using var ms = new MemoryStream();
+        using var writer = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
+        writer.Write(0x4D435343);
+        writer.Write(1);
+        writer.Write(1);
+        writer.Flush();
+        Write7BitEncodedInt(ms, byteLength);
+        return ms.ToArray();
     }
 
     private const string ProbeModeEnvironmentVariable = "MINIARCH_SNAPSHOT_PROBE_MODE";
@@ -2701,4 +2919,16 @@ public sealed class WorldSnapshotTests
         IReadOnlyList<SnapshotColumnLayout> Columns);
 
     private sealed record SnapshotColumnLayout(Type ComponentType, int PayloadOffset, int PayloadLength);
+
+    private static void Write7BitEncodedInt(Stream stream, int value)
+    {
+        var remaining = (uint)value;
+        while (remaining >= 0x80)
+        {
+            stream.WriteByte((byte)(remaining | 0x80));
+            remaining >>= 7;
+        }
+
+        stream.WriteByte((byte)remaining);
+    }
 }
