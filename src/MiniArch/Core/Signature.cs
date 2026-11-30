@@ -1,4 +1,3 @@
-using System.Collections;
 using System.Runtime.CompilerServices;
 
 namespace MiniArch.Core;
@@ -6,7 +5,7 @@ namespace MiniArch.Core;
 /// <summary>
 /// Sorted set of component ids.
 /// </summary>
-internal sealed class Signature : IEquatable<Signature>, IEnumerable<ComponentType>
+internal sealed class Signature : IEquatable<Signature>
 {
     private readonly ComponentType[] _components;
     private readonly int _hashCode;
@@ -136,13 +135,6 @@ internal sealed class Signature : IEquatable<Signature>, IEnumerable<ComponentTy
     }
 
     /// <summary>
-    /// Returns an enumerator over the components.
-    /// </summary>
-    public IEnumerator<ComponentType> GetEnumerator() => ((IEnumerable<ComponentType>)_components).GetEnumerator();
-
-    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
-
-    /// <summary>
     /// Compares two signatures by value.
     /// </summary>
     public bool Equals(Signature? other)
@@ -178,80 +170,15 @@ internal sealed class Signature : IEquatable<Signature>, IEnumerable<ComponentTy
     /// </summary>
     public override int GetHashCode() => _hashCode;
 
-    private static ComponentType[] Normalize(IEnumerable<ComponentType> components)
+    // Sorted, deduplicated copy; the caller's array is never modified.
+    private static ComponentType[] Normalize(ComponentType[] components)
     {
-        var normalized = CopyToArray(components);
-        if (normalized.Length <= 1)
-        {
-            return normalized.Length == 0 ? Array.Empty<ComponentType>() : normalized;
-        }
-
-        var uniqueCount = SpanSorting.SortAndDeduplicate(normalized);
-
-        if (uniqueCount == normalized.Length)
-        {
-            return normalized;
-        }
-
-        var deduplicated = new ComponentType[uniqueCount];
-        Array.Copy(normalized, deduplicated, uniqueCount);
-        return deduplicated;
-    }
-
-    private static ComponentType[] CopyToArray(IEnumerable<ComponentType> components)
-    {
-        if (components is ComponentType[] array)
-        {
-            if (array.Length == 0)
-            {
-                return Array.Empty<ComponentType>();
-            }
-
-            var arrayCopy = new ComponentType[array.Length];
-            Array.Copy(array, arrayCopy, array.Length);
-            return arrayCopy;
-        }
-
-        if (components is ICollection<ComponentType> collection)
-        {
-            if (collection.Count == 0)
-            {
-                return Array.Empty<ComponentType>();
-            }
-
-            var collectionCopy = new ComponentType[collection.Count];
-            collection.CopyTo(collectionCopy, 0);
-            return collectionCopy;
-        }
-
-        using var enumerator = components.GetEnumerator();
-        if (!enumerator.MoveNext())
-        {
+        if (components.Length == 0)
             return Array.Empty<ComponentType>();
-        }
 
-        var buffer = new ComponentType[4];
-        var count = 0;
-        do
-        {
-            if (count == buffer.Length)
-            {
-                Array.Resize(ref buffer, buffer.Length * 2);
-            }
-
-            buffer[count] = enumerator.Current;
-            count++;
-        }
-        while (enumerator.MoveNext());
-
-        if (count == buffer.Length)
-        {
-            return buffer;
-        }
-
-        var trimmed = new ComponentType[count];
-        Array.Copy(buffer, trimmed, count);
-        return trimmed;
+        var normalized = (ComponentType[])components.Clone();
+        var uniqueCount = SpanSorting.SortAndDeduplicate(normalized);
+        return uniqueCount == normalized.Length ? normalized : normalized[..uniqueCount];
     }
 
     private static int ComputeHashCode(ReadOnlySpan<ComponentType> components) =>

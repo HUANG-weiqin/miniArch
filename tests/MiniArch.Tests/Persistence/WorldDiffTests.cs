@@ -329,7 +329,7 @@ public sealed class WorldDiffTests
     public void Pending_reservation_throws()
     {
         var world = new World();
-        world.ReserveDeferredEntityUnsafe();
+        world.ReserveEntity();
 
         Assert.Throws<InvalidOperationException>(() => WorldDiff.Compare(world, new World()));
     }

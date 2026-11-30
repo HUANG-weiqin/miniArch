@@ -25,7 +25,7 @@ public sealed class IntegrationTests
 
         Assert.True(world.TryGetLocation(entity, out var location));
         Assert.Equal(1, location.Archetype!.Signature.Count);
-        Assert.Contains(positionId, location.Archetype.Signature);
+        Assert.Contains(positionId, location.Archetype.Signature.AsSpan().ToArray());
 
         Assert.Equal(2, query.MatchedArchetypes.Count);
         // Both matching archetypes contribute a chunk (one empty, one with 1 entity).

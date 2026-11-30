@@ -831,14 +831,6 @@ public sealed partial class CommandStream
             return _world.GetOrCreateArchetype(Signature.Empty);
 
         // ── Canonical mask: use local cache ──
-        var generation = _world.ArchetypeCacheGeneration;
-        if (_maskCacheGeneration != generation)
-        {
-            _maskCacheGeneration = generation;
-            _maskCacheCount = 0;
-            _lastMaskArchetype = null;
-        }
-
         if (_lastMaskArchetype is { } last && _lastMask.Equals(mask))
             return last;
 

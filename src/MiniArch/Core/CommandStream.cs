@@ -64,7 +64,6 @@ public sealed partial class CommandStream
     private const int MaskCacheSize = 8;
     private MaskCacheSlot[] _maskCache = [];
     private int _maskCacheCount;
-    private int _maskCacheGeneration = -1;
     private ComponentMask _lastMask;
     private Archetype? _lastMaskArchetype;
 
@@ -184,7 +183,7 @@ public sealed partial class CommandStream
     private Entity CreateImpl()
     {
         ThrowIfStaleFrame();
-        var entity = _world.ReserveDeferredEntityUnsafe();
+        var entity = _world.ReserveEntity();
         GrowPendingBatchFor(entity.Id);
         var batchIdx = AllocBatchSlot(entity);
         _frozen.PendingBatch[entity.Id] = batchIdx;
@@ -711,7 +710,7 @@ public sealed partial class CommandStream
             if ((uint)batchIdx < (uint)_frozen.BatchCanceled.Length && _frozen.BatchCanceled[batchIdx])
                 continue;
 
-            var real = _world.ReserveDeferredEntityUnsafe();
+            var real = _world.ReserveEntity();
             resolveMap[seq] = real;
 
             _frozen.BatchEntities[batchIdx] = real;

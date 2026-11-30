@@ -5,6 +5,9 @@ namespace MiniArchTests.Core;
 
 public sealed class ChunkTests
 {
+    // Records for the standalone archetypes below; RemoveAt updates the moved entity's row here.
+    private readonly EntityRecord[] _records = new EntityRecord[1024];
+
     private readonly record struct Small(byte Value);
     private readonly record struct Position(int X, int Y);
     private readonly record struct Velocity(int X, int Y);
@@ -53,9 +56,9 @@ public sealed class ChunkTests
         AddEntity(archetype, second, new Position(2, 2), new Velocity(2, 2));
         AddEntity(archetype, third, new Position(3, 3), new Velocity(3, 3));
 
-        var moved = archetype.RemoveAt(1, out var movedEntity);
+        var movedEntity = archetype.RemoveAt(1, _records);
 
-        Assert.True(moved);
+        Assert.True(movedEntity.IsValid);
         Assert.Equal(third, movedEntity);
         Assert.Equal(third, archetype.GetEntity(1));
         Assert.Equal(new Position(3, 3), archetype.GetFlatComponentSpan<Position>(position)[1]);
@@ -70,9 +73,9 @@ public sealed class ChunkTests
 
         archetype.AddEntity(only);
 
-        var moved = archetype.RemoveAt(0, out var movedEntity);
+        var movedEntity = archetype.RemoveAt(0, _records);
 
-        Assert.False(moved);
+        Assert.False(movedEntity.IsValid);
         Assert.Equal(default, movedEntity);
         Assert.False(movedEntity.IsValid);
         Assert.Equal(0, archetype.EntityCount);
@@ -167,12 +170,12 @@ public sealed class ChunkTests
         AddEntity(archetype, first, firstPosition, firstVelocity);
         AddEntity(archetype, second, secondPosition, secondVelocity);
 
-        var moved = archetype.RemoveAt(0, out var movedEntity);
+        var movedEntity = archetype.RemoveAt(0, _records);
 
         var positions = archetype.GetFlatComponentSpan<Position>(position);
         var velocities = archetype.GetFlatComponentSpan<Velocity>(velocity);
 
-        Assert.True(moved);
+        Assert.True(movedEntity.IsValid);
         Assert.Equal(second, movedEntity);
         Assert.Equal(secondPosition, archetype.GetFlatComponentSpan<Position>(position)[0]);
         Assert.Equal(secondVelocity, archetype.GetFlatComponentSpan<Velocity>(velocity)[0]);
@@ -192,7 +195,7 @@ public sealed class ChunkTests
         AddEntityMixed(archetype, new Entity(2, 1), new Small(5), new Large(6, 7, 8));
 
         archetype.SetComponentAtTyped(archetype.GetComponentIndex(small), 0, new Small(9));
-        archetype.RemoveAt(0, out _);
+        archetype.RemoveAt(0, _records);
 
         Assert.Equal(new Small(5), archetype.GetFlatComponentSpan<Small>(small)[0]);
         Assert.Equal(new Large(6, 7, 8), archetype.GetFlatComponentSpan<Large>(large)[0]);

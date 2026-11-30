@@ -144,8 +144,8 @@ public sealed class WorldLifecycleTests
         Assert.True(world.TryGetLocation(entity, out var info));
         var positionId = ComponentRegistry.Shared.GetOrCreate<Position>();
         var velocityId = ComponentRegistry.Shared.GetOrCreate<Velocity>();
-        Assert.Contains(positionId, info.Archetype!.Signature);
-        Assert.Contains(velocityId, info.Archetype.Signature);
+        Assert.Contains(positionId, info.Archetype!.Signature.AsSpan().ToArray());
+        Assert.Contains(velocityId, info.Archetype.Signature.AsSpan().ToArray());
         Assert.Equal(0, info.RowIndex);
     }
 
@@ -159,8 +159,8 @@ public sealed class WorldLifecycleTests
 
         Assert.True(world.TryGetLocation(entity, out var info));
         Assert.Equal(2, info.Archetype!.Signature.Count);
-        Assert.Contains(positionId, info.Archetype.Signature);
-        Assert.Contains(velocityId, info.Archetype.Signature);
+        Assert.Contains(positionId, info.Archetype.Signature.AsSpan().ToArray());
+        Assert.Contains(velocityId, info.Archetype.Signature.AsSpan().ToArray());
 
         Assert.Equal(new Position(1, 2), info.Archetype.GetComponentAt<Position>(info.Archetype.GetComponentIndex(positionId), info.RowIndex));
         Assert.Equal(new Velocity(3, 4), info.Archetype.GetComponentAt<Velocity>(info.Archetype.GetComponentIndex(velocityId), info.RowIndex));
@@ -799,13 +799,13 @@ public sealed class WorldLifecycleTests
     public void TryReleaseReserved_releases_reserved_entity_and_returns_true()
     {
         var world = new World();
-        var reserved = world.ReserveDeferredEntity();
+        var reserved = world.ReserveEntity();
 
         var released = world.TryReleaseReserved(reserved);
 
         Assert.True(released);
         // The id must be back in the free list: the next reserve reuses it.
-        var next = world.ReserveDeferredEntity();
+        var next = world.ReserveEntity();
         Assert.Equal(reserved.Id, next.Id);
         Assert.NotEqual(reserved.Version, next.Version);
     }
@@ -825,7 +825,7 @@ public sealed class WorldLifecycleTests
     public void TryReleaseReserved_returns_false_for_already_released()
     {
         var world = new World();
-        var reserved = world.ReserveDeferredEntity();
+        var reserved = world.ReserveEntity();
 
         var first = world.TryReleaseReserved(reserved);
         var second = world.TryReleaseReserved(reserved);

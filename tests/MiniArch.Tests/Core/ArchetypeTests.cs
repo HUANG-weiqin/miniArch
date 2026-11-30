@@ -5,6 +5,10 @@ namespace MiniArchTests.Core;
 
 public sealed class ArchetypeTests
 {
+    // Records for the standalone archetypes below (entity ids stay under 16384);
+    // RemoveAt updates the moved entity's row here.
+    private readonly EntityRecord[] _records = new EntityRecord[16_384];
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
@@ -82,9 +86,9 @@ public sealed class ArchetypeTests
         var row3 = archetype.AddEntity(third);
         archetype.SetComponentAtTyped(0, row3, new Position(3, 3));
 
-        var moved = archetype.RemoveAt(1, out var movedEntity);
+        var movedEntity = archetype.RemoveAt(1, _records);
 
-        Assert.True(moved);
+        Assert.True(movedEntity.IsValid);
         Assert.Equal(third, movedEntity);
         Assert.Equal(third, archetype.GetEntity(1));
         Assert.Equal(new Position(3, 3), archetype.GetFlatComponentSpan<Position>(position)[1]);
@@ -102,10 +106,10 @@ public sealed class ArchetypeTests
 
         Assert.Equal(4, archetype.EntityCount);
 
-        archetype.RemoveAt(0, out _);
-        archetype.RemoveAt(0, out _);
-        archetype.RemoveAt(0, out _);
-        archetype.RemoveAt(0, out _);
+        archetype.RemoveAt(0, _records);
+        archetype.RemoveAt(0, _records);
+        archetype.RemoveAt(0, _records);
+        archetype.RemoveAt(0, _records);
 
         Assert.Equal(0, archetype.EntityCount);
 
@@ -138,6 +142,34 @@ public sealed class ArchetypeTests
         Assert.True(world.TryGetLocation(entity, out var secondLocation));
 
         Assert.Same(firstLocation.Archetype, secondLocation.Archetype);
+    }
+
+    [Fact]
+    public void First_add_or_remove_caches_the_edge_in_both_directions()
+    {
+        var world = new World();
+        var added = world.CreateEmpty();
+        Assert.True(world.TryGetLocation(added, out var empty));
+        world.Add(added, new Health(1));
+        Assert.True(world.TryGetLocation(added, out var withHealth));
+        var health = Component<Health>.ComponentType;
+
+        Assert.True(empty.Archetype!.TryGetAddDestination(health, out var addDestination));
+        Assert.Same(withHealth.Archetype, addDestination);
+        Assert.True(withHealth.Archetype!.TryGetRemoveDestination(health, out var removeDestination));
+        Assert.Same(empty.Archetype, removeDestination);
+
+        // The remove direction creates the edge the same way.
+        var removed = world.Create(new Position(1, 1), new Velocity(2, 2));
+        Assert.True(world.TryGetLocation(removed, out var both));
+        world.Remove<Velocity>(removed);
+        Assert.True(world.TryGetLocation(removed, out var positionOnly));
+        var velocity = Component<Velocity>.ComponentType;
+
+        Assert.True(both.Archetype!.TryGetRemoveDestination(velocity, out removeDestination));
+        Assert.Same(positionOnly.Archetype, removeDestination);
+        Assert.True(positionOnly.Archetype!.TryGetAddDestination(velocity, out addDestination));
+        Assert.Same(both.Archetype, addDestination);
     }
 
     [Fact]
@@ -197,8 +229,8 @@ public sealed class ArchetypeTests
         var r3 = archetype.AddEntity(new Entity(3, 1));
         archetype.SetComponentAtTyped(0, r3, new Position(3, 3));
 
-        var moved = archetype.RemoveAt(r1, out var movedEntity);
-        Assert.True(moved);
+        var movedEntity = archetype.RemoveAt(r1, _records);
+        Assert.True(movedEntity.IsValid);
         Assert.Equal(new Entity(3, 1), movedEntity);
         Assert.Equal(new Entity(3, 1), archetype.GetEntity(0));
         Assert.Equal(new Position(3, 3), archetype.GetComponentAt<Position>(0, 0));
@@ -220,8 +252,8 @@ public sealed class ArchetypeTests
         var r3 = archetype.AddEntity(new Entity(3, 1));
         archetype.SetComponentAtTyped(0, r3, new Position(30, 30));
 
-        var moved = archetype.RemoveAt(r1, out var movedEntity);
-        Assert.True(moved);
+        var movedEntity = archetype.RemoveAt(r1, _records);
+        Assert.True(movedEntity.IsValid);
         Assert.Equal(new Entity(3, 1), movedEntity);
         Assert.Equal(2, archetype.EntityCount);
     }
@@ -358,8 +390,8 @@ public sealed class ArchetypeTests
         Assert.Equal(110, archetype.EntityCount);
 
         // Remove row 1 (first segment, not last segment) → triggers cross-segment swap
-        var moved = archetype.RemoveAt(1, out var movedEntity);
-        Assert.True(moved);
+        var movedEntity = archetype.RemoveAt(1, _records);
+        Assert.True(movedEntity.IsValid);
         Assert.Equal(new Entity(209, 1), movedEntity);
         Assert.Equal(109, archetype.EntityCount);
 
@@ -401,7 +433,7 @@ public sealed class ArchetypeTests
         }
 
         // Cross-segment remove from first segment
-        archetype.RemoveAt(3, out var movedEntity);
+        var movedEntity = archetype.RemoveAt(3, _records);
         Assert.Equal(54, archetype.EntityCount);
 
         // Both component columns should reflect the moved entity
@@ -611,8 +643,8 @@ public sealed class ArchetypeTests
 
         // Last segment is empty (no entities added to it yet)
         // Now remove from the first segment — must find the last NON-empty segment
-        var moved = archetype.RemoveAt(0, out var movedEntity);
-        Assert.True(moved);
+        var movedEntity = archetype.RemoveAt(0, _records);
+        Assert.True(movedEntity.IsValid);
         Assert.Equal(new Entity(5, 1), movedEntity);
         Assert.Equal(4, archetype.EntityCount);
 
@@ -639,21 +671,21 @@ public sealed class ArchetypeTests
         archetype.EnsureCapacity(archetype.Capacity + 10000);
 
         // Remove the only entity — last entity globally, trailing empty segments exist
-        var moved = archetype.RemoveAt(0, out var movedEntity);
-        Assert.False(moved);
+        var movedEntity = archetype.RemoveAt(0, _records);
+        Assert.False(movedEntity.IsValid);
         Assert.Equal(default, movedEntity);
         Assert.Equal(0, archetype.EntityCount);
     }
 
-    // BUG: ReserveRows deadlocks when EnsureCapacity promotes a fresh archetype
-    // to chunked and GrowChunked creates multiple empty tail segments.
+    // BUG: ReserveRows deadlocked when EnsureCapacity promoted a fresh archetype
+    // to chunked and GrowChunked created multiple empty tail segments.
     //
-    // Trigger: capacity: 4096 + Component1024 (segCap = 2048).
+    // Trigger at the time: capacity: 4096 + Component1024 (segCap = 2048).
     //   _capacity * 2 (8192) > _segmentCapacity (2048) → first EnsureCapacity
-    //   inside ReserveRows takes the promotion branch:
-    //     1. ConvertToChunked general path creates 1 segment (Count=0).
+    //   inside ReserveRows took the promotion branch:
+    //     1. ConvertToChunked general path created 1 segment (Count=0).
     //     2. requiredCapacity (5000) > Capacity (2048) → GrowChunked(5000)
-    //        creates 3 more empty segments → 4 segments, ALL empty.
+    //        created 3 more empty segments → 4 segments, ALL empty.
     //   ReserveRows' chunked loop then fills ONLY the last segment
     //   (lastSegIdx = _segmentCount - 1 = 3). After filling seg[3] (2048 rows),
     //   remaining = 2952, but seg[3] is full and seg[0..2] are empty. The loop
@@ -707,67 +739,62 @@ public sealed class ArchetypeTests
         public fixed byte Pad[1020];
     }
 
-    // BUG: when non-chunked _capacity > _segmentCapacity at promotion time,
-    // ConvertToChunked wrapped the oversized flat buffer as segment[0].
-    // GetSegmentAndLocal then mapped globalRow >= _segmentCapacity to
-    // non-existent segments, returning zero / corrupt data.
-    //
-    // Path A: constructor capacity overshoots segment capacity.
+    // BUG: the constructor took its capacity unclamped, so a capacity above one
+    // segment produced an oversized flat buffer (which once also corrupted the
+    // row mapping when promoted). Flat capacity is now at most one segment and
+    // rows past it promote to chunked storage with correct row mapping.
     [Fact]
-    public void BUG_capacity_above_segment_capacity_corrupts_row_mapping_on_promote()
+    public void BUG_constructor_capacity_is_clamped_to_one_segment_and_rows_map_after_promotion()
     {
         var registry = new ComponentRegistry();
         var comp = registry.GetOrCreate<Component1024>();
         var archetype = new Archetype(new Signature(comp), [typeof(Component1024)], capacity: 4096);
+        Assert.False(archetype.IsChunked);
+        Assert.Equal(archetype.SegmentCapacity, archetype.Capacity);
 
         for (var i = 0; i < 3000; i++)
         {
             archetype.AddEntity(new Entity(i + 1, 1));
             archetype.SetComponentAtTyped(0, i, new Component1024 { Value = i + 100 });
         }
-        Assert.False(archetype.IsChunked);
-
-        archetype.ForceChunkedForTesting();
         Assert.True(archetype.IsChunked);
+        Assert.Equal(2, archetype.SegmentCount);
 
-        // Rows >= 2048 must land in segment[1] with correct, rebased data.
+        // Rows >= 2048 land in segment[1] with the data written to them.
         Assert.Equal(2148, archetype.GetComponentAt<Component1024>(0, 2048).Value);
         Assert.Equal(3099, archetype.GetComponentAt<Component1024>(0, 2999).Value);
     }
 
-    // BUG path B: EnsureCapacity doubling branch (newCapacity = max(required,
-    // _capacity*2)) can inflate _capacity past _segmentCapacity via a bulk
-    // ReserveRows, leaving an oversized flat buffer that corrupts on promote.
+    // BUG: a bulk AllocateRows above one segment grew the flat buffer to the
+    // requested size (EnsureCapacity took max(required, 2 * capacity) with no
+    // cap); the next growth then copied every row into segments. Bulk
+    // allocation now promotes directly to the segments it needs.
     [Fact]
-    public void BUG_bulk_reserve_above_segment_capacity_corrupts_row_mapping_on_promote()
+    public void BUG_bulk_allocate_above_segment_capacity_promotes_instead_of_growing_flat()
     {
         var registry = new ComponentRegistry();
         var comp = registry.GetOrCreate<Component1024>();
         var archetype = new Archetype(new Signature(comp), [typeof(Component1024)], capacity: 4);
 
-        // Bulk reserve overshoots: EnsureCapacity(3000) → newCapacity=3000.
         archetype.AllocateRows(3000);
+        Assert.True(archetype.IsChunked);
+        Assert.Equal(2, archetype.SegmentCount);
 
         for (var i = 0; i < 3000; i++)
         {
             archetype.WriteEntityAt(i, new Entity(i + 1, 1));
             archetype.SetComponentAtTyped(0, i, new Component1024 { Value = i + 100 });
         }
-        Assert.False(archetype.IsChunked);
-
-        archetype.ForceChunkedForTesting();
-        Assert.True(archetype.IsChunked);
 
         Assert.Equal(2148, archetype.GetComponentAt<Component1024>(0, 2048).Value);
         Assert.Equal(3099, archetype.GetComponentAt<Component1024>(0, 2999).Value);
     }
 
-    // Regression: multi-column offset rebasing during oversized-capacity
-    // promotion. Column byte offsets differ between the flat layout (based on
-    // _capacity) and the segment layout (based on _segmentCapacity). Each
-    // column's data must be independently rebased.
+    // Column byte offsets differ between the flat layout (based on the flat
+    // capacity) and the segment layout (based on _segmentCapacity). Promotion
+    // must rebase each column independently.
     [Fact]
-    public void Promote_above_segment_capacity_preserves_multi_column_offsets()
+    public void Natural_promotion_above_segment_capacity_preserves_multi_column_offsets()
     {
         var registry = new ComponentRegistry();
         var posComp = registry.GetOrCreate<Position>();
@@ -781,7 +808,6 @@ public sealed class ArchetypeTests
             archetype.SetComponentAtTyped(0, i, new Position(i, i + 1));
             archetype.SetComponentAtTyped(1, i, new Component1024 { Value = i + 100 });
         }
-        archetype.ForceChunkedForTesting();
         Assert.True(archetype.IsChunked);
 
         // Row 2048 = first row of segment[1]. Both columns must rebase correctly.
@@ -910,7 +936,7 @@ public sealed class ArchetypeTests
         Assert.True(count > 0);
 
         // Remove middle entity via swap-remove.
-        archetype.RemoveAt(count / 2, out var movedEntity);
+        var movedEntity = archetype.RemoveAt(count / 2, _records);
 
         // Verify entities via GetEntities() (flat cache).
         var entities = archetype.GetEntities();
@@ -1147,7 +1173,7 @@ public sealed class ArchetypeTests
         Assert.True(archetype.IsChunked);
 
         // Remove it — now _count = 0, one segment exists with Count=0
-        archetype.RemoveAt(0, out _);
+        archetype.RemoveAt(0, _records);
         Assert.Equal(0, archetype.EntityCount);
 
         // Add empty segments via EnsureCapacity (GrowChunked creates empty tail segments)
@@ -1175,9 +1201,9 @@ public sealed class ArchetypeTests
         archetype.AddEntity(new Entity(1, 1));
         archetype.SetComponentAtTyped(0, 0, new Component1024 { Value = 42 });
 
-        var moved = archetype.RemoveAt(0, out var movedEntity);
+        var movedEntity = archetype.RemoveAt(0, _records);
 
-        Assert.False(moved);
+        Assert.False(movedEntity.IsValid);
         Assert.Equal(default, movedEntity);
         Assert.Equal(0, archetype.EntityCount);
         Assert.Equal(0, archetype.GetEntities().Length);
@@ -1200,8 +1226,8 @@ public sealed class ArchetypeTests
             archetype.SetComponentAtTyped(0, r, new Component1024 { Value = i * 10 });
         }
 
-        var moved = archetype.RemoveAt(1, out var movedEntity);
-        Assert.True(moved);
+        var movedEntity = archetype.RemoveAt(1, _records);
+        Assert.True(movedEntity.IsValid);
         Assert.Equal(new Entity(5, 1), movedEntity);
         Assert.Equal(4, archetype.EntityCount);
         Assert.Equal(new Component1024 { Value = 40 }, archetype.GetComponentAt<Component1024>(0, 1));
@@ -1236,7 +1262,7 @@ public sealed class ArchetypeTests
 
         // Remove the last entity (from segment[1]) so segment[1] has capacity
         // RemoveAt on last row triggers no-swap path, decrements seg[1].Count
-        archetype.RemoveAt(segCap * 2 - 1, out _);
+        archetype.RemoveAt(segCap * 2 - 1, _records);
         Assert.Equal(segCap * 2 - 1, archetype.EntityCount);
         // seg[1] now has Count = segCap - 1
 
@@ -1286,7 +1312,7 @@ public sealed class ArchetypeTests
         // Actually the right approach: remove enough from the LAST segment (seg[0])
         // to create capacity, not from the middle.
         // Remove from row segCap-1 (last row of seg[0], no-swap path):
-        archetype.RemoveAt(segCap - 1, out _);
+        archetype.RemoveAt(segCap - 1, _records);
         // Now seg[0].Count = segCap - 1, _count = segCap - 1
         Assert.Equal(segCap - 1, archetype.EntityCount);
 
@@ -1324,18 +1350,18 @@ public sealed class ArchetypeTests
         Assert.Equal(5, gen0);
 
         // Remove should bump generation, forcing a cache rebuild next GetEntities
-        archetype.RemoveAt(0, out _);
+        archetype.RemoveAt(0, _records);
         var gen1 = archetype.GetEntities();
         Assert.Equal(4, gen1.Length);
 
         // Sequential removes all work correctly
-        archetype.RemoveAt(0, out _);
-        archetype.RemoveAt(0, out _);
-        archetype.RemoveAt(0, out _);
+        archetype.RemoveAt(0, _records);
+        archetype.RemoveAt(0, _records);
+        archetype.RemoveAt(0, _records);
         var gen2 = archetype.GetEntities();
         Assert.Equal(1, gen2.Length);
 
-        archetype.RemoveAt(0, out _);
+        archetype.RemoveAt(0, _records);
         Assert.Equal(0, archetype.EntityCount);
         Assert.Equal(0, archetype.GetEntities().Length);
     }
@@ -2147,7 +2173,9 @@ public sealed class ArchetypeTests
                     var entities = archetype.GetEntities();
                     var removeIdx = rng.Next(0, entities.Length);
                     var removedId = entities[removeIdx].Id;
-                    archetype.RemoveAt(removeIdx, out var moved);
+                    var moved = archetype.RemoveAt(removeIdx, _records);
+                    if (moved.IsValid)
+                        Assert.Equal(removeIdx, _records[moved.Id].RowIndex);
                     tracker.Remove(removedId);
                     // moved entity's row changed — its Value is now at removeIdx
                     if (moved.IsValid && tracker.ContainsKey(moved.Id))
@@ -2239,7 +2267,9 @@ public sealed class ArchetypeTests
                     var entities = archetype.GetEntities();
                     var removeIdx = rng.Next(0, entities.Length);
                     var removedId = entities[removeIdx].Id;
-                    archetype.RemoveAt(removeIdx, out var moved);
+                    var moved = archetype.RemoveAt(removeIdx, _records);
+                    if (moved.IsValid)
+                        Assert.Equal(removeIdx, _records[moved.Id].RowIndex);
                     tracker.Remove(removedId);
                     if (moved.IsValid && tracker.ContainsKey(moved.Id))
                     {

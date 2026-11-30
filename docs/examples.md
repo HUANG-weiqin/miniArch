@@ -505,7 +505,7 @@ var entity = world.Create(new Position(0, 0), new Velocity(1, 2), new Health(100
 var accessor = world.Access(entity);
 ref Position pos = ref accessor.Get<Position>();
 ref Velocity vel = ref accessor.Get<Velocity>();
-accessor.Set(new Health(80));
+accessor.Get<Health>() = new Health(80);  // Get returns a writable ref
 bool hasArmor = accessor.Has<Armor>();  // false
 
 readonly record struct Position(float X, float Y);
@@ -1310,13 +1310,16 @@ using MiniArch;
 var world = new World();
 var e = world.Create(new Position(0, 0), new Health(100), new Mana(50));
 
-// Accessor caches the archetype+row, so each subsequent Get/Set/Has is cheaper
+// Accessor caches the archetype+row, so each subsequent Get/Has is cheaper.
+// Get returns a writable ref.
 var accessor = world.Access(e);
-ref var pos = ref accessor.GetRef<Position>();
+ref var pos = ref accessor.Get<Position>();
 pos = new Position(pos.X + 10, pos.Y + 10);
 
-accessor.Set(new Health(accessor.Get<Health>().Value - 20));
-accessor.Set(new Mana(accessor.Get<Mana>().Value + 10));
+ref var health = ref accessor.Get<Health>();
+health = new Health(health.Value - 20);
+ref var mana = ref accessor.Get<Mana>();
+mana = new Mana(mana.Value + 10);
 
 // Must discard accessor before any structural change (Add/Remove)
 Console.WriteLine($"pos={world.Get<Position>(e)} health={world.Get<Health>(e)} mana={world.Get<Mana>(e)}");

@@ -6,8 +6,9 @@ namespace MiniArch.Core;
 /// <summary>
 /// Cached entity accessor for multiple component reads/writes on the same entity.
 /// Performs the entity→(archetype,row) lookup once, then all subsequent
-/// <see cref="Get{T}"/>, <see cref="Set{T}"/>, and <see cref="Has{T}"/> calls
-/// operate directly on the cached location.
+/// <see cref="Get{T}"/> and <see cref="Has{T}"/> calls operate directly on the
+/// cached location. <see cref="Get{T}"/> returns a writable reference, so
+/// <c>accessor.Get&lt;T&gt;() = value</c> is the write.
 /// </summary>
 /// <remarks>
 /// This is a <c>ref struct</c> — stack-only, cannot be boxed, stored in fields,
@@ -40,27 +41,9 @@ public ref struct EntityAccessor
         Debug.Assert(_archetype.TryGetComponentIndex(Component<T>.ComponentType, out _),
             $"EntityAccessor.Get<{typeof(T).Name}>(): the entity's archetype " +
             $"does not contain component {typeof(T).Name}. Verify with Has<T>() " +
-            $"before calling Get<T>(), or use TryGet<T>().");
+            $"before calling Get<T>().");
         var columnIndex = _archetype.GetComponentIndexFast(Component<T>.ComponentType);
         return ref _archetype.GetComponentRefAt<T>(columnIndex, _row);
-    }
-
-    /// <summary>
-    /// Writes a component value directly to the accessed entity.
-    /// Assumes the component already exists on the entity (i.e. is part of the
-    /// entity's archetype). For adding new components, use <c>CommandStream.Add&lt;T&gt;</c>.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void Set<T>(in T value) where T : unmanaged
-    {
-        Debug.Assert(_archetype is not null,
-            "EntityAccessor was default-initialized; use World.Access() to obtain a valid accessor.");
-        Debug.Assert(_archetype.TryGetComponentIndex(Component<T>.ComponentType, out _),
-            $"EntityAccessor.Set<{typeof(T).Name}>(): the entity's archetype " +
-            $"does not contain component {typeof(T).Name}. Verify with Has<T>() " +
-            $"before calling Set<T>(), or add the component first.");
-        var columnIndex = _archetype.GetComponentIndexFast(Component<T>.ComponentType);
-        _archetype.SetComponentAtTyped(columnIndex, _row, in value);
     }
 
     /// <summary>

@@ -631,7 +631,7 @@ public sealed partial class CommandStream
             {
                 ref var entry = ref Unsafe.Add(ref entriesRef, i);
                 var row = Unsafe.Add(ref rowsRef, i);
-                arch.SetComponentAtTypedNoTrack(colIdx, row, in entry.Value);
+                arch.SetComponentAtTyped(colIdx, row, in entry.Value);
             }
         }
 
@@ -661,9 +661,9 @@ public sealed partial class CommandStream
 
                 var row = Unsafe.Add(ref rowsRef, i);
                 if (!cachedIsChunked)
-                    arch.SetComponentAtFlatNoTrack<T>(cachedColIdx, cachedByteOffset, row, in entry.Value);
+                    arch.SetComponentAtFlat<T>(cachedByteOffset, row, in entry.Value);
                 else
-                    arch.SetComponentAtTypedNoTrack(cachedColIdx, row, in entry.Value);
+                    arch.SetComponentAtTyped(cachedColIdx, row, in entry.Value);
             }
         }
 
@@ -693,9 +693,9 @@ public sealed partial class CommandStream
                 }
 
                 if (!fastIsChunked)
-                    arch.SetComponentAtFlatNoTrack<T>(fastColIdx, fastByteOffset, record.RowIndex, in entry.Value);
+                    arch.SetComponentAtFlat<T>(fastByteOffset, record.RowIndex, in entry.Value);
                 else
-                    arch.SetComponentAtTypedNoTrack(fastColIdx, record.RowIndex, in entry.Value);
+                    arch.SetComponentAtTyped(fastColIdx, record.RowIndex, in entry.Value);
             }
         }
 
@@ -732,9 +732,9 @@ public sealed partial class CommandStream
                     }
 
                     if (!lastIsChunkedMixed)
-                        arch.SetComponentAtFlatNoTrack<T>(lastColIdx, lastByteOffsetMixed, record.RowIndex, in entry.Value);
+                        arch.SetComponentAtFlat<T>(lastByteOffsetMixed, record.RowIndex, in entry.Value);
                     else
-                        arch.SetComponentAtTypedNoTrack(lastColIdx, record.RowIndex, in entry.Value);
+                        arch.SetComponentAtTyped(lastColIdx, record.RowIndex, in entry.Value);
                 }
                 else
                 {

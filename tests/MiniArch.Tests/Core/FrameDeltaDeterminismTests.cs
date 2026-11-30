@@ -634,7 +634,7 @@ public sealed class FrameDeltaDeterminismTests
     /// <summary>
     /// Regression test for a source/shadow free-list ordering divergence.
     /// When multiple pending entities are cancelled in the same frame,
-    /// Submit (recording phase) uses PopFreeIdUnsafe (LIFO pop from end of
+    /// Submit (recording phase) uses AcquireEntityId (LIFO pop from end of
     /// free-list array) while Replay (EnsureReplayReservation) previously used
     /// RemoveFromFreeList with swap-remove semantics. The swap-remove reordered
     /// survivors, so a single frame with 2+ cancelled pending entities produced

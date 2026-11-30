@@ -449,7 +449,7 @@ archetypes.
 var accessor = world.Access(entity);
 ref var pos = ref accessor.Get<Position>();
 ref var vel = ref accessor.Get<Velocity>();
-accessor.Set(new Health(100));
+accessor.Get<Health>() = new Health(100); // Get returns a writable ref
 bool hasArmor = accessor.Has<Armor>();
 ```
 

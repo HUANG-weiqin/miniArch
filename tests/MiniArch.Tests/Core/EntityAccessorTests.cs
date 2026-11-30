@@ -53,19 +53,6 @@ public sealed class EntityAccessorTests
     }
 
     [Fact]
-    public void Access_set_writes_component()
-    {
-        var world = new World();
-        var entity = world.Create(new Position(1, 2));
-
-        var acc = world.Access(entity);
-        acc.Set(new Position(9, 8));
-
-        Assert.Equal(9, world.Get<Position>(entity).X);
-        Assert.Equal(8, world.Get<Position>(entity).Y);
-    }
-
-    [Fact]
     public void Access_has_returns_true_for_existing_component()
     {
         var world = new World();
@@ -119,7 +106,7 @@ public sealed class EntityAccessorTests
         var acc = world.Access(entity);
         ref var h = ref acc.Get<Health>();
         h = new Health(200);
-        acc.Set(new Position(5, 6));
+        acc.Get<Position>() = new Position(5, 6);
 
         Assert.Equal(200, world.Get<Health>(entity).Value);
         Assert.Equal(5, world.Get<Position>(entity).X);

@@ -30,10 +30,10 @@ namespace MiniArch;
 /// <see cref="RestoreState"/>, and <see cref="WorldStateSnapshot.Dispose"/> are
 /// single-threaded lease operations and must not overlap any other access to
 /// the same World.</item>
-    /// <item><c>ReserveDeferredEntity</c> takes a lock and is safe to call from
-    /// background threads (e.g. async snapshot building); this is the only
-    /// write path that is internally synchronized. Multiple <c>CommandStream</c>
-    /// instances must not concurrently reserve ids against the same world.</item>
+/// <item><b>Id reservation</b> — recording a create on a <c>CommandStream</c>
+/// reserves World ids on the calling thread, and the async submit methods
+/// resolve deferred ids before their worker starts. Record and submit every
+/// stream of a World from that World's single writer thread.</item>
 /// </list>
 /// </remarks>
 public sealed partial class World : IDisposable
@@ -42,12 +42,12 @@ public sealed partial class World : IDisposable
     internal const int MaxChunkCapacity = 1 << 20;
 
     private readonly Dictionary<Signature, Archetype> _archetypes = new();
-    // Mask-keyed cache for zero-allocation archetype lookup on the Replay path.
-    // Only populated for archetypes whose ComponentMask is canonical —i.e. every
-    // component id is < 512 (PopCount(mask) == component count). Archetypes with
-    // high-id components are intentionally absent from this cache and always go
-    // through the Signature-keyed dictionary above, preserving the library's
-    // "arbitrary component id range" contract.
+    // Secondary index of every archetype whose ComponentMask is canonical (all
+    // component ids < 512, so PopCount(mask) == component count and the mask is
+    // a unique key), filled when the archetype is created; mask lookups resolve
+    // without allocating a Signature. A non-canonical mask is not a unique key,
+    // so those archetypes are only in _archetypes (plus the lazily filled
+    // _archetypeByHash lookup cache); component ids stay unbounded.
     private readonly Dictionary<ComponentMask, Archetype> _archetypeByMask = new();
 
     // Hash-keyed cache for non-canonical masks (component ids >= 512).
@@ -77,9 +77,10 @@ public sealed partial class World : IDisposable
     private bool[] _destroyFullGroups = [];
 
     /// <summary>
-    /// Incremented on every <see cref="ReleaseReservedEntity"/> and
-    /// <see cref="TryReleaseReserved"/> call. Used by <see cref="CommandStream"/>
-    /// as an epoch guard to avoid scanning pending batches on the normal Submit path.
+    /// Incremented whenever a reservation is released (<see cref="TryReleaseReserved"/>,
+    /// which <see cref="ReleaseReservedEntity"/> also goes through). Used by
+    /// <see cref="CommandStream"/> as an epoch guard to avoid scanning pending
+    /// batches on the normal Submit path.
     /// </summary>
     internal int ReservedReleaseEpoch;
 
@@ -92,14 +93,14 @@ public sealed partial class World : IDisposable
     internal int _deferredEpoch;
 #endif
 
-    // Placeholder —local real entity mapping for FrameDelta replay.
+    // Placeholder -> local real entity mapping for FrameDelta replay.
     // Indexed by placeholder seq (Entity.Version when Id == -1).
-    // Reused across ReplayCore calls —never allocated per-call in steady state.
+    // Reused across ReplayCore calls; never allocated per call in steady state.
     // mapLen resets to 0 at the start of each ReplayCore call to prevent stale
     // mappings from previous frames leaking into the current replay.
     private Entity[] _replayPlaceholderMap = [];
-    // Number of valid entries in _replayPlaceholderMap (power-of-two array length).
-    // Snapshot by Replay() to populate the internal mapping for TryResolvePlaceholder.
+    // Valid prefix length of _replayPlaceholderMap: published by ReplayCore,
+    // read by TryResolvePlaceholder, reset to 0 by RestoreState and Dispose.
     private int _replayMapCount;
 
     private EntityRecord[] _records;
@@ -110,7 +111,6 @@ public sealed partial class World : IDisposable
     private int[] _freeIds;
     private int _freeIdCount;
 
-    private volatile int _createArchetypeCacheGeneration;
     private readonly List<Entity> _destroyOrderScratch;
     private int[] _destroyVisitedGen = [];
     private int _destroyCurrentGen;
@@ -182,7 +182,6 @@ public sealed partial class World : IDisposable
         _replayMapCount = 0;
         _stateSnapshotPool.Clear();
         ClearCreateArchetypeCache();
-        _createArchetypeCacheGeneration = int.MaxValue;
     }
 
     internal bool IsDisposed => _disposed;
@@ -220,40 +219,15 @@ public sealed partial class World : IDisposable
 #endif
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void AssertAlive(Entity entity)
-    {
-        if ((uint)entity.Id >= (uint)_entitySlotCount)
-            throw new InvalidOperationException(
-                $"Entity {entity} is not alive: id {entity.Id} exceeds current slot count ({_entitySlotCount}). " +
-                "This entity was never created or the handle is corrupt. " +
-                "Use World.IsAlive() before accessing an entity if you are unsure.");
-        ref var record = ref _records[entity.Id];
-        if (!record.IsOccupied)
-            throw new InvalidOperationException(
-                $"Entity {entity} is not alive: slot {entity.Id} is not occupied. " +
-                "The entity may have been destroyed. Use World.IsAlive() to check.");
-        if (record.Version != entity.Version)
-            throw new InvalidOperationException(
-                $"Entity {entity} is not alive: version mismatch (current: {record.Version}, expected: {entity.Version}). " +
-                "The entity handle is stale—it was destroyed and the slot has been reused. " +
-                "Use World.IsAlive() to obtain a fresh entity handle.");
-    }
-
     /// <summary>
     /// Gets the entity metadata capacity.
     /// </summary>
     public int EntityCapacity => _records.Length;
 
     /// <summary>
-    /// Gets the number of currently alive entities.
+    /// Number of alive entities. Ids reserved by a <c>CommandStream</c> that has
+    /// not been submitted are not counted. O(1) and allocation-free.
     /// </summary>
-    /// <remarks>
-    /// This value is computed from internal counters and may be negative if
-    /// invariants are temporarily violated (e.g., during rollback or replay).
-    /// Use <c>Math.Max(0, world.EntityCount)</c> for display or allocation sizing.
-    /// This property is O(1) and allocation-free.
-    /// </remarks>
     public int EntityCount
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -299,8 +273,6 @@ public sealed partial class World : IDisposable
     internal Archetype[] Archetypes => Volatile.Read(ref _archetypeSnapshot);
 
     internal int ArchetypeCount => Volatile.Read(ref _archetypeSnapshot).Length;
-
-    internal int ArchetypeCacheGeneration => _createArchetypeCacheGeneration;
 
     /// <summary>
     /// Creates a <see cref="ChangeWatch{TComponent, THandler}"/> that tracks value changes
@@ -384,14 +356,8 @@ public sealed partial class World : IDisposable
     public bool Has<T>(Entity entity) where T : unmanaged
     {
         AssertNotDisposed();
-        if ((uint)entity.Id >= (uint)_entitySlotCount)
-            return false;
-
-        ref var record = ref _records[entity.Id];
-        if (!record.IsOccupied || record.Version != entity.Version)
-            return false;
-
-        return record.Archetype!.TryGetComponentIndex(Component<T>.ComponentType, out _);
+        return TryGetLocation(entity, out var record)
+            && record.Archetype!.TryGetComponentIndex(Component<T>.ComponentType, out _);
     }
 
     /// <summary>
@@ -403,8 +369,7 @@ public sealed partial class World : IDisposable
     public T Get<T>(Entity entity) where T : unmanaged
     {
         AssertNotDisposed();
-        AssertAlive(entity);
-        ref var record = ref _records[entity.Id];
+        var record = RequireLocation(entity);
         var arch = record.Archetype!;
         if (!arch.TryGetComponentIndex(GetComponentType<T>(), out var componentIndex))
             ThrowComponentNotFound<T>(entity);
@@ -420,8 +385,7 @@ public sealed partial class World : IDisposable
     public ref T GetRef<T>(Entity entity) where T : unmanaged
     {
         AssertNotDisposed();
-        AssertAlive(entity);
-        ref var record = ref _records[entity.Id];
+        var record = RequireLocation(entity);
         var arch = record.Archetype!;
         if (!arch.TryGetComponentIndex(GetComponentType<T>(), out var componentIndex))
             ThrowComponentNotFound<T>(entity);
@@ -431,9 +395,9 @@ public sealed partial class World : IDisposable
     /// <summary>
     /// Creates a cached <see cref="EntityAccessor"/> for multiple component
     /// reads/writes on the same entity. The entity's (archetype,row) lookup
-    /// is performed once; subsequent <see cref="EntityAccessor.Get{T}"/>,
-    /// <see cref="EntityAccessor.Set{T}"/>, and <see cref="EntityAccessor.Has{T}"/>
-    /// calls on the returned accessor skip the entity lookup entirely.
+    /// is performed once; subsequent <see cref="EntityAccessor.Get{T}"/> (a writable
+    /// reference) and <see cref="EntityAccessor.Has{T}"/> calls on the returned
+    /// accessor skip the entity lookup entirely.
     /// </summary>
     /// <remarks>
     /// The returned accessor is an unchecked borrow. Discard it and any refs obtained
@@ -443,13 +407,7 @@ public sealed partial class World : IDisposable
     public EntityAccessor Access(Entity entity)
     {
         AssertNotDisposed();
-        if (!TryGetLocation(entity, out var info))
-        {
-            throw new InvalidOperationException(
-                $"Entity '{entity}' is not alive. " +
-                "Use World.IsAlive() to check before calling Access().");
-        }
-
+        var info = RequireLocation(entity);
         return new EntityAccessor(info.Archetype!, info.RowIndex);
     }
 
@@ -728,7 +686,7 @@ public sealed partial class World : IDisposable
                         if (raw.IsPlaceholder)
                         {
                             // Placeholder: allocate a fresh local id.
-                            var real = ReserveDeferredEntityUnsafe();
+                            var real = ReserveEntity();
                             EnsurePlaceholderMap(ref map, ref mapLen, raw.Version);
                             map[raw.Version] = real;
                         }
@@ -1107,7 +1065,7 @@ public sealed partial class World : IDisposable
 
     /// <summary>
     /// Materializes a previously-reserved entity with no components. The entity
-    /// must already have been reserved via <see cref="ReserveDeferredEntityUnsafe"/>
+    /// must already have been reserved via <see cref="ReserveEntity"/>
     /// or a Replay Reserve op —this method does not re-check reservation.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -1359,12 +1317,6 @@ public sealed partial class World : IDisposable
     {
         ValidateSnapshotEntitySlot(entityId);
         _records[entityId].Version = version;
-    }
-
-    internal int GetEntityVersion(int entityId)
-    {
-        ValidateSnapshotEntitySlot(entityId);
-        return _records[entityId].Version;
     }
 
     internal void SetSnapshotLocation(Entity entity, Archetype archetype, int rowIndex)
