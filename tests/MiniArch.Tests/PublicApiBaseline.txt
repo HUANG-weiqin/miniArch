@@ -289,7 +289,6 @@ class: MiniArch.World
   Method: CanonicalChecksum() -> System.Byte[]
   Method: CaptureState() -> MiniArch.Core.WorldStateSnapshot
   Method: Checksum() -> System.Byte[]
-  Method: Clear(in MiniArch.QueryDescription& description) -> System.Void
   Method: Clone() -> MiniArch.World
   Method: Clone(MiniArch.Entity source) -> MiniArch.Entity
   Method: Create(T1 component1) -> MiniArch.Entity where T1 : struct, System.ValueType

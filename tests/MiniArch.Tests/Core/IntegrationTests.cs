@@ -24,7 +24,7 @@ public sealed class IntegrationTests
         var query = MiniQueryCache.Create(world, in description);
 
         Assert.True(world.TryGetLocation(entity, out var location));
-        Assert.Equal(1, location.Archetype.Signature.Count);
+        Assert.Equal(1, location.Archetype!.Signature.Count);
         Assert.Contains(positionId, location.Archetype.Signature);
 
         Assert.Equal(2, query.MatchedArchetypes.Count);

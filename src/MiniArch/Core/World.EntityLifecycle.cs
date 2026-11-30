@@ -55,7 +55,7 @@ public sealed partial class World
     /// <para><b>When to use:</b> destroying a single entity.</para>
     /// <para><b>When NOT to use:</b> destroying many entities — use
     /// <see cref="Destroy(ReadOnlySpan{Entity})"/> for batch optimization,
-    /// or <see cref="Clear(in QueryDescription)"/> for archetype-level teardown.</para>
+    /// or <see cref="Destroy(in QueryDescription)"/> for archetype-level teardown.</para>
     /// </remarks>
     public void Destroy(Entity entity)
     {
@@ -66,7 +66,7 @@ public sealed partial class World
 
     internal void DestroyIfAlive(Entity entity)
     {
-        if (!TryGetAliveRecord(entity, out var info))
+        if (!TryGetLocation(entity, out var info))
             return;
 
         DestroyAliveEntity(entity, info);
@@ -103,9 +103,8 @@ public sealed partial class World
     /// clears use unordered hole-fill compaction.
     /// </para>
     /// <para><b>When to use:</b> you have a batch of entity handles to destroy and want the
-    /// grouped storage work. Performance depends on density and scratch warmup. For query-based destroy,
-    /// see <see cref="Destroy(in QueryDescription)"/>. For archetype-level teardown,
-    /// see <see cref="Clear(in QueryDescription)"/>.</para>
+    /// grouped storage work. Performance depends on density and scratch warmup. To destroy every
+    /// entity of the matching archetypes, use <see cref="Destroy(in QueryDescription)"/>.</para>
     /// </remarks>
     public void Destroy(ReadOnlySpan<Entity> entities)
     {
@@ -154,22 +153,11 @@ public sealed partial class World
     /// Destroys all entities matching <paramref name="description"/> by clearing their archetypes.
     /// </summary>
     /// <remarks>
-    /// Matching archetypes use the same direct reset path as <see cref="Clear(in QueryDescription)"/>.
+    /// Entities in matching archetypes have their versions advanced and IDs recycled
+    /// in query order, then each archetype is reset in one step. No per-entity
+    /// validation or grouping is performed.
     /// </remarks>
     public void Destroy(in QueryDescription description)
-    {
-        Clear(in description);
-    }
-
-    /// <summary>
-    /// Clears all entities from every archetype matching <paramref name="description"/>.
-    /// </summary>
-    /// <remarks>
-    /// This is also the path used by <see cref="Destroy(in QueryDescription)"/>:
-    /// entities in matching archetypes have their versions advanced and IDs recycled
-    /// before each archetype is reset. No per-entity validation is performed.
-    /// </remarks>
-    public void Clear(in QueryDescription description)
     {
         AssertNotDisposed();
 
@@ -198,26 +186,6 @@ public sealed partial class World
         }
     }
 
-    internal bool TryGetLocation(Entity entity, out EntityInfo info)
-    {
-        AssertNotDisposed();
-        if (entity.Id < 0 || entity.Id >= _entitySlotCount)
-        {
-            info = default;
-            return false;
-        }
-
-        ref var record = ref _records[entity.Id];
-        if (!record.IsOccupied || record.Version != entity.Version)
-        {
-            info = default;
-            return false;
-        }
-
-        info = new EntityInfo(record.Version, record.Archetype, record.RowIndex);
-        return true;
-    }
-
     /// <summary>
     /// Returns whether an entity is alive.
     /// </summary>
@@ -236,8 +204,12 @@ public sealed partial class World
         return record.IsOccupied && record.Version == entity.Version;
     }
 
+    /// <summary>
+    /// Copies the record of a live entity. Like <see cref="IsAlive"/>, it does
+    /// not check disposal: a disposed World has no slots, so nothing is found.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal bool TryGetAliveRecord(Entity entity, out EntityRecord record)
+    internal bool TryGetLocation(Entity entity, out EntityRecord record)
     {
         if ((uint)entity.Id >= (uint)_entitySlotCount)
         {

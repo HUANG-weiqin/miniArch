@@ -321,7 +321,7 @@ public sealed partial class CommandStream
             for (var read = 0; read < _count; read++)
             {
                 ref var entry = ref _entries[read];
-                if (entry.Entity.IsPlaceholder || !world.IsAlive(entry.Entity))
+                if (!world.IsAlive(entry.Entity))
                     continue;
 
                 if (write != read)
@@ -349,8 +349,7 @@ public sealed partial class CommandStream
             for (var read = 0; read < _count; read++)
             {
                 ref var entry = ref _entries[read];
-                if (entry.Entity.IsPlaceholder ||
-                    !world.TryGetAliveRecord(entry.Entity, out var record))
+                if (!world.TryGetLocation(entry.Entity, out var record))
                     continue;
 
                 if (write != read)
@@ -830,21 +829,16 @@ public sealed partial class CommandStream
 
         public override void ReplacePlaceholders(Entity[] resolveMap)
         {
+            // Entry handles are never placeholders: CommandStream records only
+            // real entities into stores. Only Entity fields inside payloads
+            // can reference this frame's placeholders.
             var typeId = Component<T>.ComponentType;
-            ReadOnlySpan<int> offsets = default;
             var offsetsResolved = false;
             var dataSpan = new ReadOnlySpan<Entity>(resolveMap);
 
             for (var i = 0; i < _count; i++)
             {
                 ref var entry = ref _entries[i];
-
-                if (entry.Entity.IsPlaceholder)
-                {
-                    var resolved = resolveMap[entry.Entity.Version];
-                    if (resolved.Id >= 0) entry.Entity = resolved;
-                }
-
                 if (entry.Kind == KindRemove)
                     continue;
 
@@ -852,16 +846,14 @@ public sealed partial class CommandStream
                 // and empty stores never fail here (their values are never resolved).
                 if (!offsetsResolved)
                 {
-                    offsets = EntityFieldResolver.GetOffsets(typeId);
+                    if (EntityFieldResolver.GetOffsets(typeId).IsEmpty)
+                        return;
                     offsetsResolved = true;
                 }
 
-                if (!offsets.IsEmpty)
-                {
-                    EntityFieldResolver.ResolveInPlace(
-                        MemoryMarshal.AsBytes(new Span<T>(ref entry.Value)),
-                        typeId, dataSpan);
-                }
+                EntityFieldResolver.ResolveInPlace(
+                    MemoryMarshal.AsBytes(new Span<T>(ref entry.Value)),
+                    typeId, dataSpan);
             }
         }
 

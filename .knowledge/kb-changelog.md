@@ -9,6 +9,16 @@ updated: 2026-11-30
 > 这个页面只记录**重大架构变更和知识库校准事件**，供追溯。
 > 当前状态请看 `INDEX.md` 和各 `kb-*.md` 页。
 
+## 2026-11-30 审阅收尾：概念唯一与死分支清理
+
+- **段内行数改为派生**：`Archetype.Segment` 删除 `Count`，`GetSegmentCount(i) = clamp(_count − i·segCap, 0, segCap)`；`AllocateRows` 的首个非满段扫描、`Capacity` 的逐段求和变为 O(1)；DEBUG 断言收窄为"段容量等长 + 段覆盖 `_count`"，错位状态（如 `seg0=5, seg1=3`）已无法表示。见 `kb-chunk-storage.md` §3.6。
+- **破坏性 API 变更**：删除与 `World.Destroy(in QueryDescription)` 同实现的 `World.Clear(in QueryDescription)`（AGENTS.md "概念唯一"）。测试改为与逐个 Destroy 的 oracle 对照；`DestroyMany.Perf` 删除 Clear 对照段；`PublicApiBaseline.txt`、`docs/api.md`、`CHANGELOG.md` 同步。
+- **内部冗余合并**：删除 `EntityInfo`（与 `EntityRecord` 同字段），`TryGetAliveRecord` 并入 `TryGetLocation(Entity, out EntityRecord)`。
+- **死分支**：component store 的 placeholder 句柄分支、`CommandStream.Clear` 的 cancelled `TryReleaseReserved`、`PrepareStores` 的不短路 `&=` 均删除/改写；结论见 `kb-code-review-findings.md` 非 bug 表。
+- **文档**：`EntityAccessor` XML 改指 `World.Access()`，删去 Watch 重构前的"旧值追踪"说明；`SubmitAndSnapshotAsync`/`IntoAsync` XML 写明"下一次调用前先 await，否则新建一整套 `FrozenState`"。
+- **新登记风险**：`ParallelQueryAllocationTests` route 2 delegate 偶发 776 B，基线 `eba36f0` 同样 5/15 失败，与本轮无关；见 `kb-code-review-findings.md` "当前未修风险"。
+- 验证：MiniArch.Tests Release 1137 / Debug 1152、HeroPipeline.Tests 7 全过（Release 首轮的一次失败即上条已登记的间歇失败，重跑通过）；Hero 门禁两轮 Movement 1726.7 / 2259.9、Attack 1216.5 / 1105.7（阈值 1642/997，两项反向摆动 ±15–20%，属机器噪声），内存 OK；`RollbackState.Perf` 全场景 0 B/frame（chunked peak 400k capture 214.5 µs，与上轮同量级）；`DestroyMany.Perf` 退出 0，query 两场景 12.85× / 9.55×；BulletLockstep slice 2–9 全 PASS。
+
 ## 2026-11-30 回滚路径修复：只拷活行 + 稳态零 GC
 
 - 落地同日审阅中回滚路径的四项：`CaptureState` 只拷活行（flat/chunked 统一为一种 packed backup，删除 chunked 专用 backup 字段、`SourceCapacity`、`Archetype.TotalDataBytes/CopyDataTo/SetCount/GetSegmentRef/RebuildFlatEntities/ColumnByteOffsets`）；backup entry 按原型固定编号（修原型空/非空切换时的分配）；`RestoreState` 保留 placeholder map 数组（修回滚后 Replay 分配）；`RestoreState` 不再 O(slot) 重算 reserved。

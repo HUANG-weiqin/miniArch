@@ -136,7 +136,7 @@ public sealed class TrickyEdgeCaseTests
         Assert.Equal(new Position(0, 0), p);
 
         Assert.True(world.TryGetLocation(entity, out var info));
-        Assert.Equal(new Position(0, 0), info.Archetype.GetComponentAt<Position>(info.Archetype.GetComponentIndex(positionId), info.RowIndex));
+        Assert.Equal(new Position(0, 0), info.Archetype!.GetComponentAt<Position>(info.Archetype.GetComponentIndex(positionId), info.RowIndex));
     }
 
     [Fact]
@@ -198,7 +198,7 @@ public sealed class TrickyEdgeCaseTests
 
         Assert.True(world.IsAlive(entity));
         Assert.True(world.TryGetLocation(entity, out var finalLocation));
-        Assert.Equal(0, finalLocation.Archetype.Signature.Count);
+        Assert.Equal(0, finalLocation.Archetype!.Signature.Count);
     }
 
     [Fact]
@@ -230,7 +230,7 @@ public sealed class TrickyEdgeCaseTests
         world.Set(entity, new Health(200));
 
         Assert.True(world.TryGetLocation(entity, out var info));
-        Assert.Equal(new Position(10, 20), info.Archetype.GetComponentAt<Position>(info.Archetype.GetComponentIndex(positionId), info.RowIndex));
+        Assert.Equal(new Position(10, 20), info.Archetype!.GetComponentAt<Position>(info.Archetype.GetComponentIndex(positionId), info.RowIndex));
         Assert.Equal(new Velocity(3, 4), info.Archetype.GetComponentAt<Velocity>(info.Archetype.GetComponentIndex(velocityId), info.RowIndex));
         Assert.Equal(new Health(200), info.Archetype.GetComponentAt<Health>(info.Archetype.GetComponentIndex(healthId), info.RowIndex));
     }
@@ -789,7 +789,7 @@ public sealed class TrickyEdgeCaseTests
 
     private static bool HasComponent(World world, Entity entity, ComponentType type)
     {
-        return world.TryGetLocation(entity, out var info) && info.Archetype.Signature.Contains(type);
+        return world.TryGetLocation(entity, out var info) && info.Archetype!.Signature.Contains(type);
     }
 
 #if DEBUG

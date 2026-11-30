@@ -2,7 +2,7 @@
 title: 确定性证明 — Lockstep ECS 库级确定性验证
 module: DeterminismProof
 description: miniArch 确定性保证的 10 维证明矩阵、实证数据与边界；含字段级 canonical checksum（只观察非空原型）和注册顺序边界
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 
 # 确定性证明 — Lockstep ECS 库级确定性验证
@@ -180,7 +180,7 @@ updated: 2026-11-17
 - `QueryCache.RebuildCache` 按 `_world.Archetypes` 的顺序建立匹配 archetype 与 chunk views；稳态枚举不执行类型身份排序。
 - 同一 archetype 内 entity 按存储行顺序遍历；新实体 append，删除时 swap-remove。各访问路径（foreach / GetChunks / GetArchetypeSpan）保持同序。
 
-**保证与边界**：同一 v5 World 状态和本 World 后续结构变更序列下，即使其他 World 的存档先加载并改变共享 registry 的 ID 分配，默认 Query 顺序仍相同；依赖这一顺序的 `Clear(query)` / `Destroy(query)` 也不会因此改变 free-list 演化。不同的本 World 结构变更历史仍可产生不同物理行顺序；不承诺跨版本类型身份兼容，也不改变 FrameDelta 对注册顺序的要求。
+**保证与边界**：同一 v5 World 状态和本 World 后续结构变更序列下，即使其他 World 的存档先加载并改变共享 registry 的 ID 分配，默认 Query 顺序仍相同；依赖这一顺序的 `Destroy(query)` 也不会因此改变 free-list 演化。不同的本 World 结构变更历史仍可产生不同物理行顺序；不承诺跨版本类型身份兼容，也不改变 FrameDelta 对注册顺序的要求。
 
 **代码位置**：
 - `src/MiniArch/Core/World.QueryCache.cs`（PublishArchetypeSnapshot——稳定身份排序插入）

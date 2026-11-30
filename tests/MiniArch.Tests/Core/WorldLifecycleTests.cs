@@ -144,7 +144,7 @@ public sealed class WorldLifecycleTests
         Assert.True(world.TryGetLocation(entity, out var info));
         var positionId = ComponentRegistry.Shared.GetOrCreate<Position>();
         var velocityId = ComponentRegistry.Shared.GetOrCreate<Velocity>();
-        Assert.Contains(positionId, info.Archetype.Signature);
+        Assert.Contains(positionId, info.Archetype!.Signature);
         Assert.Contains(velocityId, info.Archetype.Signature);
         Assert.Equal(0, info.RowIndex);
     }
@@ -158,7 +158,7 @@ public sealed class WorldLifecycleTests
         var velocityId = ComponentRegistry.Shared.GetOrCreate<Velocity>();
 
         Assert.True(world.TryGetLocation(entity, out var info));
-        Assert.Equal(2, info.Archetype.Signature.Count);
+        Assert.Equal(2, info.Archetype!.Signature.Count);
         Assert.Contains(positionId, info.Archetype.Signature);
         Assert.Contains(velocityId, info.Archetype.Signature);
 
@@ -195,7 +195,7 @@ public sealed class WorldLifecycleTests
         var c16 = ComponentRegistry.Shared.GetOrCreate<C16>();
 
         Assert.True(world.TryGetLocation(entity, out var info));
-        Assert.Equal(16, info.Archetype.Signature.Count);
+        Assert.Equal(16, info.Archetype!.Signature.Count);
 
         Assert.Equal(new C1(1), info.Archetype.GetComponentAt<C1>(info.Archetype.GetComponentIndex(c1), info.RowIndex));
         Assert.Equal(new C16(16), info.Archetype.GetComponentAt<C16>(info.Archetype.GetComponentIndex(c16), info.RowIndex));
@@ -398,16 +398,7 @@ public sealed class WorldLifecycleTests
         var actual = BuildDestroyProofWorld(out _);
         var description = new QueryDescription().With<Position>();
 
-        var targets = new List<Entity>();
-        foreach (var entity in expected.Query(in description))
-            targets.Add(entity);
-
-        foreach (var entity in targets)
-        {
-            if (expected.IsAlive(entity))
-                expected.Destroy(entity);
-        }
-
+        DestroyEachMatching(expected, in description);
         actual.Destroy(in description);
 
         AssertWorldsIdentical(expected, actual);
@@ -420,23 +411,14 @@ public sealed class WorldLifecycleTests
         var actual = BuildMultiSegmentWideWorld(out _, out _);
         var description = new QueryDescription().With<C1>();
 
-        var targets = new List<Entity>();
-        foreach (var entity in expected.Query(in description))
-            targets.Add(entity);
-
-        foreach (var entity in targets)
-        {
-            if (expected.IsAlive(entity))
-                expected.Destroy(entity);
-        }
-
+        DestroyEachMatching(expected, in description);
         actual.Destroy(in description);
 
         AssertWorldsIdentical(expected, actual);
     }
 
     [Fact]
-    public void Clear_destroys_all_matched_and_preserves_survivors()
+    public void Destroy_query_preserves_survivors_and_matches_materialized_loop()
     {
         var expected = new World(entityCapacity: 64);
         var actual = new World(entityCapacity: 64);
@@ -456,14 +438,14 @@ public sealed class WorldLifecycleTests
             actual.Create(new Velocity(i + 100, i + 200));
         }
 
-        expected.Destroy(in desc);
-        actual.Clear(in desc);
+        DestroyEachMatching(expected, in desc);
+        actual.Destroy(in desc);
 
         AssertWorldsIdentical(expected, actual);
     }
 
     [Fact]
-    public void Clear_multi_archetype_matches_safe_destroy()
+    public void Destroy_query_multi_archetype_matches_materialized_loop()
     {
         var expected = new World(entityCapacity: 256);
         var actual = new World(entityCapacity: 256);
@@ -489,23 +471,23 @@ public sealed class WorldLifecycleTests
             }
         }
 
-        expected.Destroy(in desc);
-        actual.Clear(in desc);
+        DestroyEachMatching(expected, in desc);
+        actual.Destroy(in desc);
 
         AssertWorldsIdentical(expected, actual);
     }
 
     [Fact]
-    public void Clear_allows_id_recycling()
+    public void Destroy_query_allows_id_recycling()
     {
         var world = new World(entityCapacity: 32);
         var desc = new QueryDescription().With<Position>();
 
         var first = world.Create(new Position(1, 2));
         world.Create(new Position(3, 4));
-        world.Clear(in desc);
+        world.Destroy(in desc);
 
-        // After dispose, IDs should be recycled.
+        // After destroy, IDs should be recycled.
         var recycled = world.Create(new Position(5, 6));
         Assert.True(recycled.Id <= first.Id + 1,
             $"Expected ID recycling, got {recycled.Id} after first entity had ID {first.Id}");
@@ -513,13 +495,13 @@ public sealed class WorldLifecycleTests
     }
 
     [Fact]
-    public void Clear_with_no_matches_is_noop()
+    public void Destroy_query_with_no_matches_is_noop()
     {
         var world = new World();
         var velocityEntity = world.Create(new Velocity(1, 2));
 
         var desc = new QueryDescription().With<Position>();
-        world.Clear(in desc); // no match, should not throw
+        world.Destroy(in desc); // no match, should not throw
 
         Assert.True(world.TryGetLocation(velocityEntity, out _));
     }
@@ -647,7 +629,7 @@ public sealed class WorldLifecycleTests
             positions[i] = world.Create(new Position(i, i * 10));
 
         Assert.True(world.TryGetLocation(positions[0], out var info));
-        info.Archetype.ForceChunkedForTesting();
+        info.Archetype!.ForceChunkedForTesting();
         Assert.True(info.Archetype.IsChunked);
         return world;
     }
@@ -657,7 +639,7 @@ public sealed class WorldLifecycleTests
         var world = new World(entityCapacity: 1);
         var first = CreateWideEntity(world, 0);
         Assert.True(world.TryGetLocation(first, out var info));
-        var archetype = info.Archetype;
+        var archetype = info.Archetype!;
         segmentCapacity = archetype.SegmentCapacity;
 
         var count = segmentCapacity + 128;
@@ -680,6 +662,20 @@ public sealed class WorldLifecycleTests
             new C5(value + 5), new C6(value + 6), new C7(value + 7), new C8(value + 8),
             new C9(value + 9), new C10(value + 10), new C11(value + 11), new C12(value + 12),
             new C13(value + 13), new C14(value + 14), new C15(value + 15), new C16(value + 16));
+    }
+
+    /// <summary>Oracle for query destroy: snapshot the matches, then destroy one by one.</summary>
+    private static void DestroyEachMatching(World world, in QueryDescription description)
+    {
+        var targets = new List<Entity>();
+        foreach (var entity in world.Query(in description))
+            targets.Add(entity);
+
+        foreach (var entity in targets)
+        {
+            if (world.IsAlive(entity))
+                world.Destroy(entity);
+        }
     }
 
     private static void AssertWorldsIdentical(World expected, World actual)

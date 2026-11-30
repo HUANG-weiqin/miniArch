@@ -366,15 +366,14 @@ public sealed partial class World : IDisposable
             return false;
         }
 
-        var componentType = GetComponentType<T>();
-        if (!info.Archetype.TryGetComponentIndex(componentType, out var componentIndex))
+        var archetype = info.Archetype!;
+        if (!archetype.TryGetComponentIndex(GetComponentType<T>(), out var componentIndex))
         {
             component = default!;
             return false;
         }
 
-        component = info.Archetype
-            .GetComponentAt<T>(componentIndex, info.RowIndex);
+        component = archetype.GetComponentAt<T>(componentIndex, info.RowIndex);
         return true;
     }
 
@@ -431,14 +430,14 @@ public sealed partial class World : IDisposable
 
     /// <summary>
     /// Creates a cached <see cref="EntityAccessor"/> for multiple component
-    /// reads/writes on the same entity. The entity's (archetype,chunk,row) lookup
+    /// reads/writes on the same entity. The entity's (archetype,row) lookup
     /// is performed once; subsequent <see cref="EntityAccessor.Get{T}"/>,
     /// <see cref="EntityAccessor.Set{T}"/>, and <see cref="EntityAccessor.Has{T}"/>
     /// calls on the returned accessor skip the entity lookup entirely.
     /// </summary>
     /// <remarks>
     /// The returned accessor is an unchecked borrow. Discard it and any refs obtained
-    /// from it before Create/Destroy/Clear/Add/Remove/RestoreState or any other
+    /// from it before Create/Destroy/Add/Remove/RestoreState or any other
     /// entity-storage structural change.
     /// </remarks>
     public EntityAccessor Access(Entity entity)
@@ -451,7 +450,7 @@ public sealed partial class World : IDisposable
                 "Use World.IsAlive() to check before calling Access().");
         }
 
-        return new EntityAccessor(info.Archetype, info.RowIndex);
+        return new EntityAccessor(info.Archetype!, info.RowIndex);
     }
 
     /// <summary>

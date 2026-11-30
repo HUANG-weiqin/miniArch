@@ -205,7 +205,7 @@ public sealed class ParallelQueryTests
         var world = new World(chunkCapacity: 4, entityCapacity: 4);
         var first = world.Create(new Position(1, 1));
         Assert.True(world.TryGetLocation(first, out var info));
-        var arch = info.Archetype;
+        var arch = info.Archetype!;
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
 
@@ -357,7 +357,7 @@ public sealed class ParallelQueryTests
         var world = new World(chunkCapacity: 4, entityCapacity: 4);
         var first = world.Create(new Position(0, 0));
         Assert.True(world.TryGetLocation(first, out var info));
-        var arch = info.Archetype;
+        var arch = info.Archetype!;
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
 

@@ -90,15 +90,9 @@ internal sealed partial class Archetype
     /// <summary>
     /// Gets the current physical capacity (maximum entities before resize).
     /// </summary>
-    internal int Capacity => IsChunked ? ComputeChunkedCapacity() : _capacity;
-
-    private int ComputeChunkedCapacity()
-    {
-        var total = 0;
-        for (var i = 0; i < _segmentCount; i++)
-            total += _segments[i].Entities.Length;
-        return total;
-    }
+    internal int Capacity => IsChunked
+        ? (int)Math.Min((long)_segmentCount * _segmentCapacity, int.MaxValue)
+        : _capacity;
 
     /// <summary>
     /// Gets the component types that define this archetype's signature.
@@ -190,11 +184,11 @@ internal sealed partial class Archetype
             $"Reduce component sizes or split into smaller component types.");
     }
 
+    // A segment stores no row count: see GetSegmentCount.
     internal struct Segment
     {
         public Entity[] Entities;
         public byte[] Data;
-        public int Count;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

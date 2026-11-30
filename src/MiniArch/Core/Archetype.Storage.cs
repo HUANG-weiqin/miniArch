@@ -97,8 +97,7 @@ internal sealed partial class Archetype
             segments[s] = new Segment
             {
                 Entities = segEntities,
-                Data = segData,
-                Count = rowsInSeg
+                Data = segData
             };
         }
 
@@ -121,46 +120,24 @@ internal sealed partial class Archetype
         Debug.Assert(_entities is null, "Flat entities array must be null after promotion.");
         Debug.Assert(_data is null, "Flat data buffer must be null after promotion.");
         Debug.Assert(_segments is not null, "Segments must be non-null after promotion.");
-        for (var i = 0; i < _segmentCount; i++)
-            Debug.Assert(_segments[i].Entities.Length == _segmentCapacity,
-                $"Segment {i} entity capacity ({_segments[i].Entities.Length}) != _segmentCapacity ({_segmentCapacity}).");
-        var total = 0;
-        for (var i = 0; i < _segmentCount; i++)
-            total += _segments[i].Count;
-        Debug.Assert(total == _count,
-            $"Segment count sum ({total}) != _count ({_count}) after promotion.");
     }
 
+    // Live rows occupy global rows [0, _count) and global row r lives in
+    // segment r >> _segmentBitShift, so segment i holds
+    // clamp(_count - i * _segmentCapacity, 0, _segmentCapacity) rows. Nothing
+    // else is stored per segment; the only invariant left to check is that
+    // every segment has the shared capacity and that they cover _count.
     [Conditional("DEBUG")]
     private void AssertSegmentInvariants()
     {
         if (!IsChunked) return;
-        var total = 0;
-        var seenEmpty = false;
         for (var i = 0; i < _segmentCount; i++)
         {
-            ref var seg = ref _segments[i];
-            Debug.Assert(seg.Entities.Length == _segmentCapacity,
-                $"Segment {i} entity capacity ({seg.Entities.Length}) != _segmentCapacity ({_segmentCapacity}).");
-            Debug.Assert((uint)seg.Count <= (uint)seg.Entities.Length,
-                $"Segment {i} count ({seg.Count}) exceeds capacity ({seg.Entities.Length}).");
-            // Non-empty segments must be front-packed. A hole *inside* a
-            // segment (Count < Capacity) is legal — RemoveAt creates them and
-            // AllocateRows fills the first non-full segment. Trailing empty
-            // segments (Count == 0) are also legal (EnsureCapacity/GrowChunked
-            // pre-allocate them). What is NOT legal is an empty segment
-            // preceding a non-empty one: AllocateRows assigns globalRow = _count
-            // and GetSegmentAndLocal maps globalRow by fixed segCap, so a front
-            // gap would desync the row→segment mapping.
-            if (seg.Count == 0)
-                seenEmpty = true;
-            else
-                Debug.Assert(!seenEmpty,
-                    $"Empty segment precedes non-empty segment {i}; non-empty segments must be front-packed.");
-            total += seg.Count;
+            Debug.Assert(_segments[i].Entities.Length == _segmentCapacity,
+                $"Segment {i} entity capacity ({_segments[i].Entities.Length}) != _segmentCapacity ({_segmentCapacity}).");
         }
-        Debug.Assert(total == _count,
-            $"Sum of segment counts ({total}) != _count ({_count}).");
+        Debug.Assert((long)_segmentCount * _segmentCapacity >= _count,
+            $"{_segmentCount} segments of {_segmentCapacity} rows cannot hold {_count} rows.");
     }
 
     private void GrowChunked(int need)
@@ -170,8 +147,7 @@ internal sealed partial class Archetype
             var seg = new Segment
             {
                 Entities = new Entity[_segmentCapacity],
-                Data = CreateStorageBytes(_signature, _componentTypes, _segmentCapacity),
-                Count = 0
+                Data = CreateStorageBytes(_signature, _componentTypes, _segmentCapacity)
             };
             var newIdx = _segmentCount;
             if (_segments.Length == newIdx)
@@ -255,39 +231,16 @@ internal sealed partial class Archetype
 
         EnsureCapacity(_count + count);
 
-        if (!IsChunked)
+        // New rows always continue the global row space; in chunked mode they
+        // land in segment _count >> _segmentBitShift onward.
+        var row = _count;
+        _count += count;
+        if (IsChunked)
         {
-            var row = _count;
-            _count += count;
-            return row;
+            InvalidateFlatEntityCache();
+            AssertSegmentInvariants();
         }
-
-        var startRow = _count;
-        var remaining = count;
-        while (remaining > 0)
-        {
-            // Find the first segment with available capacity.
-            var segIdx = _segmentCount - 1;
-            for (var i = 0; i < _segmentCount; i++)
-            {
-                if (_segments[i].Count < _segments[i].Entities.Length)
-                { segIdx = i; break; }
-            }
-            ref var seg = ref _segments[segIdx];
-            var available = seg.Entities.Length - seg.Count;
-            if (available == 0)
-            {
-                EnsureCapacity(_count + remaining);
-                continue;
-            }
-            var take = Math.Min(remaining, available);
-            seg.Count += take;
-            _count += take;
-            remaining -= take;
-        }
-        InvalidateFlatEntityCache();
-        AssertSegmentInvariants();
-        return startRow;
+        return row;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -345,43 +298,26 @@ internal sealed partial class Archetype
             return row != last;
         }
 
-        var lastSegIdx = _segmentCount - 1;
-        while (lastSegIdx >= 0 && _segments[lastSegIdx].Count == 0)
-            lastSegIdx--;
-        if (lastSegIdx < 0)
+        var lastRow = _count - 1;
+        var (lastSegIdx, lastLocalRow) = GetSegmentAndLocal(lastRow);
+        var swapped = row != lastRow;
+        if (swapped)
+        {
+            var (delSegIdx, delLocalRow) = GetSegmentAndLocal(row);
+            movedEntity = _segments[lastSegIdx].Entities[lastLocalRow];
+            CopySegmentColumn(lastSegIdx, lastLocalRow, delSegIdx, delLocalRow);
+            _segments[delSegIdx].Entities[delLocalRow] = movedEntity;
+        }
+        else
         {
             movedEntity = default;
-            _count--;
-            return false;
         }
 
-        var lastSegCount = _segments[lastSegIdx].Count;
-        var lastLocalRow = lastSegCount - 1;
-        var lastGlobalRow = lastSegIdx * _segmentCapacity + lastLocalRow;
-
-        if (row == lastGlobalRow)
-        {
-            _segments[lastSegIdx].Entities[lastLocalRow] = default;
-            _segments[lastSegIdx].Count--;
-            _count--;
-            InvalidateFlatEntityCache();
-            AssertSegmentInvariants();
-            movedEntity = default;
-            return false;
-        }
-
-        var (delSegIdx, delLocalRow) = GetSegmentAndLocal(row);
-
-        movedEntity = _segments[lastSegIdx].Entities[lastLocalRow];
-        CopySegmentColumn(lastSegIdx, lastLocalRow, delSegIdx, delLocalRow);
-
-        _segments[delSegIdx].Entities[delLocalRow] = movedEntity;
         _segments[lastSegIdx].Entities[lastLocalRow] = default;
-        _segments[lastSegIdx].Count--;
         _count--;
         InvalidateFlatEntityCache();
         AssertSegmentInvariants();
-        return true;
+        return swapped;
     }
 
     internal void CompactRemoveRows(ReadOnlySpan<int> rowsToRemove, int[] rowMarks, int markGen, EntityRecord[] records)
@@ -484,12 +420,6 @@ internal sealed partial class Archetype
         }
 
         _count = newCount;
-        for (var segIdx = 0; segIdx < _segmentCount; segIdx++)
-        {
-            var remaining = newCount - segIdx * _segmentCapacity;
-            _segments[segIdx].Count = remaining <= 0 ? 0 : Math.Min(remaining, _segmentCapacity);
-        }
-
         InvalidateFlatEntityCache();
         AssertSegmentInvariants();
     }
@@ -550,11 +480,11 @@ internal sealed partial class Archetype
                 cache = new Entity[_count];
 
             var off = 0;
-            for (var i = 0; i < _segmentCount; i++)
+            for (var i = 0; i < _segmentCount && off < _count; i++)
             {
-                var seg = _segments[i];
-                Array.Copy(seg.Entities, 0, cache, off, seg.Count);
-                off += seg.Count;
+                var rows = GetSegmentCount(i);
+                Array.Copy(_segments[i].Entities, 0, cache, off, rows);
+                off += rows;
             }
 
             _cachedFlatEntities = cache;
@@ -569,29 +499,13 @@ internal sealed partial class Archetype
     {
         if (!IsChunked || _cachedFlatEntities is null) return;
         if (_cachedFlatEntitiesGeneration != _flatEntitiesGeneration) return;
-        var total = 0;
-        for (var i = 0; i < _segmentCount; i++)
-            total += _segments[i].Count;
-        Debug.Assert(_cachedFlatEntities.Length >= total,
-            $"Flat cache size {_cachedFlatEntities.Length} < total segment count {total}.");
+        Debug.Assert(_cachedFlatEntities.Length >= _count,
+            $"Flat cache size {_cachedFlatEntities.Length} < entity count {_count}.");
 
-        // Spot-check: first N=32 cached entity ids match segment order.
+        // Spot-check: the first N=32 cached entities match their global rows.
         var check = Math.Min(32, _count);
-        var flatIdx = 0;
-        var segIdx = 0;
-        var localIdx = 0;
         for (var i = 0; i < check; i++)
-        {
-            while (localIdx >= _segments[segIdx].Count)
-            {
-                segIdx++;
-                localIdx = 0;
-                Debug.Assert(segIdx < _segmentCount,
-                    "Segment sum ran out before reaching flat cache check length — " +
-                    "indicates segment invariant already broken.");
-            }
-            Debug.Assert(_cachedFlatEntities[flatIdx++].Equals(_segments[segIdx].Entities[localIdx++]));
-        }
+            Debug.Assert(_cachedFlatEntities[i].Equals(GetEntity(i)));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -705,7 +619,7 @@ internal sealed partial class Archetype
     {
         ref var dataRef = ref MemoryMarshal.GetArrayDataReference(_segments[segmentIndex].Data);
         ref var start = ref Unsafe.As<byte, T>(ref Unsafe.Add(ref dataRef, _columnByteOffsets[columnIndex]));
-        return MemoryMarshal.CreateSpan(ref start, _segments[segmentIndex].Count);
+        return MemoryMarshal.CreateSpan(ref start, GetSegmentCount(segmentIndex));
     }
 
     internal int SegmentCount => _segmentCount;
@@ -722,10 +636,17 @@ internal sealed partial class Archetype
     /// </summary>
     internal int ComponentElementSize(int columnIndex) => _elementSizes[columnIndex];
 
-    internal int GetSegmentCount(int segmentIndex) => _segments[segmentIndex].Count;
+    /// <summary>
+    /// Live rows in one segment, derived from <see cref="EntityCount"/>: rows
+    /// fill segments front to back, so only the segment holding the last row
+    /// can be partial and later segments are empty.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int GetSegmentCount(int segmentIndex) =>
+        (int)Math.Clamp(_count - ((long)segmentIndex << _segmentBitShift), 0, _segmentCapacity);
 
     internal ReadOnlySpan<Entity> GetSegmentEntities(int segmentIndex) =>
-        _segments[segmentIndex].Entities.AsSpan(0, _segments[segmentIndex].Count);
+        _segments[segmentIndex].Entities.AsSpan(0, GetSegmentCount(segmentIndex));
 
     /// <summary>
     /// Returns a struct enumerator that yields one <see cref="ChunkView"/> per
@@ -987,13 +908,11 @@ internal sealed partial class Archetype
             return;
         }
 
-        // Live rows fill segments front to back, so segment s holds global
-        // rows [s * _segmentCapacity, s * _segmentCapacity + seg.Count).
         var row = 0;
         for (var s = 0; s < _segmentCount && row < _count; s++)
         {
             ref var seg = ref _segments[s];
-            var rows = seg.Count;
+            var rows = GetSegmentCount(s);
             Array.Copy(seg.Entities, 0, entities, row, rows);
             ref var segRef = ref MemoryMarshal.GetArrayDataReference(seg.Data);
             for (var col = 0; col < _elementSizes.Length; col++)
@@ -1013,11 +932,7 @@ internal sealed partial class Archetype
     {
         _count = 0;
         if (IsChunked)
-        {
-            for (var i = 0; i < _segmentCount; i++)
-                _segments[i].Count = 0;
             InvalidateFlatEntityCache();
-        }
     }
 
     /// <summary>
@@ -1051,20 +966,15 @@ internal sealed partial class Archetype
             return;
         }
 
-        // Chunked: zero all existing segment counts, then distribute the flat
-        // backup across segments using the current segment-capacity offsets.
-        Debug.Assert(count <= _segmentCount * _segmentCapacity,
-            $"Backup count ({count}) exceeds chunked capacity ({_segmentCount * _segmentCapacity}).");
-        for (var i = 0; i < _segmentCount; i++)
-            _segments[i].Count = 0;
+        // Chunked: EnsureCapacity above provided enough segments; refill rows
+        // front to back using the current segment-capacity offsets.
+        Debug.Assert((long)_segmentCount * _segmentCapacity >= count,
+            $"Backup count ({count}) exceeds chunked capacity ({(long)_segmentCount * _segmentCapacity}).");
 
         var remaining = count;
         var segIdx = 0;
         while (remaining > 0)
         {
-            if (segIdx >= _segmentCount)
-                GrowChunked(remaining);
-
             ref var seg = ref _segments[segIdx];
             var take = Math.Min(_segmentCapacity, remaining);
             var segStart = count - remaining;
@@ -1085,7 +995,6 @@ internal sealed partial class Archetype
                 Unsafe.CopyBlockUnaligned(ref dstRef, ref srcRef, byteCount);
             }
 
-            seg.Count = take;
             remaining -= take;
             segIdx++;
         }
@@ -1121,10 +1030,10 @@ internal sealed partial class Archetype
         while (remaining > 0)
         {
             var srcAvailable = source.IsChunked
-                ? source._segments[srcSegIdx].Count - srcConsumed
+                ? source.GetSegmentCount(srcSegIdx) - srcConsumed
                 : remaining;
             var dstAvailable = IsChunked
-                ? _segments[dstSegIdx].Count - dstConsumed
+                ? GetSegmentCount(dstSegIdx) - dstConsumed
                 : remaining;
             var take = Math.Min(remaining, Math.Min(srcAvailable, dstAvailable));
             var consumedTotal = count - remaining;
@@ -1147,12 +1056,12 @@ internal sealed partial class Archetype
             if (source.IsChunked)
             {
                 srcConsumed += take;
-                if (srcConsumed >= source._segments[srcSegIdx].Count) { srcSegIdx++; srcConsumed = 0; }
+                if (srcConsumed >= source.GetSegmentCount(srcSegIdx)) { srcSegIdx++; srcConsumed = 0; }
             }
             if (IsChunked)
             {
                 dstConsumed += take;
-                if (dstConsumed >= _segments[dstSegIdx].Count) { dstSegIdx++; dstConsumed = 0; }
+                if (dstConsumed >= GetSegmentCount(dstSegIdx)) { dstSegIdx++; dstConsumed = 0; }
             }
         }
     }

@@ -149,9 +149,13 @@ public sealed partial class CommandStream
         var srcBatchIdx = -1;
         var sourceIsPending = _frozen.PendingBatchCount > 0 &&
             TryGetPendingBatch(source, out srcBatchIdx);
-        EntityInfo location = default;
-        if (!sourceIsPending && !_world.TryGetLocation(source, out location))
-            throw new InvalidOperationException($"Cannot clone entity {source}: it is no longer alive.");
+        EntityRecord location = default;
+        if (!sourceIsPending)
+        {
+            _world.AssertNotDisposed();
+            if (!_world.TryGetLocation(source, out location))
+                throw new InvalidOperationException($"Cannot clone entity {source}: it is no longer alive.");
+        }
 
         var clone = CreateCore();
         if (sourceIsPending)

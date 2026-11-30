@@ -17,7 +17,7 @@ public sealed class ComplexQueryBenchmarkScenarioTests
         foreach (var entity in state.Entities)
         {
             Assert.True(state.World.TryGetLocation(entity, out var info));
-            archetypeComponentCounts.Add(info.Archetype.Signature.Count);
+            archetypeComponentCounts.Add(info.Archetype!.Signature.Count);
             signatures.Add(string.Join(",", info.Archetype.Signature.AsSpan().ToArray().Select(component => component.Value)));
         }
 
@@ -82,7 +82,7 @@ public sealed class ComplexQueryBenchmarkScenarioTests
             inspectedChunkCount++;
             var entity = archetype.GetEntity(0);
             Assert.True(state.World.TryGetLocation(entity, out var info));
-            Assert.True(info.Archetype.Signature.Count >= 8);
+            Assert.True(info.Archetype!.Signature.Count >= 8);
         }
 
         Assert.True(inspectedChunkCount > 0);

@@ -245,9 +245,9 @@ public sealed partial class CommandStream
     /// batch buffer. Reads archetype storage + pending component store overlays via
     /// <see cref="ComponentMerger"/>.
     /// </summary>
-    private void CloneMaterializedComponents(Entity source, EntityInfo info, int batchIdx)
+    private void CloneMaterializedComponents(Entity source, EntityRecord info, int batchIdx)
     {
-        var archetype = info.Archetype;
+        var archetype = info.Archetype!;
         var sourceRow = info.RowIndex;
         var components = archetype.Signature.AsSpan();
 
@@ -571,17 +571,9 @@ public sealed partial class CommandStream
             var entity = _frozen.BatchEntities[i];
             if (entity.Id < 0) continue;
             _frozen.PendingBatch[entity.Id] = -1;
-            if (_frozen.BatchCanceled[i])
-            {
-                // Cancelled batch: release the reserved entity back to the free list.
-                // Non-cancelled entities are already materialized (Submit path) and
-                // TryReleaseReserved returns false; cancelled ones were never
-                // materialized and must be released to keep the free list in sync
-                // with ReplayCore's Release operation.
-                if (!stale)
-                    _world.TryReleaseReserved(entity);
-                continue;
-            }
+            // A cancelled immediate batch was already released by
+            // CancelPendingEntity, which advanced the slot version, so this
+            // handle no longer matches and TryReleaseReserved is a no-op for it.
             if (releaseReserved && !stale)
                 _world.TryReleaseReserved(entity);
         }

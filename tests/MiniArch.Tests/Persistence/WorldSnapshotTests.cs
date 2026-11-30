@@ -154,18 +154,18 @@ public sealed class WorldSnapshotTests
 
         Assert.True(loaded.TryGetLocation(first, out var firstLocation));
         Assert.Equal(first.Version, firstLocation.Version);
-        Assert.Equal(1, firstLocation.Archetype.Signature.Count);
+        Assert.Equal(1, firstLocation.Archetype!.Signature.Count);
         Assert.Equal(new Position(1, 2), GetComponent<Position>(loaded, first));
 
         Assert.True(loaded.TryGetLocation(second, out var secondLocation));
         Assert.Equal(second.Version, secondLocation.Version);
-        Assert.Equal(2, secondLocation.Archetype.Signature.Count);
+        Assert.Equal(2, secondLocation.Archetype!.Signature.Count);
         Assert.Equal(new Position(3, 4), GetComponent<Position>(loaded, second));
         Assert.Equal(new Velocity(5, 6), GetComponent<Velocity>(loaded, second));
 
         Assert.True(loaded.TryGetLocation(third, out var thirdLocation));
         Assert.Equal(third.Version, thirdLocation.Version);
-        Assert.Equal(2, thirdLocation.Archetype.Signature.Count);
+        Assert.Equal(2, thirdLocation.Archetype!.Signature.Count);
         Assert.Equal(new Position(11, 12), GetComponent<Position>(loaded, third));
         Assert.Equal(new Velocity(9, 10), GetComponent<Velocity>(loaded, third));
     }
@@ -207,7 +207,7 @@ public sealed class WorldSnapshotTests
         foreach (var entity in positionOnly)
         {
             Assert.True(loaded.TryGetLocation(entity, out var location));
-            Assert.Equal(1, location.Archetype.Signature.Count);
+            Assert.Equal(1, location.Archetype!.Signature.Count);
             Assert.Equal(new Position(entity.Id, entity.Id + 10), GetComponent<Position>(loaded, entity));
         }
 
@@ -215,7 +215,7 @@ public sealed class WorldSnapshotTests
         {
             var entity = moving[i];
             Assert.True(loaded.TryGetLocation(entity, out var location));
-            Assert.Equal(2, location.Archetype.Signature.Count);
+            Assert.Equal(2, location.Archetype!.Signature.Count);
             Assert.Equal(new Position(i + 100, i + 110), GetComponent<Position>(loaded, entity));
             Assert.Equal(new Velocity(i + 120, i + 130), GetComponent<Velocity>(loaded, entity));
         }
@@ -224,7 +224,7 @@ public sealed class WorldSnapshotTests
         {
             var entity = living[i];
             Assert.True(loaded.TryGetLocation(entity, out var location));
-            Assert.Equal(1, location.Archetype.Signature.Count);
+            Assert.Equal(1, location.Archetype!.Signature.Count);
             Assert.Equal(new Health(i + 200), GetComponent<Health>(loaded, entity));
         }
 
@@ -883,7 +883,7 @@ public sealed class WorldSnapshotTests
         // Promote the Position archetype to chunked and add a second empty segment
         // so subsequent world.Create calls land in a non-first segment.
         Assert.True(world.TryGetLocation(entities[0], out var info));
-        var arch = info.Archetype;
+        var arch = info.Archetype!;
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
         arch.AddSegmentForTesting();
@@ -932,7 +932,7 @@ public sealed class WorldSnapshotTests
         var world = new World();
         var seed = world.Create(new BigPayload(1));
         Assert.True(world.TryGetLocation(seed, out var info));
-        var arch = info.Archetype;
+        var arch = info.Archetype!;
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
         var segmentsAtCapture = arch.SegmentCount;
@@ -1008,7 +1008,7 @@ public sealed class WorldSnapshotTests
 
         // Force the archetype to be chunked
         Assert.True(world.TryGetLocation(new Entity(1, 1), out var info));
-        info.Archetype.ForceChunkedForTesting();
+        info.Archetype!.ForceChunkedForTesting();
         Assert.True(info.Archetype.IsChunked);
 
         // Save
@@ -1046,7 +1046,7 @@ public sealed class WorldSnapshotTests
         Assert.True(world.TryGetLocation(entity, out var location));
 
         var componentType = ComponentRegistry.Shared.GetOrCreate<T>();
-        return location.Archetype.GetComponentAt<T>(location.Archetype.GetComponentIndex(componentType), location.RowIndex);
+        return location.Archetype!.GetComponentAt<T>(location.Archetype.GetComponentIndex(componentType), location.RowIndex);
     }
 
     // ──────────────────────────────────────────────
@@ -1377,7 +1377,7 @@ public sealed class WorldSnapshotTests
         using var world = new World();
         var first = world.Create(new BigPayload(0), new Health(0));
         Assert.True(world.TryGetLocation(first, out var location));
-        var archetype = location.Archetype;
+        var archetype = location.Archetype!;
         var segmentCapacity = archetype.SegmentCapacity;
 
         var entities = new List<Entity> { first };
@@ -1762,7 +1762,7 @@ public sealed class WorldSnapshotTests
         Assert.Equal(new[] { 0, 1, 2 }, order);
 
         var all = new QueryDescription();
-        target.Clear(in all);
+        target.Destroy(in all);
         Assert.Equal(new[] { 2, 1, 0 }, new[]
         {
             target.CreateEmpty().Id,
@@ -1784,7 +1784,7 @@ public sealed class WorldSnapshotTests
         var world = new World();
         var seed = world.Create(new Position(1, 2));
         Assert.True(world.TryGetLocation(seed, out var info));
-        var arch = info.Archetype;
+        var arch = info.Archetype!;
         Assert.False(arch.IsChunked);
 
         var snapshot = world.CaptureState();
@@ -1812,7 +1812,7 @@ public sealed class WorldSnapshotTests
         var e1 = world.Create(new Position(10, 20), new Velocity(1, 2));
         var e2 = world.Create(new Position(30, 40), new Velocity(3, 4));
         Assert.True(world.TryGetLocation(e1, out var info));
-        var arch = info.Archetype;
+        var arch = info.Archetype!;
         Assert.False(arch.IsChunked);
 
         var snapshot = world.CaptureState();
@@ -1850,12 +1850,12 @@ public sealed class WorldSnapshotTests
         // archetypes so they expose standard-capacity segments.
         var empty = world.CreateEmpty();
         Assert.True(world.TryGetLocation(empty, out var emptyLoc));
-        var archEmpty = emptyLoc.Archetype;
+        var archEmpty = emptyLoc.Archetype!;
         archEmpty.ForceChunkedForTesting();    // segment arrays sized to 65536
 
         var bp = world.Create(new BigPayload(1));
         Assert.True(world.TryGetLocation(bp, out var bpLoc));
-        var archBP = bpLoc.Archetype;
+        var archBP = bpLoc.Archetype!;
         archBP.ForceChunkedForTesting();       // segment arrays sized to 4096
 
         // Capture: both archetypes non-empty → two backup slots.
@@ -2727,7 +2727,7 @@ public sealed class WorldSnapshotTests
     private static byte[] GetRawComponentBytes<T>(World world, Entity entity) where T : unmanaged
     {
         Assert.True(world.TryGetLocation(entity, out var location));
-        var column = location.Archetype.GetComponentIndex(ComponentRegistry.Shared.GetOrCreate<T>());
+        var column = location.Archetype!.GetComponentIndex(ComponentRegistry.Shared.GetOrCreate<T>());
         return location.Archetype.GetComponentBytes(column, location.RowIndex).ToArray();
     }
 
@@ -2735,7 +2735,7 @@ public sealed class WorldSnapshotTests
         where T : unmanaged
     {
         Assert.True(world.TryGetLocation(entity, out var location));
-        var column = location.Archetype.GetComponentIndex(ComponentRegistry.Shared.GetOrCreate<T>());
+        var column = location.Archetype!.GetComponentIndex(ComponentRegistry.Shared.GetOrCreate<T>());
         var bytes = location.Archetype.GetComponentBytes(column, location.RowIndex);
         Assert.InRange(byteOffset, 0, bytes.Length - 1);
         ref var first = ref MemoryMarshal.GetReference(bytes);

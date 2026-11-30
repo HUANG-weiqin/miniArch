@@ -2,7 +2,7 @@
 title: MiniArch Core ECS
 module: MiniArch.Core
 description: Target ECS architecture for entities, archetypes, flat byte chunk storage, direct-index writes, signatures, and queries
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 # MiniArch Core ECS
 
@@ -65,9 +65,9 @@ updated: 2026-11-17
   - R×5 < M（稀疏 <20%）：per-entity `RemoveAt`（从 entity record 查当前 row，swap-remove，更新 moved record）——与 for-loop 同算法但用 batch 收集的实体
   - R×5 ≥ M（密集 ≥20%）：单遍 hole-fill compact（尾部 survivor 填前部 dead row）
   - 当前 scratch 按实际批次惰性增长：首批 visited 按 slotCount，order/candidate 按候选数，group 按 `min(候选数, 已登记 archetype 数)` 上界（保留最小容量与倍增余量），row marks 在 storage mutation 前按实际密集压缩涉及的最大 `Archetype.EntityCount` 扩容；ctor、Create、Replay slot growth、EnsureCapacity 不提前分配这些数组。首次使用可分配，预热后复用。`FreeListAndDestroyScratchTests` 覆盖 largeSlots/tinyBatch、重复目标、密集压缩及 warm 0B；本轮完整验收见 `kb-safety-proof.md`。
-  - collect 已验活并去重，到 grouping 之间仅修改 scratch；因此 grouping 直接读 record，不重复执行 `RequireLocation` 校验。首次 storage mutation 前整批预留 free-list，compact 后与 Clear 共用 `KillEntityRecords` 循环，仍按原输入顺序推进版本和回收 ID。单体 Destroy 的 scope 与校验不变。
+  - collect 已验活并去重，到 grouping 之间仅修改 scratch；因此 grouping 直接读 record，不重复执行 `RequireLocation` 校验。首次 storage mutation 前整批预留 free-list，compact 后与 `Destroy(query)` 共用 `KillEntityRecords` 循环，仍按原输入顺序推进版本和回收 ID。单体 Destroy 的 scope 与校验不变。
   - 历史 crossover≈30%、≥50% batch 领先不是性能保证。每次创建新 World 的冷 span 调用仍计入首次 scratch 分配；`DestroyMany.Perf` 受检冷 span 已按扁平实现重定速度比底线，允许低于 1×，不再要求“必胜”。Query 与 Hero 门槛不变；校准规则、新旧阈值及历史失败原值见 `kb-safety-proof.md`。
-- `World.Destroy(in QueryDescription)` 与 `World.Clear(in QueryDescription)` 共用直接清空匹配 archetype 的路径：跳过 collection/grouping/compaction，按相同 archetype/row 顺序 kill record + push free-list，再 ResetCount。Query 会选中完整原型，无需 span 批次的额外 scratch；只销毁匹配实体，不扩展到组件所引用的其他实体。两个公开入口为兼容而保留，已没有快慢策略之分。
+- `World.Destroy(in QueryDescription)` 直接清空匹配 archetype：跳过 collection/grouping/compaction，按 archetype/row 顺序 kill record + push free-list，再 ResetCount。Query 会选中完整原型，无需 span 批次的额外 scratch；只销毁匹配实体，不扩展到组件所引用的其他实体。曾并存的同实现入口 `World.Clear(in QueryDescription)` 已于 2026-11-30 按"概念唯一"删除（破坏性变更）。
 
 ### 用户 API 分层（`MiniArch` namespace）
 
@@ -84,7 +84,7 @@ updated: 2026-11-17
 | 预解析列高速访问 | `ChunkView.UnsafeGetComponentSpanAt<T>()` | index 必须来自同一 chunk/archetype 的 `TryGetComponentIndex<T>`；完整契约以 XML 为准 |
 | Singleton 实体查找 | `World.GetSingleton<T>()` | `world.GetSingleton<T>()`（找唯一含 T 的实体，O(archetypes)） |
 | 批量销毁 | `World.Destroy(ReadOnlySpan<Entity>)` | 显式 entity span；dead/stale skip、去重、分组移除，不级联 |
-| Archetype 级清空 | `World.Destroy(in QueryDescription)` / `World.Clear(in QueryDescription)` | 同一实现：直接 reset 匹配 archetype |
+| Archetype 级清空 | `World.Destroy(in QueryDescription)` | 直接 reset 匹配 archetype |
 | 注册表指纹 | `MiniArch.ComponentSchema` (public static) | `ComponentSchema.Fingerprint()` |
 
 ### 销毁 API 选用指南
@@ -93,8 +93,7 @@ updated: 2026-11-17
 |-----|------|-------------|-----------|
 | `Destroy(Entity)` | 单个 entity | 指定实体 | 销毁单个实体 |
 | `Destroy(ReadOnlySpan<Entity>)` | entity 数组 | 显式提供的有效实体，重复目标去重 | 有一批 entity handle 要销毁 |
-| `Destroy(in QueryDescription)` | query | 匹配 archetype 中的实体 | 按组件条件批量销毁，与 Clear 同一路径 |
-| `Clear(in QueryDescription)` | query | 匹配 archetype 中的实体 | 与 Destroy(query) 相同的兼容入口 |
+| `Destroy(in QueryDescription)` | query | 匹配 archetype 中的实体 | 按组件条件批量销毁，整原型 reset |
 
 本页下方 DestroyMany 吞吐数字是层级删除前的**历史测量**，不是本轮性能数据。
 
@@ -138,8 +137,8 @@ updated: 2026-11-17
   - 该顺序消除了 archetype 创建历史及其他 World 组件注册顺序的影响；同一 v5 World 状态经 Save→Load、Clone、RestoreState 后，archetype 顺序由组件身份集合决定。
   - **Entity 顺序（同一 archetype 内）** = entity 物理存储顺序（append 到末尾；删除用 swap-remove，末尾 survivor 补充到被删位置）；不同的本 World 结构变更历史仍可能改变行顺序。
   - **所有访问路径一致**：`foreach`、`GetChunks()` → `ChunkView.GetEntities()`、internal `GetArchetypeSpan()` → `archetype.GetEntities()` 三者顺序一致（`Query.Advanced` 与 `GetArchetypeSpan()` 都是 internal，用户层只有前两条）。
-  - **确定性**：给定相同 World 状态与本 World 后续结构变更序列，其他 World 的存档加载先后不会改变默认 Query 顺序，也不会改变依赖该顺序的 `Clear(query)` / `Destroy(query)` 回收次序。见 `QueryOrderingTests` 与跨进程存档回归。
-  - entity enumerator、ChunkView/span 与 `EntityAccessor` 都是 unchecked borrow；借用期间禁止 Create/Destroy/Clear/Add/Remove/RestoreState。该约束不通过 World 全局版本或 Release 热路径检查兜底。
+  - **确定性**：给定相同 World 状态与本 World 后续结构变更序列，其他 World 的存档加载先后不会改变默认 Query 顺序，也不会改变依赖该顺序的 `Destroy(query)` 回收次序。见 `QueryOrderingTests` 与跨进程存档回归。
+  - entity enumerator、ChunkView/span 与 `EntityAccessor` 都是 unchecked borrow；借用期间禁止 Create/Destroy/Add/Remove/RestoreState。该约束不通过 World 全局版本或 Release 热路径检查兜底。
   - 如需不受结构变更历史影响的稳定顺序，使用 `OrderByEntityId()` / `OrderByEntityIdDescending()` / `OrderByComponent<T>()`
   - 详见 `tests/MiniArch.Tests/Core/QueryOrderingTests.cs`
 - `Destroy(ReadOnlySpan<Entity>)` / `Destroy(query)` 可用 `CanonicalChecksum`、`WorldDiff`、`WorldValidator` 以及 `WorldDigest` 的 occupancy/free-list/per-component 域与 guarded `for Destroy` 对照。partial batch remove 使用无序 hole-fill，因此物理 archetype row order 可不同；canonical hash 会忽略该 row order，但还会严格观察 chunk capacity、全部 slots 与 free-list 顺序（空原型不进 canonical 内容，残留空原型不构成差异）。若测试只要求业务 entity 等价而允许这些持久化细节不同，应以 `WorldDiff` 和相关 domain digest 为准。
@@ -203,7 +202,7 @@ world.Destroy(e);
 - `Create<T...>` 如果复用 `Add` 迁移路径，会留下中间态 archetype
 - Edge cache 用 `Archetype?[]` 按 componentId 直索引，当组件 ID 稀疏时数组可能膨胀
 - Add/Set/Remove 的当前语义：`Add<T>` 组件已存在时抛异常，`Set<T>` 组件不存在时抛异常，`Remove<T>` 组件不存在时 no-op（详见 `kb-design-rationale.md` §2.9）
-- `Clear(query)` 与 `Destroy(query)` 都不沿普通 `Entity` 引用扩展销毁范围；调用方自行决定引用方或业务分组的清理（见 `kb-hierarchy-runtime.md`）
+- `Destroy(span)` 与 `Destroy(query)` 都不沿普通 `Entity` 引用扩展销毁范围；调用方自行决定引用方或业务分组的清理（见 `kb-hierarchy-runtime.md`）
 - Query 快照是非原子的，安全性依赖 volatile publish + "world 无并发写"前提
 - `IsAlive` 必须和 `TryGetLocation` 共用同一条 version/location 校验链
 - 性能验证必须看 Arch 对照数据，不能只看自己变快
@@ -214,7 +213,7 @@ world.Destroy(e);
 - **同帧 `World.Destroy(e)` + `World.CreateEmpty()` 的 id 回收与 version 一致性**：Destroy 从 archetype swap-remove，递增被销毁 id 的 `EntityRecord.Version`、清空其 location、把 id 推入 free-list，并修正被搬迁实体的 record；CreateEmpty 弹出 id 后从 record 读取当前 version。free-list 不保存另一份 version。回归入口：`WorldLifecycleTests.Destroy_recycles_ids_safely`、`TrickyEdgeCaseTests.Destroy_and_recreate_cycle_preserves_correct_versions_across_many_iterations`；stale cancellation 不得扰动新代 id 由 `FreeListAndDestroyScratchTests` 覆盖。
 - `DestroyMany.Perf`（`dotnet run -c Release --project tools/perf/DestroyMany.Perf`）稳态证明（热机 2s + 测量 3s，只测 destroy 阶段）。2026-07-10 本机 Release 数据：
   - **历史 Throughput（M=50000，6 场景；含已退役的 cascade workload）**：full dense 1.9×、query[1 arch] 2.3×、query[16 arch] 1.6×、full cascade 1.4×、partial cascade 1.5×、sparse 4/50000 ~0.8×（R≤8 走 fast path ≈ for-loop）
-  - **Clear(query)（M=40000）**：1 archetype **4.0× vs for**、**2.0× vs Destroy(query)**；16 archetypes **3.8× vs for**、**2.0× vs Destroy(query)**
+  - **历史 Clear(query)（M=40000）**：1 archetype **4.0× vs for**、**2.0× vs 当时的 Destroy(query)**；16 archetypes **3.8× vs for**、**2.0×**。之后两者合并为同一实现，2026-11-30 删除 `Clear(query)`，DestroyMany.Perf 不再单独测它
   - **Threshold sweep**：R≤8 fast path；R<M/5 per-entity RemoveAt（sparse）；R≥M/5 hole-fill compact（dense）。Batch crossover ≈30% 密度，≥50% 稳定领先
   - **Steady-state alloc（World 复用）**：batch Destroy(query) 0.0 B/op；for-loop ~1 MB/op
   - 多 segment/chunk 正确性由 `WorldLifecycleTests.DestroyMany_multi_segment_partial_archetype_matches_loop_checksum` 与 `Destroy_query_multi_segment_archetype_matches_materialized_loop` 覆盖

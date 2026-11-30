@@ -505,7 +505,7 @@ public sealed class CommandBufferCloneTests
             addDefault.MakeGenericMethod(type).Invoke(null, [world, source]);
         }
         Assert.True(world.TryGetLocation(source, out var sourceInfo));
-        Assert.Equal(65, sourceInfo.Archetype.Signature.Count);
+        Assert.Equal(65, sourceInfo.Archetype!.Signature.Count);
         var buffer = new CommandStream(world);
 
         var clone = buffer.Clone(source);

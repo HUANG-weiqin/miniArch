@@ -754,6 +754,15 @@ public sealed partial class CommandStream
     /// use <see cref="Snapshot"/> with
     /// <see cref="DeferredEntities"/> set to <c>true</c> instead.
     /// </para>
+    /// <para>
+    /// <b>Await the returned task before the next async submit.</b> The background
+    /// worker owns this frame's command buffers until the task completes. The next
+    /// <see cref="SubmitAndSnapshotAsync"/> / <see cref="SubmitAndSnapshotIntoAsync"/>
+    /// call recycles those buffers only if the task has already completed; otherwise
+    /// it allocates a fresh, empty buffer set that must regrow, and the old set is
+    /// left to the GC. Calling again every frame while the worker is slower than a
+    /// frame therefore allocates every frame.
+    /// </para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">
     /// The recorded frame exceeds a FrameDelta budget (detected before the World is
@@ -798,10 +807,19 @@ public sealed partial class CommandStream
     /// </summary>
     /// <remarks>
     /// <para>
-    /// After warmup, repeated calls avoid allocating a new
-    /// <see cref="FrameDelta"/> object header —only one small boxed tuple is
-    /// allocated per call (the frozen state and target passed to the background
-    /// worker).
+    /// After warmup, repeated calls reuse <paramref name="target"/> instead of
+    /// allocating a new <see cref="FrameDelta"/>. Each call still allocates the
+    /// returned <see cref="Task"/> and one small boxed tuple (the frozen state and
+    /// target passed to the background worker).
+    /// </para>
+    /// <para>
+    /// <b>Await the returned task before the next async submit.</b> The background
+    /// worker owns this frame's command buffers until the task completes. The next
+    /// <see cref="SubmitAndSnapshotAsync"/> / <see cref="SubmitAndSnapshotIntoAsync"/>
+    /// call recycles those buffers only if the task has already completed; otherwise
+    /// it allocates a fresh, empty buffer set that must regrow, and the old set is
+    /// left to the GC. Calling again every frame while the worker is slower than a
+    /// frame therefore allocates every frame.
     /// </para>
     /// <para>
     /// The caller must not mutate <paramref name="target"/> until the returned
@@ -1048,7 +1066,8 @@ public sealed partial class CommandStream
     /// </summary>
     private void PrepareStores(bool buildSetLocationCache = false)
     {
-        buildSetLocationCache &= CanReuseSetLocationCache(_frozen);
+        if (buildSetLocationCache)
+            buildSetLocationCache = CanReuseSetLocationCache(_frozen);
         PrepareComponentStoresForConsume(buildSetLocationCache);
         if (!HasAnyCommands())
             _frameTimeline = 0;

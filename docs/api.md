@@ -12,8 +12,7 @@
 | `Create<T1..T16>(...)` | Create entity with 1–16 components |
 | `Destroy(Entity)` | Remove only the specified entity |
 | `Destroy(ReadOnlySpan<Entity>)` | Remove the specified entities in a batch |
-| `Destroy(in QueryDescription)` | Clear matching archetypes directly; same path as `Clear` |
-| `Clear(in QueryDescription)` | Clear matching archetypes directly; same behavior as query-based `Destroy` |
+| `Destroy(in QueryDescription)` | Destroy every entity in the matching archetypes, resetting each archetype in one step |
 | `IsAlive(Entity)` | Validate entity handle |
 | `EnsureCapacity(int)` | Pre-allocate entity slots |
 | `Add<T>(Entity, T)` | Add a component |
@@ -519,7 +518,7 @@ struct SumJob : IChunkForEach
 
 - `default(Entity)` is invalid; real entities start at `Version = 1`
 - `World.IsAlive(entity)` is the authoritative validity check
-- `Destroy(Entity)` removes only that entity; bulk `Destroy` and `Clear(query)` remove their explicitly selected entities, not entities reached through component `Entity` references
+- `Destroy(Entity)` removes only that entity; bulk `Destroy(span)` and `Destroy(query)` remove their explicitly selected entities, not entities reached through component `Entity` references
 - `UnsafeGetComponentSpanAt<T>` trusts a same-archetype cached column index in Release and must be locally justified by profiling
 - `CommandStream.Add<T>` is strict at consume time: adding a component already present on a surviving entity throws when that operation is applied; earlier commands in the same submit may already have mutated the World (call `Validate()` first for component-presence preflight)
 - `Set<T>()` throws if the entity does not have the component; use `Add<T>()` to add a new component

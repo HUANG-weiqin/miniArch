@@ -433,7 +433,7 @@ public sealed class ArchetypeTests
 
         // Get the archetype and force it chunked, then add a segment
         Assert.True(world.TryGetLocation(entity, out var info));
-        var arch = info.Archetype;
+        var arch = info.Archetype!;
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
 
@@ -496,7 +496,7 @@ public sealed class ArchetypeTests
         var world = new World(chunkCapacity: 4, entityCapacity: 4);
         var entity = world.Create(new Position(1, 1));
         Assert.True(world.TryGetLocation(entity, out var info));
-        var arch = info.Archetype;
+        var arch = info.Archetype!;
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
 
@@ -534,7 +534,7 @@ public sealed class ArchetypeTests
         var world = new World(chunkCapacity: 4, entityCapacity: 4);
         var entity = world.Create(new Position(1, 1));
         Assert.True(world.TryGetLocation(entity, out var info));
-        var arch = info.Archetype;
+        var arch = info.Archetype!;
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
 
@@ -1824,7 +1824,7 @@ public sealed class ArchetypeTests
         // Create entity, force chunked, create more entities
         var entity = world.Create(new Position(1, 1));
         Assert.True(world.TryGetLocation(entity, out var info));
-        var arch = info.Archetype;
+        var arch = info.Archetype!;
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
 
@@ -1997,7 +1997,7 @@ public sealed class ArchetypeTests
 
         // Force chunked promotion via the archetype
         Assert.True(world.TryGetLocation(entities[0], out var info));
-        info.Archetype.ForceChunkedForTesting();
+        info.Archetype!.ForceChunkedForTesting();
         Assert.True(info.Archetype.IsChunked);
 
         // Remove several entities (creates swap-removed holes)

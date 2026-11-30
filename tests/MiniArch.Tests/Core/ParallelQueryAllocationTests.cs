@@ -506,7 +506,7 @@ public sealed class ParallelQueryAllocationTests
         int chunks = route == 2 ? 1 : Math.Max(2, Environment.ProcessorCount);
         var first = world.Create(new Marker(queryId));
         Assert.True(world.TryGetLocation(first, out var location));
-        var archetype = location.Archetype;
+        var archetype = location.Archetype!;
         archetype.ForceChunkedForTesting();
 
         int rows = 1;

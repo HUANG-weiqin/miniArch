@@ -31,8 +31,8 @@ updated: 2026-11-30
   Segment {
       Entities: Entity[]
       Data: byte[]
-      Count: int
   }
+  // 段内行数不存储：GetSegmentCount(i) = clamp(_count − i·segCap, 0, segCap)
 ```
 
 ### 2.2 阈值
@@ -111,15 +111,16 @@ ConvertToChunked():
 
 ### 3.3 跨段 swap-remove
 
-只缩减最后一个非空段（`lastSeg`）的 `Count`。删除行不在 `lastSeg` 时，将 `lastSeg` 最后一行拷贝到删除行位置，更新被移动实体的 `EntityRecord.RowIndex`。删除后 `lastSeg` 可能 `Count < segCap`（留空洞）；若 `lastSeg` 后还有预分配空段，则出现"非末段未满"——这是合法中间状态（§3.6），`AllocateRows` 下次会优先补这个空洞。
+和 flat 模式同一语义：把全局末行 `_count − 1` 移到被删行，再 `_count--`。末行可能在另一段，于是变成跨段拷贝，并更新被移动实体的 `EntityRecord.RowIndex`。各段行数随 `_count` 自动推出（§3.6），不用逐段维护。
 
 ```csharp
 RemoveAt(globalRow):
-    lastSeg = 最后一个 Count>0 的段
-    // 如果删的就是 lastSeg 末行，直接 Count--（无 swap）
-    // 否则将 lastSeg 末行跨段拷贝到删除位置，再 Count--
-    CopySegmentColumn(srcSegIdx, srcLocalRow, destSegIdx, destLocalRow)
-    // 更新被移动实体的行号
+    lastRow = _count - 1
+    if (globalRow != lastRow)
+        // 两端都经 GetSegmentAndLocal 定位，可跨段
+        CopySegmentColumn(srcSegIdx, srcLocalRow, destSegIdx, destLocalRow)
+        // 更新被移动实体的行号
+    _count--
 ```
 
 ### 3.4 查询分段迭代
@@ -138,25 +139,20 @@ RemoveAt(globalRow):
 
 并行读契约要求首次/失效后的缓存构建也能安全发布。多个 reader 不得同时向共享 `_cachedFlatEntities` 边填充边发布 generation：后分配的空数组可能替换已填充数组，使另一个 reader 返回未完成内容。当前 miss 路径使用按需创建的私有同步对象串行重建，在锁内二次检查 generation，并以 `Volatile.Write` 最后发布 generation；hit 路径用 `Volatile.Read` 获取发布信号。同步对象只在 chunked cache 首次 miss 时分配，flat archetype 不增加对象分配。结构写仍严格禁止与 reader 并发。
 
-### 3.6 真正的段不变量：非空段连续在前（2026-07-05 修正）
+### 3.6 段不变量：行号空间连续，段内行数由 `_count` 推出（2026-11-30 落地）
 
-> 曾误以为"除末段外所有段必须满（`Count == segCap`）"。这是**错误**的过强不变量，会把 `RemoveAt` 后的合法中间状态判为非法（commit `40165f7` 加此断言后打破 20 个测试）。正确不变量如下。
+**结论**：活行恒占全局行号 `[0, _count)`，全局行 `r` 在段 `r >> shift`。所以段 `i` 的行数恒为 **`clamp(_count − i·segCap, 0, segCap)`**，由 `Archetype.GetSegmentCount(i)` 现算，`Segment` 不再存 `Count`。只有 `_count` 所在段可能不满，其后都是空段（`EnsureCapacity`/`GrowChunked` 预分配）。
 
-`GetSegmentAndLocal(globalRow) = (globalRow >> shift, globalRow & mask)` 依赖的是**每段占固定 segCap 个行号**（容量等长），**不是**段都满。因此：
-
-- ✅ **合法**：段内 `Count < segCap`（空洞）。`RemoveAt` 跨段 swap-remove 后 `lastSeg` 缩一格留下空洞；`AllocateRows` 按"填首个非满段"补上（见 `BUG_flat_entity_index_mismatches_global_row_when_segment_hole_exists`）。例：`seg0=2047, seg1=0, seg2=0`。
-- ✅ **合法**：尾部连续空段。`EnsureCapacity`/`GrowChunked` 预分配的空段。例：`seg0=128(满), seg1=72, seg2=0`。
-- ❌ **非法**：空段夹在非空段之间。例：`seg0=0, seg1=5`。否则 `AllocateRows` 分配 `globalRow = _count = 5`，但 `GetSegmentAndLocal(5) = (0, 5)` 指向空 `seg0` 的越界槽，行号映射错位。
-
-`AssertSegmentInvariants` 因此检查"**非空段连续在前**"（`seenEmpty` 后不允许再出现 `Count > 0` 的段），而非"非末段必须满"。所有操作（`RemoveAt`/`AllocateRows`/`RestoreFlatBackup`/`GrowChunked`/`ConvertToChunked`）都维护此不变量。
-
-**精确形式（2026-11-30 补充）**：上面的断言仍比实际维护的不变量弱。`seg0=5, seg1=3`（segCap=8）满足"非空段连续"，但 `globalRow=5..7` 会映射到 seg0 的死槽，已经错位。各操作实际维护的是行号空间连续：**`seg[i].Count == clamp(_count − i·segCap, 0, segCap)`**（`RemoveAt` 只缩最后一个非空段，`AllocateRows` 只填 `_count` 所在段，`CompactRemoveRowsChunked` 直接按此公式重算）。§3.6 的两个合法例子都符合这个公式。推论：`Segment.Count` 是 `_count` 的派生状态，`AllocateRows` 的"找首个非满段"扫描和 `Capacity` 的逐段求和都可以 O(1) 算出。若做此简化，断言应改为该等式。
+- 曾经的错误强断言"除末段外所有段必须满"（commit `40165f7`，打破 20 个测试）和后来的弱断言"非空段连续在前"（2026-07-05）都围绕逐段 `Count` 字段。弱断言查不出 `seg0=5, seg1=3`（segCap=8）这类错位：`globalRow=5..7` 会落到 seg0 的死槽。字段删除后，这类状态无法表示。
+- 随之变成 O(1)：`AllocateRows` 不再扫描"首个非满段"，直接 `row = _count; _count += n`；`Capacity` 不再逐段求和，而是 `_segmentCount · segCap`（夹到 `int.MaxValue`）；`CompactRemoveRowsChunked`/`ResetCount`/`RestoreFlatBackup`/`ConvertToChunked`/`GrowChunked` 不再写段计数。
+- 剩下的 DEBUG 不变量只有两条（见下方"DEBUG 不变式断言"）：每段容量等于 `segCap`；`_segmentCount · segCap ≥ _count`。
+- 相关回归：`BUG_flat_entity_index_mismatches_global_row_when_segment_hole_exists`、`AllocateRows_skips_empty_tail_segments_and_fills_first_available`，以及 `RollbackState.Perf` 的 chunked peak 场景。
 
 ## 决策
 
 - **单块模式零退化**：`!IsChunked`（flat 模式）时所有路径和原先完全一致（只多一个分支预测）
 - **阈值按组件大小动态计算**：目标每段 2 MB，容量取 `RoundUpToPowerOf2(2MB / bytesPerEntity)` 再按 `ArrayMaxLength` 与 `MaxSegmentEntityCapacity` 夹取（无 16 下限；`bytesPerEntity == 0` 时为 65536）。2MB 的选择基于：超过 85000 字节的 `byte[]` 分配在 LOH（大对象堆），而 2MB 远高于此但仍是可控的单次分配。更小的段（如 256KB）会增加 segment 数量和遍历开销；更大的段则减少遍历开销但增加单次晋升分配的峰值内存。2MB 是经验平衡点。
-- **行号映射用 shift/mask 而非除法或二分**：所有段**容量**等长（`Entities.Length == segCap`），且 segCap 是 2 的幂，`globalRow >> shift` / `globalRow & mask` 即可定位。段内 `Count` 可不满（空洞合法，见 §3.6）
+- **行号映射用 shift/mask 而非除法或二分**：所有段**容量**等长（`Entities.Length == segCap`），且 segCap 是 2 的幂，`globalRow >> shift` / `globalRow & mask` 即可定位。段内行数由 `_count` 推出，只有 `_count` 所在段可能不满（§3.6）
 - **`ChunkView.Count` 不缓存计数**：普通视图读 Archetype/segment 实时计数，切片视图读 `_rowCount`（`Slice()` 产生的子范围）。不要用字段缓存实体数，否则结构变更后会得到 stale count
 - **不支持托管引用组件**：`flat byte[]` 不含 GC 跟踪，在 Archetype 构造时 fail fast
 - **`AddEntity = AllocateRows(1) + WriteEntityAt`**：分配和写入分离设计。`AllocateRows` 负责扩容/模式切换后分配行号，`WriteEntityAt` 负责写入实体标识。每个方法独立读取 `IsChunked`，消除了老代码中 "EnsureCapacity 可能切换模式→调用方必须重检" 的 bug 类。代码位置：`Archetype.Storage.cs` 的 `AllocateRows` / `WriteEntityAt`
@@ -186,7 +182,7 @@ RemoveAt(globalRow):
 | **容量增长** | 单块模式 doubling；超过 `_capacity * 2 > _segmentEntityCapacity` 时晋升为分段 | 本页 §2.2 + §3.1 | `ArchetypeTests` / `WorldLifecycleTests` |
 | **晋升单向** | chunked 模式不回退为单块 | `kb-architecture-review.md` §2 | `ArchetypeTests.Chunked_mode_*` |
 | **Padding 不参与 checksum** | 存储用 `GC.AllocateArray` 零初始化；v6 起 checksum 由字段级 codec 计算，显式忽略 padding/offset/pack，padding 内容变化不再改变 checksum | `kb-determinism-proof.md` §v5 字段 codec + `kb-snapshot-persistence.md` | `WorldSnapshotTests` (padding poison / checksum) / `FrameDeltaDeterminismTests` |
-| **段容量等长** | 所有段 `Entities.Length == SegmentEntityCapacity`（容量等长，2 的幂），`GetSegmentAndLocal` 用 shift/mask 定位行号空间。段内 `Count` **可以** `< segCap`（RemoveAt 空洞，合法） | 本页 §2.3 + §3.6 | `ArchetypeTests.Chunked_mode_*` / `AllocateRows_skips_empty_tail_segments_and_fills_first_available` |
+| **段容量等长 + 行号连续** | 所有段 `Entities.Length == SegmentEntityCapacity`（容量等长，2 的幂），`GetSegmentAndLocal` 用 shift/mask 定位。段内行数不存储，恒为 `clamp(_count − i·segCap, 0, segCap)` | 本页 §2.3 + §3.6 | `ArchetypeTests.Chunked_mode_*` / `AllocateRows_skips_empty_tail_segments_and_fills_first_available` |
 | **`IsChunked` 重检（历史）** | 曾经的坑：`EnsureCapacity` 可能切换模式，老 API 返回后须重检 `_isChunked`。已解决：`AddEntity = AllocateRows(1) + WriteEntityAt`，每个方法内部单次读取 `IsChunked` | 本页 决策 + 坑点（历史） | `ArchetypeTests` / `CommandStreamTests` (materialize 路径) |
 | **`_flatEntitiesGeneration` 失效与发布** | **分段模式下**布局变更（AllocateRows/WriteEntityAt/RemoveAt/GrowChunked/RestoreFlatBackup/ResetCount）时递增；flat 模式提前返回、不递增（缓存不适用）。并行 reader 的重建串行化，完整填充后才发布 generation | 本页 §3.5 | `ChunkTests.GetEntities` / `QueryEnumerator` 热路径 / `BUG_parallel_first_chunked_entity_cache_read_publishes_complete_storage` |
 | **RowIndex 全局性** | `EntityRecord.RowIndex` 始终是全局行号，模式透明 | 本页 认知模型 | `WorldStructuralChangeTests` / `IntegrationTests` |
@@ -196,10 +192,10 @@ RemoveAt(globalRow):
 
 - **(已解决)** `EnsureCapacity` 可能在非分段路径中将 Archetype **切换为分段模式**，老的 `ReserveRows` 和 `AddEntity` 必须在 `EnsureCapacity` 返回后重新检查 `_isChunked`（2026-06-13 bugfix）。当前代码已重构为 `AddEntity = AllocateRows(1) + WriteEntityAt`，每个方法内部单次读取 `IsChunked`，消除了调用方二次重检的 bug 类。历史记录保留供参考。
 - `ChunkView.Count` 不能用字段缓存实体计数：普通视图必须实时读取 Archetype/segment（结构变更后缓存会大于实际 span → IndexOutOfRangeException），切片视图读自己的 `_rowCount`
-- `GetSegmentAndLocal` 假设所有段**容量**等长（`Entities.Length == SegmentEntityCapacity`），从而 `globalRow >> shift` / `globalRow & mask` 能定位段号。它**不**假设段都满——段内 `Count < segCap` 的空洞是合法中间状态（`RemoveAt` 产生，`AllocateRows` 按"填首个非满段"补上）。真正禁止的是"空段夹在非空段之间"（见下条 + §3.6），否则 `globalRow = _count` 的分配会与 shift/mask 映射错位
+- `GetSegmentAndLocal` 假设所有段**容量**等长（`Entities.Length == SegmentEntityCapacity`），从而 `globalRow >> shift` / `globalRow & mask` 能定位段号。不要再给段加独立的行数字段：段内行数是 `_count` 的派生量（§3.6），独立字段会重新引入"字段与行号空间不一致"的错位类 bug
 
 ### DEBUG 不变式断言
 
-- **`AssertSegmentInvariants()`**（`Archetype.Storage.cs`，`[Conditional("DEBUG")]`）：在 `AllocateRows`/`WriteEntityAt`/`RemoveAt`/`RestoreFlatBackup` 等状态变更后调用。验证：① 每段 `Entities.Length == _segmentCapacity`（容量等长）；② `Count <= Entities.Length`；③ **非空段连续在前**（`seenEmpty` 后不再有 `Count>0` 的段）；④ `sum(Count) == _count`。**注意**：不检查"非末段必须满"——这是历史误判（commit `40165f7` 曾误加，2026-07-05 修正为"非空段连续"，见 §3.6）。
-- **`AssertConvertedInvariants()`**（`Archetype.Storage.cs`，`[Conditional("DEBUG")]`）：在 `ConvertToChunked` 末尾调用。验证：`_entities is null`、`_data is null`、`_segments is not null`、每个 segment 的 `Entities.Length == _segmentCapacity`、所有 segment 的 `Count` 之和等于 `_count`。
-- **`AssertFlatCacheConsistent()`**（`Archetype.Storage.cs`，`[Conditional("DEBUG")]`）：在 `GetEntityStorageUnsafe` 返回前调用。验证：平坦缓存存在且 generation 匹配时，缓存数组长度 >= 所有 segment 的 Count 之和。
+- **`AssertSegmentInvariants()`**（`Archetype.Storage.cs`，`[Conditional("DEBUG")]`）：在 `AllocateRows`/`WriteEntityAt`/`RemoveAt`/`RestoreFlatBackup` 等状态变更后调用。验证：① 每段 `Entities.Length == _segmentCapacity`（容量等长）；② `_segmentCount · _segmentCapacity ≥ _count`（段覆盖所有活行）。段内行数由公式推出，不再有可错位的逐段计数可查（§3.6）。
+- **`AssertConvertedInvariants()`**（`Archetype.Storage.cs`，`[Conditional("DEBUG")]`）：在 `ConvertToChunked` 末尾调用。验证：`_entities is null`、`_data is null`、`_segments is not null`；段容量与覆盖由随后的 `AssertSegmentInvariants` 负责。
+- **`AssertFlatCacheConsistent()`**（`Archetype.Storage.cs`，`[Conditional("DEBUG")]`）：在 `GetEntityStorageUnsafe` 返回前调用。验证：平坦缓存存在且 generation 匹配时，缓存数组长度 ≥ `_count`，并抽查前 32 行与 `GetEntity(i)` 一致。

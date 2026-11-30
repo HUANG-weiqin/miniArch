@@ -13,8 +13,8 @@ namespace MiniArch.Core;
 /// This is a <c>ref struct</c> — stack-only, cannot be boxed, stored in fields,
 /// captured in lambdas, or used with async. It is an unchecked borrow of a cached
 /// storage location. Discard it, and any component refs obtained from it, before
-/// Create/Destroy/Clear/Add/Remove/RestoreState or any other entity-storage
-/// structural change.
+/// Create/Destroy/Add/Remove/RestoreState or any other entity-storage
+/// structural change. Obtain one with <see cref="World.Access"/>.
 /// </remarks>
 public ref struct EntityAccessor
 {
@@ -36,7 +36,7 @@ public ref struct EntityAccessor
     public ref T Get<T>() where T : unmanaged
     {
         Debug.Assert(_archetype is not null,
-            "EntityAccessor was default-initialized; use World.GetEntityAccessor() to obtain a valid accessor.");
+            "EntityAccessor was default-initialized; use World.Access() to obtain a valid accessor.");
         Debug.Assert(_archetype.TryGetComponentIndex(Component<T>.ComponentType, out _),
             $"EntityAccessor.Get<{typeof(T).Name}>(): the entity's archetype " +
             $"does not contain component {typeof(T).Name}. Verify with Has<T>() " +
@@ -50,15 +50,11 @@ public ref struct EntityAccessor
     /// Assumes the component already exists on the entity (i.e. is part of the
     /// entity's archetype). For adding new components, use <c>CommandStream.Add&lt;T&gt;</c>.
     /// </summary>
-    /// <remarks>
-    /// This method does NOT capture previous values for value change tracking
-    /// — use <see cref="World.Set{T}"/> or CommandStream.Set when previous-value tracking is needed.
-    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Set<T>(in T value) where T : unmanaged
     {
         Debug.Assert(_archetype is not null,
-            "EntityAccessor was default-initialized; use World.GetEntityAccessor() to obtain a valid accessor.");
+            "EntityAccessor was default-initialized; use World.Access() to obtain a valid accessor.");
         Debug.Assert(_archetype.TryGetComponentIndex(Component<T>.ComponentType, out _),
             $"EntityAccessor.Set<{typeof(T).Name}>(): the entity's archetype " +
             $"does not contain component {typeof(T).Name}. Verify with Has<T>() " +

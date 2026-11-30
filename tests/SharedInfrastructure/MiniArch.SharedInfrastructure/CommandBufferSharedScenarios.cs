@@ -349,9 +349,9 @@ public static class CommandBufferSharedScenarios
         return new CommandBufferWorldSummary(scenarioName, snapshots.Count, string.Join("\n", snapshots));
     }
 
-    private static string DescribeMiniEntity(MiniWorld world, EntityInfo location)
+    private static string DescribeMiniEntity(MiniWorld world, EntityRecord location)
     {
-        var arch = location.Archetype;
+        var arch = location.Archetype!;
         var parts = new List<string>(4);
 
         if (TryGetComponent(world, location, arch, ComponentRegistry.Shared.GetOrCreate<BenchmarkPosition>(), out BenchmarkPosition position))
@@ -408,9 +408,9 @@ public static class CommandBufferSharedScenarios
         return string.Join("|", parts.Count == 0 ? ["empty"] : parts);
     }
 
-    private static bool TryGetComponent<T>(MiniWorld world, EntityInfo location, Archetype archetype, ComponentType componentType, out T component) where T : unmanaged
+    private static bool TryGetComponent<T>(MiniWorld world, EntityRecord location, Archetype archetype, ComponentType componentType, out T component) where T : unmanaged
     {
-        if (!location.Archetype.Signature.Contains(componentType))
+        if (!location.Archetype!.Signature.Contains(componentType))
         {
             component = default!;
             return false;

@@ -29,18 +29,18 @@ public sealed class WorldCloneTests
 
         Assert.True(cloned.TryGetLocation(first, out var firstLocation));
         Assert.Equal(first.Version, firstLocation.Version);
-        Assert.Equal(1, firstLocation.Archetype.Signature.Count);
+        Assert.Equal(1, firstLocation.Archetype!.Signature.Count);
         Assert.Equal(new Position(1, 2), GetComponent<Position>(cloned, first));
 
         Assert.True(cloned.TryGetLocation(second, out var secondLocation));
         Assert.Equal(second.Version, secondLocation.Version);
-        Assert.Equal(2, secondLocation.Archetype.Signature.Count);
+        Assert.Equal(2, secondLocation.Archetype!.Signature.Count);
         Assert.Equal(new Position(3, 4), GetComponent<Position>(cloned, second));
         Assert.Equal(new Velocity(5, 6), GetComponent<Velocity>(cloned, second));
 
         Assert.True(cloned.TryGetLocation(third, out var thirdLocation));
         Assert.Equal(third.Version, thirdLocation.Version);
-        Assert.Equal(2, thirdLocation.Archetype.Signature.Count);
+        Assert.Equal(2, thirdLocation.Archetype!.Signature.Count);
         Assert.Equal(new Position(11, 12), GetComponent<Position>(cloned, third));
         Assert.Equal(new Velocity(9, 10), GetComponent<Velocity>(cloned, third));
     }
@@ -78,7 +78,7 @@ public sealed class WorldCloneTests
         foreach (var entity in positionOnly)
         {
             Assert.True(cloned.TryGetLocation(entity, out var location));
-            Assert.Equal(1, location.Archetype.Signature.Count);
+            Assert.Equal(1, location.Archetype!.Signature.Count);
             Assert.Equal(new Position(entity.Id, entity.Id + 10), GetComponent<Position>(cloned, entity));
         }
 
@@ -86,7 +86,7 @@ public sealed class WorldCloneTests
         {
             var entity = moving[i];
             Assert.True(cloned.TryGetLocation(entity, out var location));
-            Assert.Equal(2, location.Archetype.Signature.Count);
+            Assert.Equal(2, location.Archetype!.Signature.Count);
             Assert.Equal(new Position(i + 100, i + 110), GetComponent<Position>(cloned, entity));
             Assert.Equal(new Velocity(i + 120, i + 130), GetComponent<Velocity>(cloned, entity));
         }
@@ -95,7 +95,7 @@ public sealed class WorldCloneTests
         {
             var entity = living[i];
             Assert.True(cloned.TryGetLocation(entity, out var location));
-            Assert.Equal(1, location.Archetype.Signature.Count);
+            Assert.Equal(1, location.Archetype!.Signature.Count);
             Assert.Equal(new Health(i + 200), GetComponent<Health>(cloned, entity));
         }
 
@@ -257,7 +257,7 @@ public sealed class WorldCloneTests
             world.Create(new Position(i, i * 10));
 
         Assert.True(world.TryGetLocation(new Entity(1, 1), out var info));
-        var arch = info.Archetype;
+        var arch = info.Archetype!;
         arch.ForceChunkedForTesting();
         Assert.True(arch.IsChunked);
 
@@ -290,7 +290,7 @@ public sealed class WorldCloneTests
         Assert.True(world.TryGetLocation(entity, out var location));
 
         var componentType = ComponentRegistry.Shared.GetOrCreate<T>();
-        return location.Archetype.GetComponentAt<T>(location.Archetype.GetComponentIndex(componentType), location.RowIndex);
+        return location.Archetype!.GetComponentAt<T>(location.Archetype.GetComponentIndex(componentType), location.RowIndex);
     }
 }
 

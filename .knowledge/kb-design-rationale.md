@@ -317,7 +317,7 @@ HeroComing.Perf 真实场景也验证过：把同一机制试套到 `CollisionSy
 | 擦除点 | 位置 | 逆向为什么缺信息 |
 |---|---|---|
 | 值被覆盖或丢弃 | `ApplyRawSet`、`RemoveBoxed`、`KillEntityRecord` | delta 只带新值；旧值、被删组件和被销毁实体的整行数据只存在于 apply 前的 World |
-| 隐式效果 | 层级时代的级联（`CollectDestroySubtree`）与隐式解除旧父已随 2026-10-10 扁平化移除；现存批量路径 `World.Destroy(ReadOnlySpan<Entity>)`／`Clear(in QueryDescription)` 仍一次改 N 行（`Archetype.ResetCount()`/`CompactRemoveRows`），且不经过 wire | 1 条调用产生 N 个效果，逐条 op 的 wire 里没有这些效果 |
+| 隐式效果 | 层级时代的级联（`CollectDestroySubtree`）与隐式解除旧父已随 2026-10-10 扁平化移除；现存批量路径 `World.Destroy(ReadOnlySpan<Entity>)`／`Destroy(in QueryDescription)` 仍一次改 N 行（`Archetype.ResetCount()`/`CompactRemoveRows`），且不经过 wire | 1 条调用产生 N 个效果，逐条 op 的 wire 里没有这些效果 |
 | 条件 no-op | Replay 的 Destroy 先判 `IsAlive`；`Remove` 目标无该组件时静默返回（`World.StructuralChange`） | delta 不说明效果是否真的发生 |
 | 物理行序可观察 | `Archetype.RemoveAt` swap-remove、`CompactRemoveRows` hole-fill；Query 顺序契约 = 存储顺序 | 语义级"重建实体"会 append 到末尾，行序不同 → 重模拟分叉；必须记录 row 并做反向 swap |
 | 分配器历史 | LIFO free-list、`RepushFreeEntry`/`TryRemoveFromFreeList` 从中段移动、version++ | 逆向要 version--、按原位置插回；canonical 观察全部 slot version 与 free-list 顺序 |
