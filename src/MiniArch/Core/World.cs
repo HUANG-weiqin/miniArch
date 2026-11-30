@@ -214,7 +214,7 @@ public sealed partial class World : IDisposable
 #if DEBUG
         Debug.Assert(_structureChangeInProgress == 0,
             "Structural change detected during query iteration! " +
-            "Query iteration and structural changes (Create/Destroy/Add/Set/Remove) " +
+            "Query iteration and structural changes (Create/Destroy/Add/Remove) " +
             "must not overlap in the same thread. Snapshot the query before parallel work.");
 #endif
     }
@@ -709,7 +709,7 @@ public sealed partial class World : IDisposable
                     {
                         var entity = ResolveReplayEntity(decoder.Entity, map, mapLen);
                         var comp = decoder.ReadComponentType();
-                        RemoveBoxed(entity, comp);
+                        RemoveComponent(entity, comp);
                         break;
                     }
 

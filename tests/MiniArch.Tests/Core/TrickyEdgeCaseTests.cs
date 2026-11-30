@@ -724,7 +724,7 @@ public sealed class TrickyEdgeCaseTests
     }
 
     [Fact]
-    public void Query_Advanced_property_returns_valid_core_query()
+    public void Query_GetChunks_returns_the_matched_chunk()
     {
         var world = new World();
         world.Create(new Position(1, 2));

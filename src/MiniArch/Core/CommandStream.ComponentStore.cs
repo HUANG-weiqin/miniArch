@@ -711,7 +711,7 @@ public sealed partial class CommandStream
                     if (entry.Kind == KindAdd)
                         world.ApplyTypedAdd(entry.Entity, record, compType, in entry.Value);
                     else
-                        world.RemoveBoxed(entry.Entity, record, compType);
+                        world.RemoveComponent(entry.Entity, record, compType);
                 }
             }
         }

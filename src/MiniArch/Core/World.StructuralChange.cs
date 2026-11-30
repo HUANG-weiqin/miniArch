@@ -68,7 +68,7 @@ public sealed partial class World
         {
 #endif
         var componentType = GetComponentType<T>();
-        RemoveBoxed(entity, componentType);
+        RemoveComponent(entity, componentType);
 #if DEBUG
         }
         finally
@@ -184,13 +184,13 @@ public sealed partial class World
         return destination;
     }
 
-    internal void RemoveBoxed(Entity entity, ComponentType componentType)
+    internal void RemoveComponent(Entity entity, ComponentType componentType)
     {
         var info = RequireLocation(entity);
-        RemoveBoxed(entity, info, componentType);
+        RemoveComponent(entity, info, componentType);
     }
 
-    internal void RemoveBoxed(Entity entity, EntityRecord info, ComponentType componentType)
+    internal void RemoveComponent(Entity entity, EntityRecord info, ComponentType componentType)
     {
         var archetype = info.Archetype!;
         if (!archetype.TryGetComponentIndex(componentType, out _))

@@ -8,7 +8,7 @@ namespace MiniArch;
 /// Entity-only query facade that supports direct foreach enumeration
 /// and chunk-level batch access.
 ///
-/// <para><b>Iteration order contract</b> (promoted to semantic guarantee):</para>
+/// <para><b>Iteration order contract</b>:</para>
 /// <list type="bullet">
 ///   <item><b>Archetype order</b> — matched archetypes are sorted
 ///   lexicographically by their component type identities. Each signature's
@@ -19,10 +19,10 @@ namespace MiniArch;
 ///   in their physical storage order: new entities are appended to the end;
 ///   entity removal (Destroy / component removal) uses swap-remove (the last
 ///   entity fills the vacated slot), which reorders survivors deterministically.</item>
-///   <item><b>All access paths consistent</b> — <c>foreach</c>,
-///   <see cref="GetChunks"/> → <see cref="ChunkView.GetEntities"/>,
-///   and <c>Advanced.GetArchetypeSpan</c> → <c>archetype.GetEntities</c>
-///   all produce the same entity order.</item>
+///   <item><b>All access paths consistent</b> — <c>foreach</c> and
+///   <see cref="GetChunks"/> → <see cref="ChunkView.GetEntities"/> produce
+///   the same entity order, which is also the order in which
+///   <see cref="World.Destroy(in QueryDescription)"/> frees entities.</item>
 ///   <item><b>Deterministic</b> — given the same world state and sequence of
 ///   structural changes, the iteration order is identical regardless of
 ///   component registrations in other worlds (verified by
@@ -35,9 +35,10 @@ namespace MiniArch;
 /// <see cref="OrderByComponent{T}(Comparison{T})"/>.
 /// </para>
 /// <para>
-/// Entity enumeration and chunk views are unchecked borrows. Do not perform
-/// Create/Destroy/Clear/Add/Remove/RestoreState until enumeration and all derived
-/// spans have ended. Violating this contract can invalidate cached rows and counts.
+/// Entity enumeration and chunk views are unchecked borrows. Do not perform a
+/// structural change (Create, Clone(Entity), Destroy, Add, Remove, CommandStream
+/// Submit/Replay) or RestoreState until enumeration and all derived spans have
+/// ended. Violating this contract can invalidate cached rows and counts.
 /// </para>
 /// </summary>
 public readonly struct Query
@@ -48,11 +49,6 @@ public readonly struct Query
     {
         _query = query;
     }
-
-    /// <summary>
-    /// Gets the underlying advanced query.
-    /// </summary>
-    internal MiniArch.Core.QueryCache Advanced => _query;
 
     /// <summary>
     /// Returns the struct enumerator used by foreach.
@@ -88,7 +84,7 @@ public readonly struct Query
     }
 
     // ================================================================
-    //  Batch / chunk-level API (replaces .Advanced access)
+    //  Batch / chunk-level API
     // ================================================================
 
     /// <summary>

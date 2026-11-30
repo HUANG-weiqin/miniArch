@@ -134,7 +134,8 @@ public sealed class QueryOrderingTests
         world.Create(new Velocity(5, 5));
         world.Create(new Position(6, 6));
 
-        var query = world.Query(new QueryDescription().With<Position>());
+        var description = new QueryDescription().With<Position>();
+        var query = world.Query(in description);
 
         // Path 1: foreach
         var fromForeach = CollectEntities(query);
@@ -144,9 +145,9 @@ public sealed class QueryOrderingTests
         foreach (var chunk in query.GetChunks())
             fromChunks.AddRange(chunk.GetEntities().ToArray());
 
-        // Path 3: Advanced.GetArchetypeSpan → row-by-row
+        // Path 3: the matched archetypes row by row (the order Destroy(query) frees in)
         var fromSpan = new List<Entity>();
-        foreach (ref readonly var arch in query.Advanced.GetArchetypeSpan())
+        foreach (ref readonly var arch in world.GetOrCreateQueryCache(in description).GetArchetypeSpan())
         {
             for (var row = 0; row < arch.EntityCount; row++)
                 fromSpan.Add(arch.GetEntity(row));
@@ -165,7 +166,9 @@ public sealed class QueryOrderingTests
         for (var i = 0; i < 3; i++) world.Create(new Position(i, i), new Velocity(i, i));
         for (var i = 0; i < 4; i++) world.Create(new Position(i, i));
 
-        var query = world.Query(new QueryDescription().With<Position>());
+        var description = new QueryDescription().With<Position>();
+        var query = world.Query(in description);
+        var archetypes = world.GetOrCreateQueryCache(in description).GetArchetypeSpan();
 
         var chunkCount = 0;
         var entityCountViaChunks = 0;
@@ -177,11 +180,11 @@ public sealed class QueryOrderingTests
 
         // Archetype span should have same number of archetypes as the
         // query's matched set (each archetype contributes ≥1 chunk)
-        var archCount = query.Advanced.GetArchetypeSpan().Length;
+        var archCount = archetypes.Length;
         Assert.True(archCount <= chunkCount, "Each archetype contributes at least 1 chunk.");
 
         var entityCountViaArchs = 0;
-        foreach (ref readonly var arch in query.Advanced.GetArchetypeSpan())
+        foreach (ref readonly var arch in archetypes)
             entityCountViaArchs += arch.EntityCount;
 
         Assert.Equal(entityCountViaChunks, entityCountViaArchs);
