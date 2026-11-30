@@ -42,10 +42,10 @@ lockstep 要求：N 个独立 host 的 World 在 replay 同一个 delta 序列�
 
 这意味着：
 - Entity ID 分配必须是单线程确定的（free-list pop 顺序必须跨 host 一致）
-- 组件数据 padding 必须为零（`GC.AllocateArray` 零初始化保证）
+- 确定性比较不能依赖 padding 或 bool 的原始字节：Checksum/CanonicalChecksum/Save，以及 2026-11-30 起的 `WorldDiff`/`WorldDigest`，都经同一字段 plan 比较值（忽略 padding，任意非零 bool 视为 true）；raw-bytes 路径（FrameDelta、Clone）原样搬运整个 cell，存储由 `GC.AllocateArray` 零初始化
 - 任何依赖 host-local 状态的逻辑都不能进入确定性路径
 
-**第 1.1 条和第 1.3 条的直接冲突**：第 1.1 条要求 ID 密集（作为数组下标），第 1.3 条要求 ID 跨 host 不碰撞。DeferredEntities 机制就是调和这两条的产物——见 §2.3。
+**第 1.1 条和第 1.3 条的直接冲突**：第 1.1 条要求 ID 密集（作为数组下标），第 1.3 条要求 ID 跨 host 不碰撞。deferred entity（placeholder）机制就是调和这两条的产物——见 §2.3。
 
 ---
 
@@ -77,9 +77,9 @@ lockstep 要求：N 个独立 host 的 World 在 replay 同一个 delta 序列�
 
 **结论**：两个 int 是自然形态。打包省的是 0 字节（因为 struct layout 里两个 int 已经紧凑），付出的却是到处提取移位的痛。
 
-### 2.3 DeferredEntities（placeholder → real ID）
+### 2.3 deferred entities（placeholder → real ID）
 
-**选择**：`CommandStream.DeferredEntities = true` 时 `Create()` 返回 `Entity(-1, seq)`，不碰 World ID 分配器。Snapshot 生成 placeholder delta，Replay 时分配 local real ID。
+**选择**：`new CommandStream(world, deferredEntities: true)` 的 stream 上 `Create()` 返回 `Entity(-1, seq)`，不碰 World ID 分配器。Snapshot 生成 placeholder delta，Replay 时分配 local real ID。模式在构造时固定（2026-11-30 起；原为可写属性 `DeferredEntities`），一帧内不可能混用两种 create，见 §2.12。
 
 **为什么需要它**：这是 §1.1（ID 必须密集）和 §1.3（跨 host ID 不能碰撞）的直接冲突的解决方案。
 
@@ -91,7 +91,7 @@ lockstep 要求：N 个独立 host 的 World 在 replay 同一个 delta 序列�
 | 全局哈希查表（Dictionary 替代数组下标） | 放弃 §1.1——每次 entity lookup 变成 ~10-15ns 哈希查找 vs 当前 0.3ns。在 16.7ms 帧预算中占 ~6%，且污染 cache |
 | 虚拟内存预留（VirtualAlloc sparse array） | 跨平台不可行（WASM、console），P/Invoke 复杂度与收益不匹配 |
 
-**结论**：DeferredEntities 是调和两条硬约束的唯一可行解。placeholder/real 两套模式的每一个分支都有来自这三条约束的硬理由。
+**结论**：deferred entities 是调和两条硬约束的唯一可行解。placeholder/real 两套模式的每一个分支都有来自这三条约束的硬理由。
 
 ### 2.4 扁平实体：库不管理父子关系
 
@@ -169,14 +169,15 @@ lockstep 要求：N 个独立 host 的 World 在 replay 同一个 delta 序列�
 
 ### 2.11 Change Tracking（Watch pull-event 模型）
 
-**选择**：纯 pull-event 模型，三个统一入口：
+**选择**：纯 pull-event 模型，两个入口（2026-11-30 前是三个）：
 
-- `world.Watch<TComponent, THandler>(QueryDescription?)` → `ChangeWatch<TComponent, THandler>`：值变更追踪。
-- `world.Watch<TComponent, TValue, THandler>(QueryDescription?)` → `ChangeWatch<TComponent, TValue, THandler>`：投影值变更追踪。
+- `world.Watch<TComponent, TValue, THandler>(QueryDescription?)` → `ChangeWatch<TComponent, TValue, THandler>`：值变更追踪；观察整个组件即 `TValue = TComponent` + 恒等 `Project`。
 - `world.Watch<THandler>(QueryDescription)` → `TransitionWatch<THandler>`：结构变更追踪。
 
+**2026-11-30 合并**：原第三个入口 `Watch<TComponent, THandler>` → `ChangeWatch<TComponent, THandler>`（`IChangeHandler<TComponent>`）只是恒等投影，按"概念唯一"删除；这解除了 2026-10-05 Watch 简化（`08d507a`）时"保留公共 API"的范围限制。代价是调用方多写一次 `T` 与一个恒等 `Project`；不用默认接口方法桥接，因为经受约束 struct 调用的 DIM 可能装箱。两种 watch 的成员表示也统一为 `EntityVersionSet`（版本成员表，0 = 不在集合）。细节见 `kb-change-tracking.md` 决策 #9/#12/#13。
+
 所有 Watch 类型遵循相同的两阶段模式：
-1. `Snapshot(World)`：记录当前 world 状态的 baseline（dense array by entity.Id）。
+1. `Snapshot(World)`：记录当前 world 状态的 baseline（按 entity.Id 的版本成员表 + 值数组）。
 2. `Diff(World)`：重新扫描 world，对比 baseline，先收集所有 diff 到内部 buffer 再逐条回调 `IChangeHandler.OnChange` / `ITransitionHandler.OnChange`。
 
 Watch 不向 World 注册、不拦截 `Set`/`Add`/`Remove`、不维护 per-type registry。每个 Watch 实例独立持有自己的 dense arrays，互不干扰。
@@ -190,6 +191,7 @@ Watch 不向 World 注册、不拦截 `Set`/`Add`/`Remove`、不维护 per-type 
 **考虑过的替代方案**：
 | 替代方案 | 为什么拒绝 |
 |---------|-----------|
+| 把 watch 绑定到创建它的 World，Diff 不同 World 时抛错（2026-11-30 审阅提出） | Clone/Load 出的 World 之间按 `(Id, Version)` 做差分是合法用法；只在 XML 写明"不绑定" |
 | push 式 event 回调（observer 模式，Set 时内联触发 handler） | handler 是任意用户代码，在 mutation 热路径执行→读 host-local 状态即破坏 §1.3 锁步；handler 分配破坏 §1.2 零 GC；且重复 FrameDelta 的 mutation 日志角色违反概念唯一 |
 | GetForWrite\<T> 写变体 API | 新增 API 面，违反 YAGNI；Snapshot/Diff 已能捕获 `GetRef<T>` / chunk span 直接写，无需新写 API |
 | world-shared per-component 注册表（旧 `SharedTrackerRegistry`） | Watch 不注册 World，允许多个 watch 同一组件独立消费、独立 baseline、互不干扰。旧架构的 shared per-type tracker 存在多 handle 共享同一个 `ChangeTracker<T>` 导致意外相互影响的问题（一个 handle 的 ClearAll 影响所有同类型 handle） |
@@ -199,6 +201,25 @@ Watch 不向 World 注册、不拦截 `Set`/`Add`/`Remove`、不维护 per-type 
 | 世界级 transition dispatch（旧 `IChangeQuery.OnTransition` 机制） | World 在 Add/Remove/Destroy 时遍历所有注册的 `IChangeQuery` 并 dispatch transition。Watch 模型完全不做 dispatch——TransitionWatch 通过集合对比（Snapshot vs current）发现变化。这不仅消除了 World 中的 dispatch 遍历，还让 transition 发现与结构操作解除耦合 |
 
 ---
+
+### 2.12 概念唯一收敛（2026-11-30 审阅）
+
+**结论**：同一事物只留一种表示；删除冗余本身就是收益（推翻 2026-10-15"冷路径重复缺乏收益证据就不改"的清单，见 `kb-changelog.md` 2026-11-30 条）。每项的细节在模块页，这里只记"为什么是这样"：
+
+| 决定 | 理由 | 详见 |
+|---|---|---|
+| 删除 `CommandStream.CreateMany` / `ICreateManyWriter` | 第二种创建方式 + 第二种 pending 表示（`CreateManyGroup`），还要两条 `Validate()` 覆盖不到的特殊拒绝；bulk `AllocateRows(n)` 让 chunk 布局随创建路径变化。consume 期 homogeneous run 已覆盖批量创建 | `kb-command-stream.md` |
+| entity-id 模式构造时固定 | real-id wire 假设 batch 顺序 = 分配顺序，可变模式能录出副本无法 Replay 的帧；固定后该帧不可表示，混用特例全删 | `kb-deferred-create-design.md` 决策 #2 |
+| real-id delta 不能 Replay 回 producer | producer 仍持有 reservation，原豁免让同一帧在 producer 上应用两次；producer 用 Submit | `kb-command-stream.md` |
+| Replay 在目标 cell 内解析 Entity 字段 | 删除 per-op scratch/`fixed`/`try-finally`；代价是不可解析 placeholder 在写入后才抛（Replay 本非事务，`Validate` 预先拒绝） | `kb-command-stream.md` |
+| 预算 pass 与 writer 共用 `VisitPendingEntities<TSink>` | 只统一会随模式漂移的 pending 遍历；store/Destroy 循环两侧各一份直接循环（每条目一次调用，统一需虚转发，不值得） | `kb-command-stream.md` |
+| flat 存储以一段为上限 | 晋升只看增长目标、`ConvertToChunked` 只出一段，使非空 chunk 布局只取决于峰值行数（Submit/Replay/Clone/Load 一致） | `kb-chunk-storage.md` |
+| 一个 liveness 谓词、一个 `MoveEntity`、一个分配器 owner | 6 份 liveness 拷贝、3 份 moved-record 修正、不可达 try/catch（阻止内联）都是同一事实的多份实现 | `kb-core-ecs.md` |
+| 并行 Query 按行分区 | view 是存储形状不是工作量；异常类型/上下文隔离不再随 CPU 数变化 | `kb-parallel-query.md` |
+| 唯一的 checksum 入口 `World.Checksum()`/`CanonicalChecksum()` | `WorldSnapshot.Compute*` 静态方法是同一能力的第二个公开入口；两种 checksum 本身是两个概念（物理 vs 逻辑），保留 | `kb-snapshot-persistence.md` |
+| 删除 `WorldStats`/`GetStats`、`ArchetypeInfo`、`EntityAccessor.Set`、`ComponentBucketQuery.TryGet/Count`、`FrameDelta.FromWire/HasEntity`、`EntitySlot.HasValue` | 都是已有成员的第二种表示（`EntityCount`、`Components`、可写 `Get` 引用、`Get(key, default)`、`Deserialize`、`Value != default`） | `kb-changelog.md` 2026-11-30 |
+
+**明确未做**：不合并 `Checksum`/`CanonicalChecksum`（两个观察域）；不改名 `Snapshot`（`Compile→Snapshot` 是早先刻意的改名）；不删顺序 `ForEachChunk`（与并行版成对）；保留 `ComponentSchema.Export/Import`（所有者决定）；不动 v5 canonical 字节、FrameDelta wire 格式与 `FrameDelta.WriteDataUnsafe` 的内层 `Grow` 安全网。
 
 ## 3. 常见误判优化
 

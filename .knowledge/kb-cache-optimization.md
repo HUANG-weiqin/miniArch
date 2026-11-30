@@ -2,7 +2,7 @@
 title: Cache & Memory Optimization Review
 module: MiniArch.Core
 description: Memory layout, cache behavior analysis, applied optimizations, and remaining opportunities for the ECS runtime
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 # Cache & Memory Optimization Review
 
@@ -19,7 +19,7 @@ MiniArch 的迭代热路径已经高度优化（pointer-bump、SoA、自适应 c
 ## 架构
 
 - `World.Create.cs` 的每个泛型组件组合持有一个进程级整数 ID；每个 World 用自己的 `Archetype?[]` 按 ID 缓存原型。预热后两个 World 交替 `Create` 均不分配，静态侧不持有 World 引用。
-- `RestoreState` 保留 archetype 对象和 Create 缓存；Load/Clone 从零容量 World 起步，只扩 snapshot slot 的 records/free list，不按总 slot 数预留批量 destroy scratch（`BUG_snapshot_load_and_clone_keep_destroy_scratch_lazy`）；`Dispose` 清理 World 的缓存数组。`World.ArchetypeCacheGeneration` 仍服务于 `CommandStream` 的 mask cache，不再参与 Create 缓存命中。
+- `RestoreState` 保留 archetype 对象和 Create 缓存；Load/Clone 从零容量 World 起步，只扩 snapshot slot 的 records/free list，不按总 slot 数预留批量 destroy scratch（`BUG_snapshot_load_and_clone_keep_destroy_scratch_lazy`）；`Dispose` 清理 World 的缓存数组。`CommandStream` 的 mask cache（`_lastMask*` + `_maskCache`）没有失效标记：archetype 从不移除，缓存的 mask→archetype 映射在 World 生命周期内不会过期（2026-11-30 删除了永不变化的 generation 字段，见 `kb-changelog.md`）。
 
 ## 决策
 
@@ -35,8 +35,7 @@ World (5 partial files — 详见 kb-architecture-review.md §10)
 ├── _archetypes: Dictionary<Signature, Archetype>
 ├── _archetypeByMask: Dictionary<ComponentMask, Archetype>  // canonical-only, Replay 零分配路径
 ├── _freeIds: int[]          // 有序 LIFO id；version 唯一保存在 _records
-├── _createArchetypeCache: Archetype?[]      // 每 World 的泛型 Create 缓存
-└── _createArchetypeCacheGeneration: int     // CommandStream mask cache 的失效标记
+└── _createArchetypeCache: Archetype?[]      // 每 World 的泛型 Create 缓存
 
 Archetype (3 partial files — 详见 kb-core-ecs.md)
 ├── _data: byte[]              // SoA packed, all columns in ONE array (non-chunked mode)
@@ -138,15 +137,15 @@ Hero perf 瓶颈继续推进时，保留了 4 个核心库内的低层微优化�
 
 ## 坑点
 
-- **`World._createArchetypeCacheGeneration`**：仍由 `CommandStream.ResolveArchetype` 读取；不再用于 `World.Create`，也不会在新增 archetype 后递增。
+- **mask cache 无失效机制是有意的**：`CommandStream.ResolveArchetype` 只缓存 canonical mask，archetype 永不移除，所以不需要 generation。将来若引入 archetype 回收，必须同时给 `World._createArchetypeCache` 与 `CommandStream` mask cache 加失效（2026-11-30 已删除旧的 `_createArchetypeCacheGeneration`，它从不递增）。
 - **Edge cache 直索引**：按 componentId 直索引，component ID 稀疏时数组可能膨胀（见 `kb-architecture-review.md` §P2）
 - **公共 API 薄转发必须加 `[AggressiveInlining]`**：遗漏会导致迭代退化 41%
-- **`Archetype.CreateStorage` 列对齐**：对齐从 8→64 会使每列浪费更多 padding（当前不做）
+- **`Archetype.ComputeColumnLayout` 列对齐**：当前每列起点按 `min(elementSize, 8)` 对齐（flat 与每个 segment 共用这份布局）；改为 64 会使每列浪费更多 padding（当前不做）
 
 ## 入口
 
 - **看迭代热路径**：`Core/QueryCache.cs` 的 `EnsureRefreshed()` / `RebuildCache()` / `RefreshViewsOnly()`
-- **看实体随机访问**：`World.cs` 的 `TryGetLocation()`、`World.StructuralChange.cs` 的 `FinishMoveEntity()`
+- **看实体随机访问**：`World.cs` 的 `TryGetLocation()`、`World.StructuralChange.cs` 的 `MoveEntity()`（唯一的行迁移实现）
 - **看 storage 布局**：`Archetype.Storage.cs` 的 `EnsureCapacity()`、`GetComponentRefAt<T>()`
 - **看迁移拷贝**：`Archetype.Storage.cs` 的 `CopySharedComponentsFrom()`、`CopySmall()`
 - **看 Create cache**：`World.Create.cs` 的 `CreateArchetypeCache<T...>.Id` / `GetCachedCreateArchetype()`；交替 World 零分配回归见 `MultiWorldCreateArchetypeCacheTests`

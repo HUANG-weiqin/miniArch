@@ -2,7 +2,7 @@
 title: Test Workflow
 module: MiniArch.Tests
 description: How the test suite, query profiling, snapshot benchmarks, and structural-change benchmarks are organized and how to run them
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 # Test Workflow
 
@@ -25,25 +25,28 @@ updated: 2026-11-17
 | **Core/** | |
 | `WorldLifecycleTests` | 实体生命周期、version、free-list、EnsureCapacity、CreateEmpty、带组件 Create\<T...\>、GetSingleton\<T\>() |
 | `WorldStructuralChangeTests` | Add/Set/Remove/Destroy 的 structural semantics |
-| `WorldStatsTests` | WorldStats / ArchetypeStats 诊断快照 |
+| `ArchetypeStatsTests`（原 `WorldStatsTests`） | `GetArchetypeStats()` 诊断快照（`WorldStats`/`GetStats` 已于 2026-11-30 删除） |
+| `ArchetypeCapacityTests` | flat 容量夹到一段、晋升只分配需要的段、Clone/Load 保持 chunk 布局 |
+| `ChunkLayoutParityTests` | 逐行 Create / Submit / Replay / Clone / Load 的非空 chunk 布局一致（空尾段不比较） |
+| `EntityLivenessTests` | `TryGetLocation`/`RequireLocation` 三分诊断消息（从未创建 / slot 空 / 版本已更新） |
 | `EntityTests` | Entity 句柄契约 |
 | `EntitySlotTests` | EntitySlot 分配/回收契约 |
 | `ChunkTests` | 存储密度、并发只读、引用类型列清尾槽位 |
 | `ChunkColumnIndexTests` | Column index 查找正确性 |
-| `ArchetypeTests` | chunk 复用、non-full chunk tracking、chunked 模式 |
+| `ArchetypeTests` | chunk 复用、non-full chunk tracking、chunked 模式、`RemoveAt(row, records)` 修正被移动 record、`CacheEdge` 双向 |
 | `ComponentSchemaTests` | ComponentSchema 构造/比较 |
 | `ComponentRegistryTests` | Registry 注册/查找 |
 | `SignatureTests` | Signature 构造/比较/Contains |
 | `QueryTests` | 缓存与并发读取、冷热路径 |
 | `QueryFilterTests` | 链式 filter 和 builder 契约 |
 | `QueryComponentSetTests` | ComponentSet 创建/排序契约 |
-| `ParallelQueryTests` | ForEachChunk / ForEachChunkParallel 安全性与加速比 |
+| `ParallelQueryTests` | ForEachChunk / ForEachChunkParallel 安全性、按行分区（`ForEachChunkParallel_splits_by_rows_and_skips_empty_views`）、单分区也包 `AggregateException` |
 | `ParallelQueryAllocationTests` | 独立进程全线程 0 B、嵌套、同步 join/异常复用、线程池容量、上下文及引用生命周期 |
 | `EntityAccessorTests` | EntityAccessor ref struct 契约 |
 | `CommandStreamTests` | Submit/Snapshot、cross-world replay、concurrent recording、Clone、struct 缩小后的正确性、SwapOutState 字段分类契约 |
 | `CommandBufferParityTests` | MiniArch/Arch 共享结构命令 parity（文件名沿用历史，实际比对的是 CommandStream） |
 | `CommandBufferGamePerfTests` | 真实游戏循环稳态 perf（CommandStream） |
-| `FrameDeltaTests` | FrameDelta 创建、序列化、等号/哈希 |
+| `FrameDeltaTests` | FrameDelta 创建、序列化、等号/哈希、复用 target 几何增长（`BUG_reused_SnapshotInto_target_grows_geometrically`） |
 | `FrameDeltaDeterminismTests` | 跨 world replay 决定性（相同 delta → 相同最终状态）；Submit 与 Replay 收敛 |
 | `FrameDeltaAttackSurfaceTests` | 非法/边界 delta 的容错与防御 |
 | `SubmitReplayParityTests` | Submit → Replay 字节级 parity |
@@ -59,9 +62,10 @@ updated: 2026-11-17
 | `RobustnessTests` | 异常路径和错误输入的健壮性 |
 | `IntMathTests` | 整数平方根 `IntMath.Isqrt` 边界覆盖 |
 | **Persistence/** | |
-| `WorldSnapshotTests` | Round-trip、free slot version、unsupported component、Tier 1 in-memory rollback |
+| `WorldSnapshotTests` | Round-trip、free slot version、unsupported component、Tier 1 in-memory rollback、CaptureState 摊销增长 |
+| `V5FormatSentinelTests` | v5 格式哨兵：钉住 Save 字节（fixture `V5FormatSentinel.snapshot`）与两个 checksum 的绝对值；只在有意改格式时用 `MINIARCH_V5_SENTINEL_OUT` 重生成（见 `kb-snapshot-persistence.md`） |
 | `WorldCloneTests` | 内存直拷克隆 |
-| `WorldDiffTests` | World diff 生成/应用契约 |
+| `WorldDiffTests` | World diff 生成/应用契约；padding/bool 与 checksum 同一值语义 |
 | `NetworkSyncTests` | 网络同步场景的 delta 交换 |
 | `ChangeTrackingSnapshotTests` | 变化追踪 + 快照的组合 |
 | **PropertyBased/** | |
@@ -70,8 +74,8 @@ updated: 2026-11-17
 | `KnownLimitationTests` | FsCheck：已知限制的文档化行为 |
 | **UserApi/** | |
 | `UserQueryTests` | 普通 API 契约、OrderByEntityId/OrderByComponent |
-| `WatchApiTests` | Watch/ChangeWatch/TransitionWatch 发布验证 |
-| `WatchProjectedTests` | ProjectedChangeWatch 行为契约 |
+| `WatchApiTests` | Watch/ChangeWatch/TransitionWatch 发布验证（恒等 handler 实现 `IChangeHandler<T, T>` + 恒等 `Project`） |
+| `WatchProjectedTests` | 投影 `ChangeWatch<TComponent, TValue, THandler>` 行为契约（2026-11-30 起与恒等 watch 是同一个类，成对的 BUG 测试可在第三波合并） |
 | `ChangeQueryTests` | ChangeQuery 构造/过滤/迭代 |
 | `ChangeQueryFilterTests` | ChangeQuery 链式 filter 契约 |
 | **Diagnostics/** | |
@@ -98,6 +102,17 @@ dotnet tests/MiniArch.Tests/bin/Release/net8.0/MiniArch.Tests.dll --parallel-que
 ```
 
 实现与历史证据见 `kb-parallel-query.md`；不能把独立用例通过替代整个 suite 的结果。
+
+### 已知间歇失败：route 2 零分配用例（2026-11-30 所有者决定不调查）
+
+- `ParallelQueryAllocationTests.BUG_parallel_query_steady_state_allocates_zero_bytes(route: 2, useStruct: False)`（子进程 `matrix 2 delegate`）偶发测得 776 B；2026-11-30 也见过一次 `useStruct: True`（`matrix 2 struct`）失败。基线 `eba36f0` 上同样 5/15 失败，与存储/CommandStream/按行分区改动无关。
+- **处理规则**：整套 Release 运行中只有这一条失败时，单独重跑该用例（或重跑整套）；重跑通过即视为已知 flake，不阻塞提交。其他任何用例失败、或它连续重跑仍失败，按真实失败处理。不得为它放宽 0 B 断言。所有者 2026-11-30 决定暂不定位；若日后要修，定位方法见 `kb-code-review-findings.md`"当前未修风险"。
+
+### 并行测试的回调次数只能按按行分区规则推导
+
+- 2026-11-30 起 `ForEachChunkParallel` 按行分区：`g = ceil(R / ProcessorCount)`，每个非空 view 切成 `ceil(view.Count / g)` 片，空 view 不回调。**期望回调次数 = Σ ceil(view.Count / g)（只数非空 view）**，与 view 数无关。
+- 不要写"回调次数 == chunk 数 / view 数"：`ParallelQueryAllocationTests` 的 route 3 夹具建 `max(2, P)` 个段，但行全在段 0，其余是空 view；旧断言只在 P ≥ 2 时凑巧成立，`ProcessorCount == 1`（`DOTNET_PROCESSOR_COUNT=1` 或 1 vCPU 容器）时失败。`354f9ad` 已改为由探针统计实际外层回调次数（`OuterCalls`）并断言 `InnerRows == OuterCalls × innerRows`。
+- 需要"多个 view"的用例应断言 `GetChunks()` 的形状和行覆盖，而不是回调次数（见 `ForEachChunkParallel_handles_chunked_mode_multiple_segments`）。
 
 ## PublicApiSentinel
 
@@ -150,3 +165,6 @@ dotnet tests/MiniArch.Tests/bin/Release/net8.0/MiniArch.Tests.dll --parallel-que
 - 测试名要稳定，方便 agent 用 `--filter` 定位
 - 无限循环/死锁 witness 若用 `Task.Run + Wait(timeout)`，在 solution 多 testhost 并行占满 ThreadPool 时会误报；使用 `TaskCreationOptions.LongRunning` 的独立线程执行被测操作，timeout 只裁决真实无进展
 - DebugMetrics 相关测试已全部删除，不应再引用
+- 2026-11-30 删除的 API 的测试已删除或改写：`CreateMany*`、混用 entity-id 模式的三个 BUG 测试、`FromWire_*`（改名 `Deserialize_*`，测试侧用 `TestDelta.FromWire` / `FrameDeltaTestExtensions.HasEntity` helper）、`TrySetBit_*`（改名 `MaskBuilder_TrySet_*`）、`Destroy_with_huge_entity_id_does_not_oom_in_prescan`（改名 `Replay_destroy_with_huge_entity_id_is_a_noop`）、`BUG_Replay_existing_reservation_does_not_double_count_reserved_entity`（反转为 `Contract_real_id_self_replay_is_rejected_before_any_mutation`）。新测试不要再写 producer 自我 Replay real-id delta 的流程，用 `Submit` 或 Replay 进 `WorldClone`
+- 构造 CommandStream 用 `new CommandStream(world, deferredEntities: true)`；对象初始化器 `{ DeferredEntities = ... }` 已不能编译
+- `tools/perf/FrameReadModels.ValueLab` 与 `tools/perf/ManagedEntityMap.ValueLab` 不在 `miniArch.sln` 内，且从 `acc07a1` 起就因调用已删除的无参 `World.Create()` 编译失败（CS1501）；与 2026-11-30 改动无关

@@ -2,12 +2,14 @@
 title: 内存安全硬化 — 抗 OOM / 栈溢出 / 算术溢出
 module: MiniArch.Core
 description: ECS 运行时在对抗性输入下的内存安全防护——int 溢出防线、栈安全、恶意输入拦截、API 验证。每一层有测试证明。
-updated: 2026-10-10
+updated: 2026-11-30
 ---
 
 # 内存安全硬化
 
 > **一句话**：所有来自外部输入（wire、snapshot 文件、恶意 delta）的内存炸裂路径，都封死了。主动调用 `EnsureCapacity(2e9)` 是你的决定，不是攻击。
+>
+> **2026-11-30 变更**：Replay 的 PreScan 层（`PreScanForCapacity` + entity id clamp + `_replayCreateCounts`）已删除。Replay 不再按 wire id 预分配：只有 `EnsureReplayReservation` 接受的"匹配 free slot / 紧邻 fresh slot"才会增长 entity 存储，而且走与 Submit 相同的倍增路径。decode 路径 6 处 `< 0` 长度守卫也已删除，`ReadVarint` 的 `[0, int.MaxValue]` 范围是唯一负值守卫。
 
 ## 这个模块是干什么的
 
@@ -24,9 +26,9 @@ updated: 2026-10-10
 
 ```
 外部输入
-  ├── FrameDelta wire ────────────→ ReadVarint 负数/溢出拒绝
+  ├── FrameDelta wire ────────────→ ReadVarint 负数/溢出拒绝（唯一负长度守卫）
   │                                  Validate() 状态机检查
-  │                                  PreScanForCapacity entity ID clamp
+  │                                  EnsureReplayReservation：只接受匹配 free slot / 紧邻 fresh slot
   ├── WorldSnapshot 文件 ──────────→ entitySlotCount ≤ 256M
   │                                  schemaCount ≤ 65536
   │                                  archetypeCount ≤ 262144
@@ -42,10 +44,11 @@ updated: 2026-10-10
 ```
 存储层内部
   ├── ComputeSegmentEntityCapacity ─→ perEntity=0 除零守卫
-  │                                    MaxSegCap = 2^30 钳位
-  │                                    ArrayMaxLength / perEntity 二次限制
+  │                                    ArrayMaxLength / perEntity 限制（2^30 钳位是死代码，已删）
+  ├── Archetype ctor / EnsureCapacity ─→ flat 容量夹到一段；超过一段即晋升（无单块超大数组）
   ├── ComputeColumnLayout ──────────── checked { } 块包装
-  ├── WriteColumnOrderedTo ─────────── checked((uint)(count * size))
+  ├── CopyFlatColumnsTo / CopyToPackedBackup ── checked((uint)(count * size))
+  ├── ComputePackedBackupLayout ────── checked 累加列字节数
   └── EnsureEntityCapacity ─────────── cap * 2 溢出防护（已存在路径）
 ```
 
@@ -55,7 +58,7 @@ updated: 2026-10-10
 |----|------|----------|
 | **L1: Wire 解码** | `ReadVarint` 负数/5 字节截断检测 | 每个 varint 读取 |
 | **L2: Delta 验证** | `Validate()` 状态机检查（Reserve 必须终结、Create 前不可操作、entity shape、全 op type/schema 与组件大小匹配） | `delta.Validate()` 调用 |
-| **L3: PreScan** | entity ID clamp + archetype 预计数 | `Replay` 主 pass 前扫描 |
+| **L3: Replay reservation** | `EnsureReplayReservation` 只接受匹配 free slot 或 `Id == slotCount && Version == 1` 的紧邻 fresh slot；entity 存储按倍增增长。旧 PreScan 层（id clamp + 预计数）2026-11-30 删除 | `Replay` 遇到 Reserve op |
 | **L4: 存储分配** | `ComputeSegmentEntityCapacity` 安全容量、`checked` 算术 | 新 archetype / segment |
 | **L5: Snapshot Load** | 元数据 cap + CRC | `WorldSnapshot.Load` |
 | **L6: API 入口** | `ArgumentNullException.ThrowIfNull` | 所有 public 变参方法 |
@@ -72,25 +75,26 @@ updated: 2026-10-10
 | `segCapacity=16, perEntity>134MB` | `16*perEntity` 溢出 | segCap → 1，总大小 ≤ ArrayMaxLength | —（计算路径变更，构造不可行） |
 | `entityCount * elemSize` | 溢出绕回 → 小 buffer | `checked((uint)(...))` → `OverflowException` | —（构造需 268M+ entity 不可行） |
 | `_batchBufLen + size` | 溢出绕回 → 小 buffer | 显式 `if` 守卫 + cap | —（`ReserveBatchBufSpace` 隐式验证） |
-| `ReadVarint` LEB128 > int.MaxValue | `result` 负数 → 后续 `IndexOutOfRange` | "exceeds int.MaxValue" 提前抛出 | ✅ `FromWire_rejects_entity_id_exceeding_int_maxvalue` |
-| `ReadVarint` LEB128 = int.MaxValue | 正常通过（边界值有效） | 正常通过 | ✅ `FromWire_accepts_entity_id_at_int_maxvalue_boundary` |
-| Set op 组件 size > int.MaxValue | 溢出绕回 | 提前抛出 | ✅ `FromWire_rejects_component_size_exceeding_int_maxvalue` |
+| `ReadVarint` LEB128 > int.MaxValue | `result` 负数 → 后续 `IndexOutOfRange` | "exceeds int.MaxValue" 提前抛出 | ✅ `Deserialize_rejects_entity_id_exceeding_int_maxvalue` |
+| `ReadVarint` LEB128 = int.MaxValue | 正常通过（边界值有效） | 正常通过 | ✅ `Deserialize_accepts_entity_id_at_int_maxvalue_boundary` |
+| Set op 组件 size > int.MaxValue | 溢出绕回 | 提前抛出 | ✅ `Deserialize_rejects_component_size_exceeding_int_maxvalue` |
 
 ### 栈溢出
 
 | 场景 | 旧行为 | 新行为 | 测试 |
 |------|--------|--------|------|
-| `scratchSize > 256B` | `stackalloc scratchSize` → StackOverflow | `ArrayPool<byte>.Shared.Rent(size)` | （代码路径清晰，暂缺测试） |
+| `scratchSize > 256B`（历史） | `stackalloc scratchSize` → StackOverflow | 当时降级为 `ArrayPool<byte>`；2026-11-30 起 Replay 直接在目标 cell 写入并解析 Entity 字段，已无此 scratch | — |
 | `componentCount > 64` | `stackalloc ComponentType[cnt]` → StackOverflow | `ArrayPool<ComponentType>.Shared.Rent(cnt)` | （同） |
 
 ### OOM（预分配）
 
 | 场景 | 旧行为 | 新行为 | 测试 |
 |------|--------|--------|------|
-| `Reserve(Entity(100M, 1))` | PreScan 预分配 `_records[100M]` | clamp 到 `Math.Max(_records.Length*2, 65536)` | ✅ `Replay_reserve_with_huge_entity_id_does_not_oom` |
-| `Create(Entity(100M, 1))` | PreScan 同，主 pass `_records[100M]` 越界 | PreScan clamp + Validate "无 Reserve" 拒绝 | ✅ `Validate_rejects_create_with_huge_entity_id_without_reserve` |
-| `Destroy(Entity(100M, 1))` | PreScan 预分配 100M | PreScan 跳过非 alloc op（destroy 不跟踪 id） | ✅ `Destroy_with_huge_entity_id_does_not_oom_in_prescan`（已有） |
-| 历史：`AddChild parent=Entity(100M, 1)` | PreScan 预分配 | 当时 clamp 覆盖此路径；层级 op 现已移除 | —（退役路径） |
+| 非紧邻 `Reserve(Entity(65536, 1))` + Create | 旧 PreScan 预分配 `_records` | 既非匹配 free slot 也非紧邻 fresh slot → allocator mutation 前抛 "out of sync"；不按 wire id 预分配 | ✅ `Replay_reserve_and_create_with_non_adjacent_fresh_id_fails_clean` |
+| `Create(Entity(100M, 1))` | 旧 PreScan 预分配，主 pass `_records[100M]` 越界 | Validate "无 Reserve" 拒绝；Replay 也只在 Reserve 被接受后才增长存储 | ✅ `Validate_rejects_create_with_huge_entity_id_without_reserve` |
+| `Destroy(Entity(100M, 1))` | 旧 PreScan 预分配 100M | Replay 的 Destroy = `DestroyIfAlive`，不存在的 id 是 no-op，不增长存储 | ✅ `Replay_destroy_with_huge_entity_id_is_a_noop` |
+| 历史：`AddChild parent=Entity(100M, 1)` | PreScan 预分配 | 当时 clamp 覆盖此路径；层级 op 与 PreScan 现均已移除 | —（退役路径） |
+| 真实 id 逐帧增长的 Replay（非攻击，分配退化） | 旧 PreScan 每帧把 `_records` 精确扩到 maxId+1，增长中的镜像每帧 LOH 重分配 | 删除 PreScan 后走倍增 `EnsureEntityCapacity` | ✅ `BUG_real_id_replay_grows_entity_records_geometrically` |
 | Snapshot `entitySlotCount = 300M` | `new int[300M]` ≈ 1.2GB OOM | 上限 256M，`InvalidDataException` | ✅ `SnapshotLoad_rejects_entity_slot_count_over_256M` |
 | Snapshot `schemaCount = 100K` | `new Type[100K]` 分配前无检查 | 上限 65536 | ✅ `SnapshotLoad_rejects_excessive_schema_count` |
 | Snapshot `archetypeCount = 300K` | 30 万次循环分配 | 上限 262144 | ✅ `SnapshotLoad_rejects_excessive_archetype_count` |
@@ -140,19 +144,19 @@ updated: 2026-10-10
   - schemaCount：65536 上限 = 远多于任何游戏的组件类型数
   - archetypeCount：262144 上限 = 60 个组件类型的全组合数，实际 ≤ 几千
   - v5 关系计数：固定为 0；旧非零文件明确拒绝，不能仅按旧 `entitySlotCount` 上限接受
-- **`Math.Max(_records.Length * 2, 65536)` 为什么取 65536**：最小 entity 容量 64（`EnsureCapacity` 下限），double 后 128，但 clamp 需要足够大以容纳合理 replay 行为。65536 = 64K 实体 ≈ 64K×28 字节记录 ≈ 1.8MB _records 数组——对空 world 是合理的一次性增长。
+- **（历史）`Math.Max(_records.Length * 2, 65536)` clamp**：属于已删除的 PreScan 层。2026-11-30 起 Replay 不预扫描：一个 Reserve 只有在命中匹配 free slot 或紧邻 fresh slot（`Id == slotCount`）时才增长存储，单次增长最多一个 slot 并按倍增摊销，所以恶意大 id 不再需要 clamp。
 - **为什么不用 `decimal` / `BigInteger`**：性能不可接受。`checked` 是零开销硬件指令；`uint` 转 `int` 配合 `Math.Min` 在 JIT 后是一条 CMOV。
 
 ## 入口
 
 - 阅读 hardening 的起点：`tests/MiniArch.Tests/Core/HardeningEdgeCaseTests.cs`（20 个测试，每个对应一个硬化点）
-- 实现集中点：`src/MiniArch/Core/Archetype.cs`（`ComputeSegmentEntityCapacity`）、`src/MiniArch/Core/FrameDelta.cs`（`ReadVarint`）、`src/MiniArch/Core/WorldSnapshot.cs`（3 个元数据 cap）、`src/MiniArch/Core/World.cs`（PreScan clamp）
+- 实现集中点：`src/MiniArch/Core/Archetype.cs`（`ComputeSegmentEntityCapacity`、ctor 夹取）、`src/MiniArch/Core/FrameDelta.cs`（`ReadVarint`）、`src/MiniArch/Core/WorldSnapshot.cs`（3 个元数据 cap）、`src/MiniArch/Core/World.EntityLifecycle.cs`（`EnsureReplayReservation`）
 - 路线图大盘：`.knowledge/kb-hardening-roadmap.md`
 
 ## 坑点
 
 - 硬化不消除性能开销——segment 容量=1 时每 entity 分配一个独立数组，回滚备份也是数组级拷贝。这是安全价格，不是 bug
 - `snapshot schemaCount` cap 可能阻断极端（> 65536 组件类型）的用户，但这是合理的——如果你有 65536+ 组件类型，你的设计可能有问题
-- `ReadVarint` 在 `FromWire` 阶段就已经抛异常，不是 `Validate` 阶段。这意味着某些"按设计应该走到 Validate 才拒"的 wire 在解码阶段就被拒绝了，5 个现有测试因此更新了期望值
+- `ReadVarint` 在 `Deserialize` 阶段就已经抛异常，不是 `Validate` 阶段。这意味着某些"按设计应该走到 Validate 才拒"的 wire 在解码阶段就被拒绝了，5 个现有测试因此更新了期望值。它返回 `[0, int.MaxValue]`，所以下游 decode 不再单独检查负长度（`ReadBytes(-1)` 仍由无符号截断检查拒绝）
 - DEBUG-only 保护（如 `AssertNoStructChange`）不会在 RELEASE 构建中触发。依赖这些保护的代码必须额外提供无条件 fallback 或者确保逻辑上不可能触发；旧层级 restore 的 `ValidateAddChild` 已随层级能力退役
-- `_records[entity.Id]` 在 replay main pass 中不经过 PreScan 的保护——PreScan 只防 OOM，不保证 array index 合法。必须在 PreScan 之后的 `PlaceEntityInArchetype` 中确保 `_records` 够大，或者始终使用 Validate()
+- Replay 写 `_records[entity.Id]` 之前必须先经过 `EnsureReplayReservation`（它负责增长存储并拒绝不兼容的 id）；Destroy 走 `DestroyIfAlive` 的范围检查。不要再加"按 wire 预扫描并预分配"的路径——那正是被删除的 PreScan 的 OOM 面与每帧重分配来源

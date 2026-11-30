@@ -2,7 +2,7 @@
 title: Frame Read Models ValueLab
 module: MiniArch（用户 API 分层）
 description: Snapshot 内 Build 一次、查询多次的帧内派生索引 ValueLab；FrameLookup<TKey> 已发布，记录适用/禁用区间与被否决的消费形态
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 # Frame Read Models ValueLab
 
@@ -50,6 +50,7 @@ updated: 2026-11-17
 - 这个模块里最重要的抽象是：
   - `RowRef(chunkIndex,rowIndex)`：Snapshot 行位置。
   - `FrameLookup<TKey>`：最近一次成功 Build 的派生结果，不是自动缓存。
+  - **容量语义（2026-11-30）**：key 提示（构造 `initialKeyCapacity`、`EnsureCapacity(minKeyCapacity, …)`）表示**不同 key 的个数** n，key 表为 `CeilPow2(2n)` 槽，负载恒 ≤ 0.5（默认 16 key → 32 槽；key 提示上限 `MaxCapacity/2 = 2^29`，行提示上限仍是 `MaxCapacity`）。只有"遇到空槽且已有 key 数 ≥ 槽数/2"时才拒绝新 key，已存在的 key 总被接受，因此探测必然遇到空槽、查不存在的 key 不会扫全表。`Build` 先按 Σ`chunk.Count` 预分配行（`CeilPow2(rows)`，超过 `MaxCapacity` 抛），再只倍增 key 表；`TryBuild` 在行容量不足时 O(views) 直接返回 false。`_capacity`/`_rowCapacity` 字段已删除，由 `_keys.Length`/`_flatRows.Length` 推导。
 - 常见误解：
   - “它会跟着 World 修改自动刷新” → 不会，Snapshot 查询阶段不能修改。
   - “hot bucket 也一定快” → 不一定，大桶重复遍历会吞掉收益。

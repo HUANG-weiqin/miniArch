@@ -2,7 +2,7 @@
 title: Lockstep Playbook
 module: Meta
 description: End-to-end guide for implementing lockstep multiplayer on miniArch — from recording commands to peer synchronization and divergence detection
-updated: 2026-11-17
+updated: 2026-11-30
 ---
 # Lockstep Playbook
 
@@ -16,9 +16,8 @@ updated: 2026-11-17
 
 ```csharp
 var world = new World();
-var stream = new CommandStream(world);
-// 多 host lockstep 模式：
-stream.DeferredEntities = true;  // Create() 返回 placeholder Entity(-1, seq)
+// 多 host lockstep 模式：id 模式在构造时固定，之后不可切换
+var stream = new CommandStream(world, deferredEntities: true);  // Create() 返回 placeholder Entity(-1, seq)
 ```
 
 > 详见 `kb-deferred-create-design.md`
@@ -43,8 +42,9 @@ stream.DeferredEntities = true;  // Create() 返回 placeholder Entity(-1, seq)
 
 ┌─ Host B ──────────────────────────────────────────────┐
 │ 2d. 接收 N 个 host 的 delta                            │
-│   var deltaA = FrameDelta.FromWire(socketA.Recv());   │
-│   var deltaB = FrameDelta.FromWire(socketB.Recv());   │
+│   deltaA.Deserialize(socketA.Recv()); // 复用实例      │
+│   deltaB.Deserialize(socketB.Recv()); // 拷贝后扫结构  │
+│   // 不可信 wire：Replay 前先调 deltaX.Validate()      │
 │                                                        │
 │ 2e. 按固定 host 顺序 replay                            │
 │   stream.Replay(deltaA);  // placeholder→local id 映射 │
@@ -105,9 +105,9 @@ stream.DeferredEntities = true;  // Create() 返回 placeholder Entity(-1, seq)
 
 | 步骤 | 深度文档 |
 |------|---------|
-| 步骤 1 初始化 | `kb-deferred-create-design.md`（DeferredEntities flag 全貌） |
+| 步骤 1 初始化 | `kb-deferred-create-design.md`（`deferredEntities` 构造参数全貌） |
 | 步骤 2a-2b 录制+生成 delta | `kb-command-stream.md`（CommandStream API + "FrameDelta 结构与预算边界"） |
-| 步骤 2c-2d 序列化 | `kb-command-stream.md`（AsSpan / FromWire / Deserialize） |
+| 步骤 2c-2d 序列化 | `kb-command-stream.md`（AsSpan / Deserialize；`FromWire` 已于 2026-11-30 删除） |
 | 步骤 2e replay | `kb-deferred-create-design.md`（Consumer 端 `ReplayCore` / `EnsureReplayReservation`） |
 | 步骤 2g checksum | `kb-snapshot-persistence.md`（Checksum 双模式段） |
 | Rollback 基础 | `kb-snapshot-persistence.md`（CaptureState/RestoreState + 命令时间线合同） |

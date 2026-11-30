@@ -11,13 +11,15 @@ updated: 2026-11-30
 - `WorldSnapshot.Save/Load`：把完整 `World` 状态编码成可跨进程传输的 v5 字节流，并严格重建。
 - `World.Clone()`：创建独立的内存副本，不经过持久化格式。
 - `World.CaptureState/RestoreState`：为高频原地回滚保存绑定源 World 的 opaque lease。
-- `Checksum()` / `CanonicalChecksum()`：分别观察回滚/lockstep 投影和完整 v5 持久化状态；两者都忽略空原型。
+- `Checksum()` / `CanonicalChecksum()`：分别观察回滚/lockstep 投影和完整 v5 持久化状态；两者都忽略空原型。`World.Checksum()` / `World.CanonicalChecksum()` 是**唯一**公开入口（2026-11-30 起 `WorldSnapshot.ComputeChecksum/ComputeCanonicalChecksum` 改为 internal）。
+- **v5 格式哨兵（2026-11-30）**：`tests/MiniArch.Tests/Persistence/V5FormatSentinelTests.cs` + fixture `V5FormatSentinel.snapshot`（4118 B）钉住 Save 字节、`CanonicalChecksum` 与 `Checksum` 的绝对值。任何改变 v5 字节或两个 checksum 的改动都会使它失败；它是下文"原型顺序耦合"的唯一守卫。
 
 ## 架构
 
 核心入口：
 
-- `src/MiniArch/Core/WorldSnapshot.cs`：v5 writer/loader、字段计划、两个 checksum。
+- `src/MiniArch/Core/WorldSnapshot.cs`：v5 writer/loader、字段计划、两个 checksum 的 internal 实现（公开入口在 `World`）。
+- `src/MiniArch/Core/ComponentLayout.cs`：组件类型反射走查（字段枚举、`DynamicMethod` 字段偏移、托管/Auto 检测），持久化 plan、存储准入与 schema import 共用。
 - `src/MiniArch/Core/WorldClone.cs`：内存克隆。
 - `src/MiniArch/Core/World.cs`：slot version、location、free-list 与 reserved-count 重建桥接。
 - `src/MiniArch/Core/Archetype.Storage.cs`：提供单个 component cell 的只读/可写 byte span；持久化层不会整列 raw copy。
@@ -44,7 +46,7 @@ Save     = P(World) + CRC32(P(World)):LE32
 CanonicalChecksum = SHA256(P(World))
 ```
 
-`Save` 与 `ComputeCanonicalChecksum` 调用同一 traversal，只替换 sink：前者边写 stream 边累计 CRC，后者增量喂给 SHA-256。两者都不物化完整 snapshot payload。
+`Save` 与（internal）`ComputeCanonicalChecksum` 调用同一 traversal，只替换 sink：前者边写 stream 边累计 CRC，后者增量喂给 SHA-256。两者都不物化完整 snapshot payload。
 
 v5 payload 依次包含：
 
@@ -64,15 +66,17 @@ free-list 不重复保存 version；它由 slot version table 唯一推导。run
 canonical traversal 不使用运行时 `ComponentType.Value`：
 
 - schema：按精确 `Type.AssemblyQualifiedName` 做 ordinal 排序；identity 必须非空、唯一，UTF-8 最长 16 KiB；
-- archetype：先把 component 映射为 schema index，再按 index signature 做 lexicographic 排序；
+- archetype：顺序等于 schema-index signature 的字典序。2026-11-30 起 WorldSnapshot 不再自行排序，而是直接按 `World.Archetypes`（`World.PublishArchetypeSnapshot` 用排序后的类型身份序列插入）过滤出非空原型；两种顺序在 AQN 身份下等价，字节不变；
 - archetype 内 row：按 `Entity.Id` 严格升序；对应 column values 使用同一 row permutation；
 - free list：不排序，保留 allocator stack 顺序，因为它决定下一次 id 分配。
 
-因此，相同类型和完整持久化状态在不同进程、不同 component 注册顺序下产生相同 bytes/checksum。精确 assembly-qualified identity 仍意味着程序集名或版本发生变化属于 schema 变化，不承诺跨版本兼容。
+因此，相同类型和完整持久化状态在不同进程、不同 component 注册顺序下产生相同 bytes/checksum。精确 assembly-qualified identity 仍意味着程序集名或版本发生变化属于 schema 变化，不承诺跨版本兼容；目标框架/CoreLib 版本变化也会改变 v5 字节，因为 schema shape 嵌入了字段类型的 AQN。
+
+**原型顺序耦合（2026-11-30）**：v5 Save 与两个 checksum 的原型顺序现在委托给 World 的原型发布比较器（`World.QueryCache.cs` 的 `PublishArchetypeSnapshot`/`CompareTypeNameSets`）。改这个比较器（例如 AQN→FullName，会改变嵌套类型 `Outer+Inner` 的相对顺序）就会改变 v5 字节与 `Checksum()`，甚至让 Save 写出自己的 Load 以"签名非递增"拒绝的文件。唯一守卫是 V5 格式哨兵；任何改 World 原型顺序的改动（包括第二波的排序相关项）必须保持身份序，或重生成哨兵并提升格式版本。
 
 ### 字段级 canonical component plan
 
-`WorldSnapshot` 以 `Type` 为 key，通过线程安全 cache 只构建一次 immutable `ComponentPlan`。首次构建使用反射发现 shape，并通过 `DynamicMethod` + `ldflda` 取得当前 CLR 中真正的 managed field offset；稳态写/读仅执行缓存的 leaf operations，不做 per-component 反射、boxing 或分配。
+`WorldSnapshot` 以 `Type` 为 key，通过线程安全 cache（`ConcurrentDictionary<Type, Lazy<PlanLookup>>`，失败也缓存并以 `ExceptionDispatchInfo` 重抛）只构建一次 immutable `ComponentPlan`。首次构建使用反射发现 shape，并通过 `ComponentLayout.GetFieldOffset`（`DynamicMethod` + `ldflda`）取得当前 CLR 中真正的 managed field offset；稳态写/读仅执行缓存的 leaf operations，不做 per-component 反射、boxing 或分配。
 
 持久化的逻辑字段集合与顺序：
 
@@ -96,7 +100,8 @@ CLR alignment、实际 offset、pack、field declaration order、inter-field/tai
 
 - pointer、function pointer、`IntPtr`、`UIntPtr`；
 - open/by-ref/by-ref-like、含 managed reference 或其他非 closed-unmanaged shape；
-- `LayoutKind.Auto`；
+- `LayoutKind.Auto`（2026-11-30 起任意深度的 Auto 已在存储准入 `Create`/`Add` 时被拒，持久化层这一条只剩防御意义）；
+- `Nullable<T>`（字段或根；`EnsurePlanType` 以明确的 "unsupported Nullable type" 消息拒绝）；
 - 任意实际 field range overlap（包括 overlapping explicit layout）；
 - recursive value shape；
 - 非法 fixed buffer / inline array layout 或长度。
@@ -120,7 +125,7 @@ Load 解析 identity 后为本地 `Type` 构建同一个 plan，并要求 identi
 
 1. 把输入复制到单个 `MemoryStream` backing buffer；
 2. 验证最小长度、magic、version 和覆盖整个 `P(World)` 的 CRC32；
-3. 对 payload 做完整 dry validation；
+3. 对 payload 做完整 dry validation（字段 plan 是唯一的类型准入门；2026-11-30 删除了重复的 `EnsureImportableComponentType` 二次检查与 `resolvedTypes` 集合——identity 严格递增且必须等于 plan identity，二者不可达）；
 4. 只有全部合法后才注册 runtime component ids、创建 World 并反向执行同一 component plan；
 5. 构造阶段异常时 dispose 部分 World，不发布半构造结果。
 
@@ -138,7 +143,7 @@ CRC 只检测传输/存储损坏，不提供 schema migration 或兼容能力。
 
 ## Checksum 双模式
 
-| API | 观察边界 | 适用场景 |
+| API（唯一公开入口） | 观察边界 | 适用场景 |
 |---|---|---|
 | `world.Checksum()` | slot versions、非空 archetypes、按物理 row 保持 entity-to-component 关联的字段值；排除 chunk capacity、空 archetype、free list | 同 mutation/replay 路径的 rollback parity；保留物理 row 投影 |
 | `world.CanonicalChecksum()` | 精确 `SHA256(P(World))`：chunk capacity、全部 slot versions、非空 archetype 及其 schema、固定为 0 的关系计数、有序 free list | 判断完整持久化状态是否一致；跨进程/注册顺序比较 |
@@ -147,7 +152,9 @@ CRC 只检测传输/存储损坏，不提供 schema migration 或兼容能力。
 
 `CanonicalChecksum()` 仍包含 chunk capacity、所有 slot versions、固定为 0 的关系计数与有序 free list，所以它不是“忽略存储形状的业务逻辑等价”hash；但它**不观察空 archetype**：只收录 `EntityCount > 0` 的原型及其用到的 schema。于是 `RestoreState`（或先创建后销毁某种组合）留下的空原型不会改变 canonical 结果，回退后的 World 与从未回退过的 World 在 canonical 口径下内容一致，rollback parity 对两个 checksum 都成立。两者仍不可互换：`Checksum()` 保留物理 row 投影并排除 free list。
 
-两个 checksum 都使用 SHA-256；它们不能替代版本/schema 协商，也不保证应用层 float 运算跨平台确定。
+两个 checksum 都使用 SHA-256；它们不能替代版本/schema 协商，也不保证应用层 float 运算跨平台确定。两者是两个观察概念（物理投影 vs 逻辑持久化状态），2026-11-30 审阅明确保留二者（X01 未做），只删除了 `WorldSnapshot` 上重复的公开静态入口。
+
+诊断工具与 checksum 共用"值相等"的定义：2026-11-30 起 `WorldDiff` 在 raw 字节不等时经同一 `ComponentPlan` 比较值、`WorldDigest` 用 canonical 值流式哈希，因此只差 padding 或 bool 原始字节的两个 World 在 diff/digest/checksum 三处一致（见 `kb-ecs-diagnostics.md`）。
 
 ## WorldStateSnapshot 生命周期
 
@@ -160,8 +167,10 @@ CRC 只检测传输/存储损坏，不提供 schema migration 或兼容能力。
 - `IsRecycled` 对 default、已 Restore/Dispose、stale generation 或来源 World 已 Dispose 的 lease 返回 `true`。
 
 - 支持多帧 rollback window：覆盖 ring slot 前先 `Dispose()` 未消费 lease；一轮 warm-up 后相同深度的 capture/restore/dispose 可复用 payload。
+- payload 缓冲按倍增增长（2026-11-30）：Records/FreeIds 与 backup entry 的实体/数据缓冲经 `WorldStateSnapshotPayload.GrowDiscarding<T>` 至少翻倍并丢弃旧内容；`ArchetypeBackups` 不翻倍，只在原型数增加时保留式扩到恰好 `_archetypes.Count`（entry 与原型一一对应）；因此 ring 跟着增长中的 World 时分配是摊销的（`CaptureState_amortizes_payload_growth_while_the_slot_table_grows`），代价是每个 pooled payload 最多保留约 2× slot 数。
+- 公开 `IsRecycled` 由 lease generation 与源 World 是否已 Dispose 派生（payload 内的 `IsRecycled` 标志已删除，`EndLease` 推进 generation）。`RestoreState` 中不可达的 resize 分支已删除。
 - payload 每个原型一条 packed backup：只含活行（实体按行序，再各列行数据首尾相接），flat 与 chunked 同一格式，拷贝量随活实体而非原型容量增长。entry i 固定对应 `_archetypes.Values` 的第 i 个原型（只追加），空原型记 `Count=0`，因此原型空/非空切换时池化缓冲不换形状、稳态仍 0 分配（2026-11-30，`BUG_CaptureState_stays_zero_alloc_when_an_archetype_toggles_empty`）。
-- `RestoreState` 不重扫 slot 表：Capture 已拒绝 reservation，恢复后直接置 `_reservedCount = 0`；只清 `_replayMapCount`，保留 placeholder map 数组供下一次 Replay 复用。
+- `RestoreState` 不重扫 slot 表：Capture 已拒绝 reservation，恢复后直接置 `_reservedCount = 0`（`Debug.Assert(CountReservedSlots() == 0)`）；只清 `_replayMapCount`，保留 placeholder map 数组供下一次 Replay 复用。
 - `RestoreState` 先将各原型实体数清零、再恢复快照中的活原型；原型对象仍留在 `_archetypes` 中，所以创建实体用的原型缓存保持有效：预热后“拍快照 → 用多种组合 Create/Destroy → 退回 → 再 Create”的稳态分配为 0 字节。`World.Reset` 已于 2026-10-05（`08d507a`）删除；它当时会整体清空并作废该缓存，现在 Load/Clone 直接新建 World，`Dispose` 清状态。
 
 ```csharp
@@ -195,7 +204,9 @@ ring[4].Dispose();
 - Save、Load、canonical checksum 共用一个 component plan；Save 与 canonical checksum再共用一个 world traversal，避免两个“canonical”定义漂移。
 - 收录 allocator 状态（全部 slot versions、有序 free list）与 chunk capacity，因为目标是精确持久化/重存字节稳定，而不是只表示活实体；runtime free list 只存 id，`RepushFreeEntry(expectedVersion)` 以 record 核代际后保序移动，stale 取消不得影响新代 id。但不收录空 archetype：空原型不承载活数据，它的存在只反映创建/回退历史，写进协议会让内容相同的世界产生不同存档字节。
 - v5 是破坏性替换，不保留 v3/v4 reader：错误地“兼容”旧 raw 格式会重新引入 padding 与注册顺序依赖。
-- `ComputeChecksum` 公共签名保留，但只保留原有观察投影；其 component bytes 也必须 canonical。
+- ~~`ComputeChecksum` 公共签名保留~~（**2026-11-30 推翻**）：`WorldSnapshot.ComputeChecksum/ComputeCanonicalChecksum` 是 `World.Checksum()/CanonicalChecksum()` 的第二个公开入口，按"概念唯一"改为 internal（破坏性变更）。`Checksum()` 仍只保留原有观察投影，其 component bytes 也必须 canonical。
+- v5 字节由格式哨兵钉住（`V5FormatSentinelTests`）：世界 `new World(chunkCapacity: 4)`，4 个非空原型乱序创建、物理行序 ≠ id 序、回收 slot 版本 > 1、free list `[14,4,0,2]`、毒化 padding 与 0xFF bool，覆盖 enum/InlineArray/fixed buffer/嵌套 struct/全部 primitive；同时断言 `CanonicalChecksum == SHA256(save[..^4])` 与 CRC，并有 Load 回环测试（ids/versions/值/free-list 顺序/下一次分配）。**重生成规则**：只在有意改变格式时重生成（设置 `MINIARCH_V5_SENTINEL_OUT` 导出当前字节），并同时提升格式版本；升级目标框架/CoreLib 会改变字节（schema shape 嵌入字段类型 AQN）。
+- `ComponentSchema.Export/Import` 保留（2026-11-30 所有者决定；审阅曾提议删除并一度删掉，已原样恢复）。Import 的托管检查与存储共用 `ComponentLayout.IsManaged`（因此接受指针字段 struct），显式拒绝 `Nullable<T>`/`void`；名称长度用 BCL `Read/Write7BitEncodedInt`（字节不变）。
 
 ## 认知模型
 
@@ -210,6 +221,7 @@ ring[4].Dispose();
 - `src/MiniArch/Core/Archetype.Storage.cs`
 - `src/MiniArch/Core/World.cs`
 - `tests/MiniArch.Tests/Persistence/WorldSnapshotTests.cs`
+- `tests/MiniArch.Tests/Persistence/V5FormatSentinelTests.cs`（+ `V5GoldenComponents.cs`、fixture `V5FormatSentinel.snapshot`）
 - `tests/MiniArch.Tests/Core/HardeningEdgeCaseTests.cs`
 - `tests/MiniArch.Tests/CrossFeatureParityTests.cs`
 - `tests/MiniArch.Tests/Core/SubmitReplayRestoreParityTests.cs`
@@ -222,7 +234,8 @@ ring[4].Dispose();
 - 不要根据“World 里是否存在空原型”推断 `CanonicalChecksum` 会变——canonical 忽略它们；也不要把 canonical 当成“忽略存储形状的 hash”，chunk capacity、slot table 与 free-list 顺序仍严格观察。
 - 不要通过 `Add/Set/Remove` 回放 Load；必须直接重建 slot、archetype row 与 allocator 状态。
 - schema identity 变化会使旧文件不可读；v5 没有 migration registry。需要迁移时由应用在 MiniArch 边界外显式转换。
-- `struct` 不等于可持久化：managed references、native pointers、overlap 和 AutoLayout 都会被拒绝。
+- `struct` 不等于可持久化：managed references、native pointers、overlap 和 AutoLayout 都会被拒绝（Auto 在任意深度于存储准入即被拒，包括 `DateTime`/`ValueTuple` 字段）。
+- 不要改 World 的原型发布比较器而不看 V5 格式哨兵：v5 字节与 `Checksum()` 的原型顺序直接取自它。
 - Load 是不可信输入边界；任何新字段都要同时加入 dry validation、construction 和 Save→Load→Save 回归。
 - `RestoreState` 只恢复 World，不恢复任何 `CommandStream` buffers；旧帧由命令时间线拒绝，必须 `Clear()` 丢弃后才能复用 stream（合同见 `docs/api.md` 的 Rollback contract 段）。
 - 不要把跨 Restore 的旧 `Entity`、ref、span 或 `EntitySlot.Value` 当作已验证身份；历史 delta 的显式 Replay 也需要相容的 World 历史。
