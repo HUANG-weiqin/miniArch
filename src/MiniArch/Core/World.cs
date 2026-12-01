@@ -942,11 +942,12 @@ public sealed partial class World : IDisposable
     }
 
     /// <summary>
-    /// Adds an entity to an archetype and records its location. Shared prologue
-    /// for all MaterializeReservedEntity* variants.
+    /// Adds a reserved entity to an archetype and records its location; the
+    /// caller writes the component values (CommandStream materialization,
+    /// Replay creates, <see cref="MaterializeEmptyReservedEntity"/>).
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int PlaceEntityInArchetype(Entity entity, Archetype archetype)
+    internal int PlaceEntityInArchetype(Entity entity, Archetype archetype)
     {
         var rowIndex = archetype.AddEntity(entity);
         ref var record = ref _records[entity.Id];
@@ -970,40 +971,6 @@ public sealed partial class World : IDisposable
     {
         var archetype = GetOrCreateArchetype(Signature.Empty);
         PlaceEntityInArchetype(entity, archetype);
-    }
-
-    /// <summary>
-    /// Materializes a reserved entity writing component data from a raw byte buffer.
-    /// Avoids per-type store lookups —caller provides direct pointers.
-    /// </summary>
-    internal unsafe void MaterializeReservedEntityRaw(
-        Entity entity, Archetype archetype,
-        ReadOnlySpan<ComponentType> types,
-        ReadOnlySpan<int> offsets,
-        byte* buffer)
-    {
-        var rowIndex = PlaceEntityInArchetype(entity, archetype);
-
-        for (var i = 0; i < types.Length; i++)
-        {
-            var colIdx = archetype.GetComponentIndexFast(types[i]);
-            archetype.WriteComponentRaw(colIdx, rowIndex, buffer + offsets[i]);
-        }
-    }
-
-    /// <summary>
-    /// Materializes a reserved entity using caller-precomputed archetype columns.
-    /// </summary>
-    internal unsafe void MaterializeReservedEntityRawAtColumns(
-        Entity entity, Archetype archetype,
-        ReadOnlySpan<int> columnIndices,
-        ReadOnlySpan<int> offsets,
-        byte* buffer)
-    {
-        var rowIndex = PlaceEntityInArchetype(entity, archetype);
-
-        for (var i = 0; i < columnIndices.Length; i++)
-            archetype.WriteComponentRaw(columnIndices[i], rowIndex, buffer + offsets[i]);
     }
 
     /// <summary>

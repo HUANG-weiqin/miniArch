@@ -82,16 +82,6 @@ public sealed partial class CommandStream
                 "CommandStream contains commands recorded before World.RestoreState. Clear the old frame before recording or consuming commands.");
     }
 
-    // Local archetype cache keyed by ComponentMask. Archetypes live as long as
-    // the World and _world never changes, so entries never go stale.
-    private const int MaskCacheSize = 8;
-    private MaskCacheSlot[] _maskCache = [];
-    private int _maskCacheCount;
-    private ComponentMask _lastMask;
-    private Archetype? _lastMaskArchetype;
-
-    private readonly record struct MaskCacheSlot(ComponentMask Mask, Archetype Archetype);
-
     // Fast path for Add/Set immediately after Create on the same entity.
     private Entity _lastCreated;
     private int _lastCreatedBatch = -1;

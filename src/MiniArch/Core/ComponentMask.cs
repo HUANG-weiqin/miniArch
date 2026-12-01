@@ -46,10 +46,8 @@ internal readonly struct ComponentMask : IEquatable<ComponentMask>
     public override bool Equals(object? obj) => obj is ComponentMask other && Equals(other);
 
     /// <summary>
-    /// FNV-1a hash over all eight lanes.
-    /// Deterministic across runtimes and .NET versions. Used both for
-    /// dictionary lookups and for the mask-cache replacement slot index
-    /// in <see cref="MiniArch.Core.CommandStream.ResolveArchetype"/>.
+    /// FNV-1a hash over all eight lanes, for dictionary lookups.
+    /// Deterministic across runtimes and .NET versions.
     /// </summary>
     public override int GetHashCode()
     {

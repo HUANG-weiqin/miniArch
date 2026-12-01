@@ -22,7 +22,7 @@ updated: 2026-12-01
 |---|---|
 | `CommandStream.cs` | 帧状态字段（三段：pending batch 链、typed store、destroy 列表）、构造时固定的 `_deferredEntities`、record helper、Clone、Clear、`ResetFrame`、deferred 解析 |
 | `CommandStream.Record.cs` | public mutator；existing component command 的无锁 append |
-| `CommandStream.Pending.cs` | pending batch 链（录制时折叠）、materialize（含 homogeneous run）、`EmitPendingEntities` 写出 |
+| `CommandStream.Pending.cs` | pending batch 链（录制时折叠）、materialize（4 个 MRU 物化计划）、`EmitPendingEntities` 写出 |
 | `CommandStream.ComponentStore.cs` | typed entries、stale prune、preflight、apply/emit |
 | `EntityFieldResolver.cs` | Entity-bearing component graph validation、actual CLR offsets、InlineArray stride、in-place resolution |
 | `CommandStream.Submit.cs` | Validate/Submit/Snapshot/Replay、consume preparation |
@@ -184,6 +184,8 @@ consume prune 必须同时刷新 stream 的 store-dirty 汇总。若 stale-only 
 CPU 频率与后台进程会让独立进程结果明显波动。候选 A/B 应使用同一 affinity、预构建二进制和 AB/BA 交错配对，至少 7 对；按每对 `candidate/baseline` 比值取中位，并要求至少 5/7 同方向。Defender 或其他后台负载污染的 pair 丢弃，单次更快不算证据。
 
 ### 2026-09-01 homogeneous pending Create run
+
+> 2026-12-01 起被 MRU 物化计划取代（见“同日续四”）：run 探测、`blockedRawCount`、`MaterializePending` 与 World 的 raw / raw-at-columns 入口都已删除。以下为历史记录；逐实体 `PlaceEntityInArchetype` + `AllocateRows(1)` 的约束仍然成立。
 
 普通 pending Create 现在只在 consume 期识别连续至少两个相同 simple schema 的 run，并复用一次 types、mask、archetype 与 column lookup。simple schema 要求组件数为 1..512、无 high-id，且链上 type 顺序一致（2026-11-30 起链在录制时折叠，天然精确、无 Remove/duplicate）；cancel 是边界（当时的 CreateMany group 也是，已随 API 删除）。不满足时仍走原 per-entity dedup/materialize。`Homogeneous_pending_run_skips_cancelled_entity_in_the_middle` 覆盖中间取消。
 
@@ -376,6 +378,34 @@ Set Replay 与 Submit 的差距因此可以分解：解码 ~45 µs（wire 决定
 
 验证：byte oracle 4800 帧 0 差异；Release 1067、Debug 1080 测试通过（含 3 个新 `BUG_`），0 警告；soak（seed 111 2 万帧、sweep 20、determinism）、lockstep soak（seed 111 1 万帧、sweep 10、determinism）、BulletLockstep slice 2–9 通过；官方 Hero 门禁与 `836370e` 交错 3 轮，Attack 中位数 1302 vs 1270、Movement 2262 vs 2288 rounds/s（本批首轮 2030 为离群），均远高于阈值。
 
+### 2026-12-01 Submit 物化：按边拷贝行 + MRU 物化计划（同日续四）
+
+结论：Hero Attack 的 CPU 采样里 `CommandStream.Submit` 约占 45%，热点是结构迁移的逐列拷贝与 pending 实体物化。两处都改成“先解析一次、热循环只做拷贝”，Hero Attack-only 交错 10 轮中位数 1312（`1348072`）→ 1449 rounds/s（约 +10%），create 类帧 Submit 快 21–55%，最坏情况（形状数多于计划数）也快 20%。源码净减 104 行。
+
+方法：seglab（Release，每场景单独进程，交错 7 轮取 Submit 中位数，CanonicalChecksum 核对镜像）；Hero 用只跑 Attack 的副本交错 A/B；JIT 形态用 `DOTNET_JitDisasm` 看 call 列表。
+
+**1. 结构迁移按边拷贝（`Archetype.CopyRowAcrossEdge` 取代 `CopySharedComponentsFrom`）**。旧实现对目标的每一列都按类型去源原型查列号（`TryGetComponentIndex`）。两侧列都按签名排序，单组件边上两签名只差一个类型，所以多出那一列之前列号相同、之后差 1。`MoveEntity` 现在收调用方已经查到的列号（Add 取目标的、Remove 取源的），逐列拷贝不再查找。结构变更帧（addremove、addtag8）Submit 快 12–15%，Hero Attack +3.4%（1312 → 1357）。
+
+**2. MRU 物化计划（取代 homogeneous run 探测）**。旧路径只对“连续 ≥2 个同形状”的 run 复用类型/原型/列号，交替形状（createmix）一律逐实体重建 mask、查原型、按类型查列。现在 4 个计划按最近使用排序，键是链上类型的**精确序列**，值是原型与每个节点的列号；命中时只剩 `PlaceEntityInArchetype` + 按列写入。
+
+| 场景（2k 新实体/帧） | 旧（仅按边拷贝） | 计划缓存 | 变化 |
+|---|---:|---:|---:|
+| create2（2 组件） | 42.8 µs | 33.6 | −21% |
+| create（4 组件） | 58.4 | 43.9 | −25% |
+| create6（6 组件） | 83.2 | 55.5 | −33% |
+| createmix（3/6 组件交替） | 117.3 | 53.1 | −55% |
+| createrr（6 种形状轮换，每个 batch 都未命中） | 125.7 | 101.0 | −20% |
+
+实测中修正的三处：
+
+- 第一版把计划查找与重建都放进内联路径，create2 反而慢 12%（45.8 → 51.3）：`MaterializePendingBatches` 的 Tier1 代码 6477 字节，内联预算耗尽，`WriteComponentRaw` 里的 `GetColumnRef`/`CopySmall` 变成 call。现在只有“命中最前面的计划”留在内联路径，查找/淘汰/重建放进 `NoInlining` 的 `FindOrBuildMaterializePlan`，Tier1 降到约 1.9 KB，热循环只剩冷路径的 call。
+- CommandStream 自己的 mask cache（8 槽 + last，`ResolveArchetype`）删除：它只剩计划未命中这一个调用方，而 8 槽线性比较 64 字节 mask 比 World 的 `_archetypeByMask` 字典还慢（createrr：保留 127.2 µs，删除 101.0 µs）。
+- 计划数组只增不减（只比较前 `Count` 项），否则形状轮换且组件数不同时每个 batch 都分配；重建开头先把 `Count` 置为 -1，原型查找抛异常时不会留下“新类型 + 旧原型/列号”的计划。
+
+行为不变：行分配与写入仍按 batch 顺序、每实体一次 `AllocateRows(1)`，原型创建顺序不变，所以 Submit 与 Replay 的行布局一致（byte oracle、soak/lockstep determinism）。
+
+验证：byte oracle 4800 帧 0 差异；Release 1070、Debug 1083 测试通过，0 警告；soak（seed 111 2 万帧、sweep 20、determinism）、lockstep soak（seed 111 1 万帧、sweep 10、determinism）、BulletLockstep slice 2–9 通过；官方 Hero 门禁与 `1348072` 交错 4 轮，Attack 中位数 1502 vs 1376、Movement 2596 vs 2431 rounds/s，均远高于阈值。
+
 ## 认知模型
 
 把 CommandStream 看成“append-only intent + 单次消费裁决”，不是 World 的事务镜像：
@@ -406,6 +436,7 @@ Set Replay 与 Submit 的差距因此可以分解：解码 ~45 µs（wire 决定
   - `AggressiveInlining` 不是保证：调用方的内联预算用完后，后面的 helper 照样变成 call。typed `EmitToDelta<T>` 只留 `AddComponentData` 一个内联点，常量 `SizeOf<T>` 才能把 size varint 折叠掉、把 payload memmove 变成一条 mov。把写入器全标 `NoInlining` 同样会丢掉折叠（Set snapshot 76 → 128 µs）。
   - 解码循环放在 `try` 里会降低寄存器分配质量（`Deserialize` 慢 34%）。循环要移到 `try` 外的 `NoInlining` helper。
   - 反过来，被调方太小也会出事：一个很小的 handler 会把大方法（`ApplyRawAdd` → `MoveEntity`）整个内联进来，预算用完后 `TryGetLocation`、`GetColumnRef`、`CopySmall` 这些小方法反而变成 call（Add/Remove 帧慢 9%）。让大方法单独编译（`NoInlining`），它内部的小方法才会全部内联。
+  - 热循环里的“查缓存，未命中就重建”只能内联命中检查：重建路径会把 `World.GetOrCreateArchetype` 等大方法拉进来，预算用完后写列的 `GetColumnRef`/`CopySmall` 变成 call（2026-12-01 物化计划第一版 create2 Submit 慢 12%）。未命中路径放进 `NoInlining` 方法。
   - 循环里的 decoder 不能以 `ref` 传出去，否则整个 decoder 都留在栈上；要传就传拷贝（`var payload = decoder; ...; decoder = payload;`）。
   - 量 Replay 时每个场景单独一个进程：Dynamic PGO 按先跑到的场景决定 `ReplayCore` 的内联和布局。
   - 录制 API（`Add/Set/Remove/Destroy/Create`）都是 `AggressiveInlining`，会内联进用户方法。用户方法连写很多 Add 时内联预算会耗尽，此后的 Add 可能“半内联”：外层内联了，里面的 helper 反而成了 call，比整个 Add 是一次 call 更慢。所以录制路径上任何被内联 helper 的 IL 变大（哪怕只是再抽一个 `AggressiveInlining` 子方法）都要跑 Hero 门禁，seglab 测不出来。冷分支（placeholder 查找）放进 `NoInlining` 方法。排查方法：Attack-only、10 s 的 Hero 副本做交错 A/B，`dotnet-trace collect` + `dotnet-trace report <file> topN` 看自时间，再用 `DOTNET_JitDisasm` 对比热方法的 call 列表与 inlinee 数。

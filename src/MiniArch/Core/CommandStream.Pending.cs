@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
@@ -18,158 +17,148 @@ public sealed partial class CommandStream
 
     // ── Pending entity materialization ─────────────────────────────────
 
-    private void MaterializePending(int batchIdx)
+    // A materialization plan: one chain shape (the first Count component types
+    // in chain order, newest first) resolved to its archetype and to the column
+    // of each node. The arrays only grow, so plans that cycle through shapes of
+    // different sizes stop allocating.
+    private sealed class MaterializePlan
     {
-        var entity = _batchEntities[batchIdx];
-        var count = _batchCompCounts[batchIdx];
-        if (count == 0)
-        {
-            _world.MaterializeEmptyReservedEntity(entity);
-            return;
-        }
-
-        ComponentType[]? pooledTypes = null;
-        int[]? pooledOffsets = null;
-        Span<ComponentType> types = count <= 64
-            ? stackalloc ComponentType[count]
-            : (pooledTypes = ArrayPool<ComponentType>.Shared.Rent(count)).AsSpan(0, count);
-        Span<int> offsets = count <= 64
-            ? stackalloc int[count]
-            : (pooledOffsets = ArrayPool<int>.Shared.Rent(count)).AsSpan(0, count);
-        try
-        {
-            var builder = new MaskBuilder();
-            var current = _batchHeads[batchIdx];
-            for (var i = 0; i < count; i++)
-            {
-                ref var component = ref _batchComps[current];
-                types[i] = component.Type;
-                offsets[i] = component.Offset;
-                builder.SetBit(component.Type.Value);
-                current = component.Next;
-            }
-
-            var archetype = ResolveArchetype(builder.ToMask(), types);
-
-            unsafe
-            {
-                fixed (byte* ptr = _batchBuf)
-                    _world.MaterializeReservedEntityRaw(entity, archetype, types, offsets, ptr);
-            }
-        }
-        finally
-        {
-            if (pooledTypes is not null) ArrayPool<ComponentType>.Shared.Return(pooledTypes);
-            if (pooledOffsets is not null) ArrayPool<int>.Shared.Return(pooledOffsets);
-        }
+        public ComponentType[] Types = [];
+        public int[] Columns = [];
+        public int Count = -1;
+        public Archetype Archetype = null!;
     }
 
-    // Materializes a run of consecutive batches whose chains hold the same
-    // component types in the same order, sharing one archetype and column
-    // lookup. Returns the run length, 0 when the next batch cannot extend a run,
-    // or -1 when probes for this component count should be suppressed.
-    private unsafe int MaterializeSimplePendingRun(int startBatch)
+    // Most recently used first. A frame usually creates a few entity shapes, in
+    // runs or interleaved; each batch whose chain matches a recent plan skips
+    // the mask build, archetype lookup and column lookups.
+    private const int MaterializePlanCount = 4;
+    private readonly MaterializePlan[] _materializePlans = CreateMaterializePlans();
+
+    private static MaterializePlan[] CreateMaterializePlans()
     {
-        var componentCount = _batchCompCounts[startBatch];
-        var nextBatch = startBatch + 1;
-        if (nextBatch >= _pendingBatchCount ||
-            _batchCanceled[nextBatch] ||
-            _batchCompCounts[nextBatch] != componentCount)
-            return 0;
-        if (componentCount is <= 0 or > 512)
-            return -1;
-
-        Span<ComponentType> types = stackalloc ComponentType[componentCount];
-        Span<int> columnIndices = stackalloc int[componentCount];
-        Span<int> offsets = stackalloc int[componentCount];
-        var builder = new MaskBuilder();
-        var current = _batchHeads[startBatch];
-        for (var typeIdx = componentCount - 1; typeIdx >= 0; typeIdx--)
-        {
-            ref var component = ref _batchComps[current];
-            // High component ids do not fit the mask, so the mask is no unique key.
-            if ((uint)component.Type.Value >= 512u)
-                return -1;
-
-            types[typeIdx] = component.Type;
-            builder.SetBit(component.Type.Value);
-            current = component.Next;
-        }
-
-        var mask = builder.ToMask();
-        var runCount = 1;
-        for (var batchIdx = nextBatch; batchIdx < _pendingBatchCount; batchIdx++)
-        {
-            if (_batchCanceled[batchIdx] ||
-                _batchCompCounts[batchIdx] != componentCount ||
-                !BatchChainMatchesTypes(batchIdx, types))
-                break;
-            runCount++;
-        }
-
-        if (runCount == 1)
-            return -1;
-
-        var archetype = ResolveArchetype(mask, types);
-        for (var i = 0; i < componentCount; i++)
-            columnIndices[i] = archetype.GetComponentIndexFast(types[i]);
-
-        fixed (byte* bufPtr = _batchBuf)
-        {
-            var runEnd = startBatch + runCount;
-            for (var batchIdx = startBatch; batchIdx < runEnd; batchIdx++)
-            {
-                current = _batchHeads[batchIdx];
-                for (var typeIdx = componentCount - 1; typeIdx >= 0; typeIdx--)
-                {
-                    ref var component = ref _batchComps[current];
-                    offsets[typeIdx] = component.Offset;
-                    current = component.Next;
-                }
-
-                _world.MaterializeReservedEntityRawAtColumns(
-                    _batchEntities[batchIdx], archetype, columnIndices, offsets, bufPtr);
-            }
-        }
-
-        return runCount;
+        var plans = new MaterializePlan[MaterializePlanCount];
+        for (var i = 0; i < plans.Length; i++)
+            plans[i] = new MaterializePlan();
+        return plans;
     }
 
     /// <summary>
     /// Materializes the pending batches for <see cref="Submit"/> (via
-    /// <see cref="ApplyPrepared"/>), in batch order. Homogeneous runs share
-    /// their materialization plan; other batches use <see cref="MaterializePending"/>.
+    /// <see cref="ApplyPrepared"/>), in batch order.
     /// </summary>
-    private void MaterializePendingBatches()
+    private unsafe void MaterializePendingBatches()
     {
-        var batchIdx = 0;
-        var blockedCount = -1;
-        while (batchIdx < _pendingBatchCount)
+        fixed (byte* buffer = _batchBuf)
         {
-            if (_batchCanceled[batchIdx])
+            for (var batchIdx = 0; batchIdx < _pendingBatchCount; batchIdx++)
             {
-                blockedCount = -1;
-                batchIdx++;
-                continue;
-            }
+                if (_batchCanceled[batchIdx])
+                    continue;
 
-            var count = _batchCompCounts[batchIdx];
-            if (count != blockedCount)
-            {
-                blockedCount = -1;
-                var probeResult = MaterializeSimplePendingRun(batchIdx);
-                if (probeResult > 0)
+                var entity = _batchEntities[batchIdx];
+                var count = _batchCompCounts[batchIdx];
+                if (count == 0)
                 {
-                    batchIdx += probeResult;
+                    _world.MaterializeEmptyReservedEntity(entity);
                     continue;
                 }
-                if (probeResult < 0)
-                    blockedCount = count;
-            }
 
-            MaterializePending(batchIdx);
-            batchIdx++;
+                var plan = GetMaterializePlan(batchIdx, count);
+                var archetype = plan.Archetype;
+                var row = _world.PlaceEntityInArchetype(entity, archetype);
+                var columns = plan.Columns;
+                var current = _batchHeads[batchIdx];
+                for (var i = 0; i < count; i++)
+                {
+                    ref var component = ref _batchComps[current];
+                    archetype.WriteComponentRaw(columns[i], row, buffer + component.Offset);
+                    current = component.Next;
+                }
+            }
         }
+    }
+
+    // Returns the plan for this batch's chain shape. Only the hit on the most
+    // recent plan stays inline; inlining the search and the rebuild (which
+    // reaches World.GetOrCreateArchetype) used up the loop's inline budget and
+    // turned the column writes into calls.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private MaterializePlan GetMaterializePlan(int batchIdx, int count)
+    {
+        var first = _materializePlans[0];
+        return PlanMatches(first, batchIdx, count)
+            ? first
+            : FindOrBuildMaterializePlan(batchIdx, count);
+    }
+
+    // Moves a matching older plan to the front, or rebuilds the least recently
+    // used one for this shape.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private MaterializePlan FindOrBuildMaterializePlan(int batchIdx, int count)
+    {
+        var plans = _materializePlans;
+        var index = 1;
+        while (index < plans.Length && !PlanMatches(plans[index], batchIdx, count))
+            index++;
+
+        if (index == plans.Length)
+        {
+            index--;
+            BuildMaterializePlan(plans[index], batchIdx, count);
+        }
+
+        var plan = plans[index];
+        for (var i = index; i > 0; i--)
+            plans[i] = plans[i - 1];
+        plans[0] = plan;
+        return plan;
+    }
+
+    private bool PlanMatches(MaterializePlan plan, int batchIdx, int count)
+    {
+        if (plan.Count != count)
+            return false;
+
+        var types = plan.Types;
+        var current = _batchHeads[batchIdx];
+        for (var i = 0; i < count; i++)
+        {
+            ref var component = ref _batchComps[current];
+            if (component.Type != types[i])
+                return false;
+            current = component.Next;
+        }
+        return true;
+    }
+
+    private void BuildMaterializePlan(MaterializePlan plan, int batchIdx, int count)
+    {
+        // Invalid until complete: a throwing archetype lookup must not leave
+        // new types paired with the old archetype and columns.
+        plan.Count = -1;
+        if (plan.Types.Length < count)
+        {
+            plan.Types = new ComponentType[count];
+            plan.Columns = new int[count];
+        }
+
+        var types = plan.Types.AsSpan(0, count);
+        var builder = new MaskBuilder();
+        var current = _batchHeads[batchIdx];
+        for (var i = 0; i < count; i++)
+        {
+            ref var component = ref _batchComps[current];
+            types[i] = component.Type;
+            builder.SetBit(component.Type.Value);
+            current = component.Next;
+        }
+
+        var archetype = _world.GetOrCreateArchetype(builder.ToMask(), types);
+        for (var i = 0; i < count; i++)
+            plan.Columns[i] = archetype.GetComponentIndexFast(types[i]);
+        plan.Archetype = archetype;
+        plan.Count = count;
     }
 
     [DoesNotReturn]
@@ -181,22 +170,6 @@ public sealed partial class CommandStream
             "per frame.");
     }
 
-    /// <summary>
-    /// True when the batch's chain holds exactly <paramref name="expectedTypes"/>
-    /// in insertion order. Walking from the head (newest first) yields
-    /// <c>expectedTypes[N-1], ..., expectedTypes[0]</c>.
-    /// </summary>
-    private bool BatchChainMatchesTypes(int batchIdx, ReadOnlySpan<ComponentType> expectedTypes)
-    {
-        var current = _batchHeads[batchIdx];
-        for (var i = expectedTypes.Length - 1; i >= 0; i--)
-        {
-            ref var component = ref _batchComps[current];
-            if (component.Type != expectedTypes[i]) return false;
-            current = component.Next;
-        }
-        return true;
-    }
 
     // ── Pending entities → FrameDelta ops ─────────────────────────────
 
@@ -483,55 +456,4 @@ public sealed partial class CommandStream
             current = component.Next;
         }
     }
-
-    // ── Archetype resolution ──────────────────────────────────────────
-
-    /// <summary>
-    /// Resolves an Archetype for a mask+types pair.
-    /// Canonical masks (all IDs &lt; 512) use a small local cache (1-slot last +
-    /// 8 slots, the slot chosen by mask hash once full) on top of the World-level
-    /// resolver. Non-canonical masks bypass the local cache (they are not unique
-    /// keys for the mask alone) and go directly to <see cref="World.GetOrCreateArchetype(ComponentMask, ReadOnlySpan{ComponentType})"/>.
-    /// </summary>
-    /// <remarks>
-    /// The cache fields are intentionally unsynchronized: only materialization
-    /// calls this, and it is single-threaded per <c>World</c>'s threading contract.
-    /// </remarks>
-    private Archetype ResolveArchetype(ComponentMask mask, scoped ReadOnlySpan<ComponentType> types)
-    {
-        // Non-canonical: bypass local cache (mask is not a unique key).
-        if (!World.IsMaskCanonical(mask, types.Length))
-            return _world.GetOrCreateArchetype(mask, types);
-
-        // ── Canonical mask: use local cache ──
-        if (_lastMaskArchetype is { } last && _lastMask.Equals(mask))
-            return last;
-
-        for (var i = 0; i < _maskCacheCount; i++)
-        {
-            ref var slot = ref _maskCache[i];
-            if (slot.Mask.Equals(mask))
-            {
-                _lastMask = mask;
-                _lastMaskArchetype = slot.Archetype;
-                return slot.Archetype;
-            }
-        }
-
-        // Cache miss: use World's unified resolver, then cache locally.
-        var archetype = _world.GetOrCreateArchetype(mask, types);
-
-        if (_maskCache.Length == 0)
-            _maskCache = new MaskCacheSlot[MaskCacheSize];
-
-        var slotIdx = _maskCacheCount < MaskCacheSize
-            ? _maskCacheCount++
-            : mask.GetHashCode() & (MaskCacheSize - 1);
-
-        _maskCache[slotIdx] = new MaskCacheSlot(mask, archetype);
-        _lastMask = mask;
-        _lastMaskArchetype = archetype;
-        return archetype;
-    }
-
 }
