@@ -304,7 +304,7 @@ Create×2 组件 Replay 175 → 135，Create×6 组件 268 → 224。Hero 门禁
 
 ### 2026-12-01 ReplayCore 重排（同日续）
 
-**结论**：Replay 比 main 快 53–60%（Add/Remove 帧 13%），Set 帧与 Submit 的差距从约 7 倍缩到约 3 倍。剩下的主要是解码本身（10k Set 帧纯解码扫描约 40 µs），由 wire 格式决定。两遍式批量 Replay（先解码成 run 再批量施加）估计最多再省约 10%，还会把解码错误提前到任何施加之前、改变部分施加点，不做。同时修了一个早已存在的越界读（`kb-code-review-findings.md` “2026-12-01 Replay 组件拷贝读过 delta 末尾”）。
+**结论**：Replay 比 main 快 53–60%（Add/Remove 帧 13%），Set 帧与 Submit 的差距从约 7 倍缩到约 3 倍。剩下的主要是解码本身（10k Set 帧纯解码扫描约 40 µs），由 wire 格式决定。两遍式批量 Replay（先把连续 Set 解码进 run 缓冲，再批量施加）实测**更慢** 43–56%，不做：单遍循环里乱序执行本来就让 op i 的施加和 op i+1 的解码重叠，拆成两遍只多出存储与回读。同时修了一个早已存在的越界读（`kb-code-review-findings.md` “2026-12-01 Replay 组件拷贝读过 delta 末尾”）。
 
 方法：同上的分段 lab，`SKIPVALIDATE`，每个场景单独一个进程（Dynamic PGO 会按先到的场景塑形 `ReplayCore`，多场景同进程会互相污染），与 main 交错 5 轮。本机有周期性噪声尖峰，取中位数并参考最小值。µs/帧，main → 新：
 
@@ -330,6 +330,7 @@ Submit 的创建帧也略快（Create×4 62.6 → 55.1，Create×6 82.7 → 78.1
 
 - Create 暂存区改定长 `stackalloc` + `[SkipLocalsInit]`：持平。
 - 用 `Span.SequenceEqual` 一次比较 Create 的声明尺寸与列尺寸，代替逐组件越界检查：短 span 的调用开销更大（create6 121 → 126）。逐组件检查在 create6 上约 5%，为内存安全接受。
+- 两遍式 Set run：连续 Set 先解码进 256 项 run 缓冲（三个 `stackalloc` span，或一个 `{Entity, Comp, Offset}` 结构体数组），遇到非 Set op、缓冲满或 delta 结束时由不内联的 `ApplySetRun` 统一施加（同样的列缓存与越界检查）。与已提交版本交错 9 轮：10k Set 帧 125.7 / 113.1 vs 80.4 / 78.8 µs（慢 43–56%），Add/Remove 与 Create 帧也慢 5–8%（每个非 Set op 多一次 flush 判断）。
 
 验证：byte oracle 4800 帧 0 差异；Release 1063 + 2、Debug 1076 测试通过；soak、lockstep soak（含 determinism）、BulletLockstep slice 2–9 通过；对抗审阅 4 个维度 0 条发现；Hero 门禁与 main 交错 3 轮，Movement 中位数 2523 vs 2409、Attack 1419 vs 1404 rounds/s，无回退。
 
