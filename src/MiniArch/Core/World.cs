@@ -83,9 +83,6 @@ public sealed partial class World : IDisposable
     internal ulong CommandTimeline = 1;
 
     internal int _reservedCount;
-#if DEBUG
-    internal int _deferredEpoch;
-#endif
 
     // Placeholder -> local real entity mapping for FrameDelta replay.
     // Indexed by placeholder seq (Entity.Version when Id == -1).
@@ -96,6 +93,9 @@ public sealed partial class World : IDisposable
     // Valid prefix length of _replayPlaceholderMap: published by ReplayCore,
     // read by TryResolvePlaceholder, reset to 0 by RestoreState and Dispose.
     private int _replayMapCount;
+
+    /// <summary>The last successful replay's seq -> real map (sentinel = unmapped).</summary>
+    internal ReadOnlySpan<Entity> ReplayPlaceholderMap => new(_replayPlaceholderMap, 0, _replayMapCount);
     // Archetype of the last replayed Create; see ReplayCreateOpCore.
     private Archetype? _lastReplayCreateArchetype;
 

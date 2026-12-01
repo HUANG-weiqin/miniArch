@@ -354,6 +354,28 @@ Submit 的创建帧也略快（Create×4 62.6 → 55.1，Create×6 82.7 → 78.1
 
 Set Replay 与 Submit 的差距因此可以分解：解码 ~45 µs（wire 决定）+ 施加 ~23 µs（接近 Submit 整体的 25.5 µs）。要再压解码只能改 wire 格式，超出本页的约束。
 
+### 2026-12-01 编码侧（SnapshotInto）与五文件清理（同日续三）
+
+**结论**：Replay 改完后，lockstep 每帧最贵的一段变成了编码。10k Set 帧 `SnapshotInto` 70 µs，Replay 64 µs；2k Create×6 帧编码 247 µs，是 Replay（121 µs）的 2 倍。编码慢的主因是 `EmitCreate` 的临时结构体：`RawComponentValue` 带一个永远等于 `_batchBuf` 的 `byte[]`，每个组件写进 scratch 数组都走 GC write barrier，插入排序搬移时也一样。改成不带引用的 `ComponentSlice(Type, Offset, Size)`、数据缓冲单独传给 `AddCreate` 后，创建帧编码快 42–60%。Set 帧编码快约 4%。wire 字节不变。
+
+方法：seglab，Release，每个场景单独进程，与已提交版本（`836370e`）交错 5–9 轮取中位数，CanonicalChecksum 核对镜像一致。
+
+| 改动 | create（2k×4） | create6（2k×6） | set（10k） | 判断 |
+|---|---|---|---|---|
+| 基线 `836370e` | 157 µs | 258 µs | 72 µs | |
+| `ComponentSlice` 去掉 `byte[]` | 102 | 144 | 持平 | 保留：去掉一个冗余表示，同时去掉 write barrier |
+| 从链尾倒填 scratch（链是 newest first，倒填即插入顺序；按 type id 顺序 Add 时排序不再搬移） | 92 | 141 | 持平 | 保留 |
+| `AddCreate` 载荷用 `Archetype.CopySmall`（两侧 span 先切片做边界检查） | 88 | 125 | 持平 | 保留：每个组件省一次 `Buffer.Memmove` 调用 |
+| varint 写入器改成静态、收局部 `buf`（原来每写一个字节后都要重新读 `_buffer` 字段） | 91 | 111 | 72 → 69 | 保留：9 轮分布整体下移；写入器成纯函数 |
+
+另一次交错测量（机器较忙）同向：create 185 → 103，create6 311 → 123，set 74.5 → 70.2；record 与 Submit 在噪声内。
+
+同批清理（独立只读审阅给出、主线程逐条核实）：修掉 2 个真 bug（DEBUG epoch 与 `_submitEpoch` 同步，见 `kb-code-review-findings.md`）；删除 `Validate` 里从未被读到的 set-location 缓存写入（`PreflightSetOnly` 与 `useSetLocationCache` 参数）、`CommandTypeInfo<T>`（与 `Component<T>.ComponentType` 重复）、`AppendRemove`（`Append(entity, default, KindRemove)`）、两份相同的 tracked-slot 链遍历（合并为 `ResolveSlots`，Replay 侧经 `World.ReplayPlaceholderMap`）、placeholder 查找里多余的 `_batchCanceled` 检查（合并为 `TryGetDeferredBatch`）、`ResolveArchetype` 里不可达的零掩码分支、`AlignCancelledBatchFreeListOrder` 里重写一遍的版本回绕规则（改用 `World.NextEntityVersion`）、死 `using` 与过时注释。`ApplySetOnly`/`ApplySetOnlyUncached` 也删了：`ApplyToWorld` 按 set-location 缓存种类分派，没有缓存的 store（Set-only 的也一样）都走 `ApplyMixed`。它的 Set 分支与原 uncached 循环逐行相同，只多一个可完美预测的 Kind 判断；setmix（10k Set + 1k Add/Remove 另一类型）Submit 89.3 → 86.4 µs，Hero Attack 无差别。
+
+**Hero 门禁上的内联预算回退（已修，留约 1% 残差）**：第一版清理把 placeholder 查找抽成 `AggressiveInlining` 的 `TryGetDeferredBatch`，再由 `TryGetPendingBatch` 调用。Hero Attack 因此稳定慢约 4%（11 轮里 10 轮更低）。seglab 看不出来：采样 trace 显示多出来的时间在 Hero 自己的 `CreateAttackRequests`，JIT 汇编显示该方法内联预算耗尽，第 5 个 `Add<T>` 变成“半内联”（`Add` 本体内联了，里面的 `TryGetPendingBatch`、`WritePendingComponent` 却成了 call），比 HEAD 的整体 call 还慢。把 `TryGetDeferredBatch` 标 `NoInlining` 后恢复 HEAD 的形态（real-id stream 永远走不到它）。之后 18 轮 Attack-only 交错与 HEAD 相差约 −1.3%，正负都有，在这台机器 ±3–5% 的漂移内。试过但更差的：`Create()` 标 `NoInlining`（1267 vs 1284）、把 `_lastCreated` 以外的整个查找移出内联（1262 vs 1271，已存在实体的 Add 多一次 call）；把 `CreateImpl` 删掉的那行加回去（仅诊断）也不改变结果。
+
+验证：byte oracle 4800 帧 0 差异；Release 1067、Debug 1080 测试通过（含 3 个新 `BUG_`），0 警告；soak（seed 111 2 万帧、sweep 20、determinism）、lockstep soak（seed 111 1 万帧、sweep 10、determinism）、BulletLockstep slice 2–9 通过；官方 Hero 门禁与 `836370e` 交错 3 轮，Attack 中位数 1302 vs 1270、Movement 2262 vs 2288 rounds/s（本批首轮 2030 为离群），均远高于阈值。
+
 ## 认知模型
 
 把 CommandStream 看成“append-only intent + 单次消费裁决”，不是 World 的事务镜像：
@@ -386,12 +408,16 @@ Set Replay 与 Submit 的差距因此可以分解：解码 ~45 µs（wire 决定
   - 反过来，被调方太小也会出事：一个很小的 handler 会把大方法（`ApplyRawAdd` → `MoveEntity`）整个内联进来，预算用完后 `TryGetLocation`、`GetColumnRef`、`CopySmall` 这些小方法反而变成 call（Add/Remove 帧慢 9%）。让大方法单独编译（`NoInlining`），它内部的小方法才会全部内联。
   - 循环里的 decoder 不能以 `ref` 传出去，否则整个 decoder 都留在栈上；要传就传拷贝（`var payload = decoder; ...; decoder = payload;`）。
   - 量 Replay 时每个场景单独一个进程：Dynamic PGO 按先跑到的场景决定 `ReplayCore` 的内联和布局。
+  - 录制 API（`Add/Set/Remove/Destroy/Create`）都是 `AggressiveInlining`，会内联进用户方法。用户方法连写很多 Add 时内联预算会耗尽，此后的 Add 可能“半内联”：外层内联了，里面的 helper 反而成了 call，比整个 Add 是一次 call 更慢。所以录制路径上任何被内联 helper 的 IL 变大（哪怕只是再抽一个 `AggressiveInlining` 子方法）都要跑 Hero 门禁，seglab 测不出来。冷分支（placeholder 查找）放进 `NoInlining` 方法。排查方法：Attack-only、10 s 的 Hero 副本做交错 A/B，`dotnet-trace collect` + `dotnet-trace report <file> topN` 看自时间，再用 `DOTNET_JitDisasm` 对比热方法的 call 列表与 inlinee 数。
 - Replay 的 Set 基址（`ReplayCore` 的 `setBase`）只在 `setArch` 有效时可用；任何非 Set op 都必须先清空 `setArch`，因为 `GrowFlat` 会换掉 `_data`。回归测试 `Replay_set_after_archetype_growth_writes_to_current_storage` 去掉这一行后得到 X=128 而不是 2001。测试的写值必须随步骤变化，否则陈旧写入的值和正确值一样，测试发现不了。
 - seglab 的 decode-only 循环必须用 `SkipCreatePayload` 跳过 Create 载荷；否则错位后会读到非法 op 字节（这是工具的 bug，不是库的 bug）。
 - 自己生成的 local delta 只有在显式 `Replay(delta, resolveSlots: true)` 时解析本 stream 跟踪的 `EntitySlot`；网络反序列化副本没有本地 slot ownership。
 - `FrameDelta.Validate()` 是不可信 wire 的结构预检，不提供 target World rollback。
 - **不要把 real-id delta Replay 回产生它的 World**：producer 仍持有这些 reservation，`EnsureReplayReservation` 会在任何 mutation 前拒绝（2026-11-30 合同反转；旧的"复用 producer reservation"豁免已删）。producer 用 `Submit`（authority 先 `SnapshotInto`/`Snapshot` 再 `Submit`）应用自己的帧；placeholder 流的自我 Replay 不受影响。
-- `Clear()` 经 `ResetFrame()` 清空帧（stores、pending/destroy 计数、pending 范围、batch buffer 长度、`_lastCreated*`、`_hasStoreCommands`、`_frameTimeline`、`_deferredSeq`、`_pendingReplay`、DEBUG epoch）；新增帧级字段时只改这一处。`_trackedBySeq` 与 `_submitEpoch` 刻意不在其中。
+- `Clear()` 经 `ResetFrame()` 清空帧（stores、pending/destroy 计数、pending 范围、batch buffer 长度、`_lastCreated*`、`_hasStoreCommands`、`_frameTimeline`、`_deferredSeq`、`_pendingReplay`）；新增帧级字段时只改这一处。`_trackedBySeq` 与 `_submitEpoch` 刻意不在其中。
+- `_submitEpoch` 只能在“所有活 pending slot 都已知仍在预留”时同步到 `World.ReservedReleaseEpoch`：帧重置后、`PreValidatePendingSlots` 扫描后、以及释放前已同步的取消之后。在别处同步（2026-12-01 前 `CreateImpl` 和每次取消都会同步）会把外来释放（另一个 stream Replay 未校验的裸 Release）藏起来，`Submit` 就跳过 slot 检查、物化出幽灵行（`BUG_Pending_slot_released_by_unvalidated_replay_stays_rejected_after_more_recording`）。
+- 不要加 World 级的 per-stream 状态检查（2026-12-01 删掉的 DEBUG `_deferredEpoch` 就是反例）：一个 World 可以挂多个 stream，任何 stream 的 `Clear` 都会改 World 级计数，Debug 与 Release 的行为因此分叉（`BUG_Placeholder_lookup_survives_another_deferred_streams_clear`）。
+- 写出/录制热路径里，数组元素结构体不要带引用字段：每次写入都要走 GC write barrier，排序时的搬移也一样。2026-12-01 前 `EmitCreate` 的 `RawComponentValue` 带一个永远等于 `_batchBuf` 的 `byte[]`，去掉它（改成 `ComponentSlice(Type, Offset, Size)`，数据缓冲单独传给 `AddCreate`）后 create6 编码 253 → 141 µs。
 - CommandStream 的追加缓冲（stores、batch heads/comp counts/buffer/comps、`PendingBatch`、destroy 列表、tracked slots、deferred 数组、resolve map、preflight 数组、ComponentStore 条目与 Set-location 缓存）都经 `ArrayGrowth.EnsureLength`/`NextLength` 增长（2026-11-30 取代 `CommandStream.EnsureCapacity<T>` 与魔数上限；调用方传的是长度 `index + 1`，不是索引）。`FrameDelta` 的增长是另一套（`Reallocate`，见下一条），不归它管。
 - `SnapshotInto` 会按 `GetSnapshotCapacityHint()`（store 条目 + pending create + destroy 的估算）预分配复用的 target；`FrameDelta.EnsureCapacity` 与写入期 `Grow` 共用一个至少翻倍的 `Reallocate`，所以每帧略增长的复用 target 只重分配 O(log n) 次（`BUG_reused_SnapshotInto_target_grows_geometrically`）。不要再加"按 hint 精确 resize"的路径。
 - `CaptureState()` 只拒绝尚有 real-id reservation 的 World，不要求每个 stream 为空。成功 `RestoreState()` 推进 World 命令时间线；旧活跃帧在消费、继续预留/Clone 或取消 pending entity 时抛 `InvalidOperationException`。existing-entity Add/Set/Remove 仍可 append，但旧帧无法消费。`Clear()` 安全丢弃旧 buffers 后，同一 stream 可重用；不要把跨 Restore 的 `Entity`/ref/span/`EntitySlot.Value` 视为仍有效。详见 `docs/api.md` Rollback contract 与 `kb-snapshot-persistence.md`。

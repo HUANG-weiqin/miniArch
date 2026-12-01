@@ -630,14 +630,14 @@ public sealed class FrameDelta
         VarintSize(dataSize) + dataSize;
 
     private static long GetCreateOperationWireSize(
-        Entity entity, ReadOnlySpan<RawComponentValue> components)
+        Entity entity, ReadOnlySpan<ComponentSlice> components)
     {
         var operationBytes = 1L + GetEntityWireSize(entity) + VarintSize(components.Length);
         for (var i = 0; i < components.Length; i++)
         {
             ref readonly var component = ref components[i];
-            operationBytes += VarintSize(component.ComponentType.Value) +
-                VarintSize(component.DataSize) + (long)component.DataSize;
+            operationBytes += VarintSize(component.Type.Value) +
+                VarintSize(component.Size) + (long)component.Size;
         }
         return operationBytes;
     }
@@ -678,10 +678,10 @@ public sealed class FrameDelta
     /// Writes an entity handle with Id bias +1 encoding.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void WriteEntityAt(ref int pos, Entity e)
+    private static void WriteEntityAt(byte[] buf, ref int pos, Entity e)
     {
-        WriteVarintAt(ref pos, (int)EncodeEntityId(e.Id));
-        WriteVarintAt(ref pos, e.Version);
+        WriteVarintAt(buf, ref pos, (int)EncodeEntityId(e.Id));
+        WriteVarintAt(buf, ref pos, e.Version);
     }
 
     internal void AddReserve(Entity e) => AddEntityOperation(DeltaOpKind.Reserve, e);
@@ -699,26 +699,32 @@ public sealed class FrameDelta
     private void AddEntityOperation(DeltaOpKind kind, Entity e)
     {
         var pos = BeginOperation(GetEntityOperationWireSize(e));
-        _buffer[pos++] = (byte)kind;
-        WriteEntityAt(ref pos, e);
+        var buf = _buffer;
+        buf[pos++] = (byte)kind;
+        WriteEntityAt(buf, ref pos, e);
         EndOperation(pos);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    internal void AddCreate(Entity e, ReadOnlySpan<RawComponentValue> components)
+    internal void AddCreate(Entity e, ReadOnlySpan<ComponentSlice> components, ReadOnlySpan<byte> data)
     {
         var pos = BeginOperation(GetCreateOperationWireSize(e, components));
-        _buffer[pos++] = (byte)DeltaOpKind.Create;
-        WriteEntityAt(ref pos, e);
-        WriteVarintAt(ref pos, components.Length);
+        var buf = _buffer;
+        buf[pos++] = (byte)DeltaOpKind.Create;
+        WriteEntityAt(buf, ref pos, e);
+        WriteVarintAt(buf, ref pos, components.Length);
         foreach (ref readonly var c in components)
         {
-            WriteVarintAt(ref pos, c.ComponentType.Value);
-            WriteVarintAt(ref pos, c.DataSize);
-            if (c.DataSize > 0)
+            WriteVarintAt(buf, ref pos, c.Type.Value);
+            WriteVarintAt(buf, ref pos, c.Size);
+            if (c.Size > 0)
             {
-                c.Data.AsSpan(c.DataOffset, c.DataSize).CopyTo(_buffer.AsSpan(pos, c.DataSize));
-                pos += c.DataSize;
+                // The slices bounds-check both sides; CopySmall then moves the
+                // usual 1-16 byte value without a Memmove call.
+                var source = data.Slice(c.Offset, c.Size);
+                var destination = buf.AsSpan(pos, c.Size);
+                Archetype.CopySmall(ref MemoryMarshal.GetReference(destination), ref MemoryMarshal.GetReference(source), c.Size);
+                pos += c.Size;
             }
         }
         EndOperation(pos);
@@ -728,9 +734,10 @@ public sealed class FrameDelta
     internal void AddRemove(Entity e, ComponentType t)
     {
         var pos = BeginOperation(GetRemoveOperationWireSize(e, t));
-        _buffer[pos++] = (byte)DeltaOpKind.Remove;
-        WriteEntityAt(ref pos, e);
-        WriteVarintAt(ref pos, t.Value);
+        var buf = _buffer;
+        buf[pos++] = (byte)DeltaOpKind.Remove;
+        WriteEntityAt(buf, ref pos, e);
+        WriteVarintAt(buf, ref pos, t.Value);
         EndOperation(pos);
     }
 
@@ -743,11 +750,12 @@ public sealed class FrameDelta
     internal void AddComponentData(DeltaOpKind kind, Entity e, ComponentType t, ReadOnlySpan<byte> data)
     {
         var pos = BeginOperation(GetComponentDataOperationWireSize(e, t, data.Length));
-        _buffer[pos++] = (byte)kind;
-        WriteEntityAt(ref pos, e);
-        WriteVarintAt(ref pos, t.Value);
-        WriteVarintAt(ref pos, data.Length);
-        data.CopyTo(_buffer.AsSpan(pos, data.Length));
+        var buf = _buffer;
+        buf[pos++] = (byte)kind;
+        WriteEntityAt(buf, ref pos, e);
+        WriteVarintAt(buf, ref pos, t.Value);
+        WriteVarintAt(buf, ref pos, data.Length);
+        data.CopyTo(buf.AsSpan(pos, data.Length));
         EndOperation(pos + data.Length);
     }
 
@@ -1030,15 +1038,15 @@ public sealed class FrameDelta
     }
 
     /// <summary>
-    /// Writes a LEB128 varint into this instance's buffer at pos and advances pos.
-    /// Values below 2^21 are written inline; wider ones go through a helper
-    /// that takes pos by value, so the caller's cursor is never address-taken
-    /// and stays in a register.
+    /// Writes a LEB128 varint into buf at pos and advances pos. Values below
+    /// 2^21 are written inline; wider ones go through a helper that takes pos
+    /// by value, so the caller's cursor is never address-taken and stays in a
+    /// register. Writers pass the buffer as a local, loaded once after
+    /// BeginOperation; reading the field here would reload it after every store.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void WriteVarintAt(ref int pos, int value)
+    private static void WriteVarintAt(byte[] buf, ref int pos, int value)
     {
-        var buf = _buffer;
         var v = (uint)value;
         if (v < 0x80)
         {
@@ -1091,10 +1099,6 @@ internal enum DeltaOpKind : byte
     Destroy = 0x09,
 }
 
-// ── Raw component value (CommandStream Create payloads) ──────────────
+// ── Create component (type + location of its value in the payload buffer) ──
 
-internal readonly record struct RawComponentValue(
-    ComponentType ComponentType,
-    byte[] Data,
-    int DataOffset,
-    int DataSize);
+internal readonly record struct ComponentSlice(ComponentType Type, int Offset, int Size);

@@ -61,9 +61,9 @@ public sealed partial class CommandStream
     /// Records a Set command for the specified component on the given entity.
     /// <para/>
     /// <b>Pending entity note:</b> Same folding semantics as <see cref="Add{T}"/>.
-    /// For pending entities, multiple Set invocations are collapsed to the last
-    /// value during materialization; no intermediate <c>ChangeWatch&lt;,&gt;.Diff</c>
-    /// entries are produced.
+    /// For pending entities, each Set overwrites the pending value at record time,
+    /// so only the last value is materialized; no intermediate
+    /// <c>ChangeWatch&lt;,&gt;.Diff</c> entries are produced.
     /// </summary>
     /// <remarks>
     /// Existing-entity liveness is evaluated when the stream is consumed. The
@@ -89,10 +89,10 @@ public sealed partial class CommandStream
     /// Records a Remove command for the specified component type from the given entity.
     /// <para/>
     /// <b>Pending entity note:</b> Same folding semantics as <see cref="Add{T}"/>.
-    /// For pending entities, Remove is recorded in the batch buffer. If the same
-    /// entity was also Add'd the same type, the net effect during materialization
-    /// may eliminate the type entirely; no intermediate <c>TransitionWatch&lt;&gt;.Diff</c>
-    /// (Entered followed by Exited) entries are observable.
+    /// For pending entities, Remove unlinks the type from the pending batch at
+    /// record time, so an earlier Add of the same type leaves no trace; no
+    /// intermediate <c>TransitionWatch&lt;&gt;.Diff</c> (Entered followed by
+    /// Exited) entries are observable.
     /// </summary>
     /// <remarks>
     /// Existing-entity liveness is evaluated when the stream is consumed. The
@@ -104,11 +104,11 @@ public sealed partial class CommandStream
     {
         if (_pendingBatchCount > 0 && TryGetPendingBatch(entity, out var batchIdx))
         {
-            RemoveBatchComponent(batchIdx, CommandTypeInfo<T>.Type);
+            RemoveBatchComponent(batchIdx, Component<T>.ComponentType);
         }
         else if (!entity.IsPlaceholder)
         {
-            GetOrCreateStore<T>().AppendRemove(entity);
+            GetOrCreateStore<T>().Append(entity, default, KindRemove);
             StampRecordedFrame();
         }
     }

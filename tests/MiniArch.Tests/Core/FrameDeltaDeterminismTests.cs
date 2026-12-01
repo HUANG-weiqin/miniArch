@@ -527,12 +527,11 @@ public sealed class FrameDeltaDeterminismTests
         var originalCount = delta._opCount;
         var components = new[]
         {
-            new RawComponentValue(
-                new ComponentType(0), Array.Empty<byte>(), 0, FrameDelta.MaxFrameBytes),
+            new ComponentSlice(new ComponentType(0), 0, FrameDelta.MaxFrameBytes),
         };
 
         var ex = Assert.Throws<InvalidOperationException>(() =>
-            delta.AddCreate(new Entity(1, 1), components));
+            delta.AddCreate(new Entity(1, 1), components, Array.Empty<byte>()));
 
         Assert.Contains("MaxFrameBytes", ex.Message);
         Assert.Equal(originalLength, delta._length);

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -7,11 +6,6 @@ namespace MiniArch.Core;
 
 public sealed partial class CommandStream
 {
-    private static class CommandTypeInfo<T> where T : unmanaged
-    {
-        public static readonly ComponentType Type = Component<T>.ComponentType;
-    }
-
     /// <summary>
     /// Record-path probe data for <typeparamref name="T"/>, computed once by the
     /// static constructor: <c>HasEntityFields</c> (also true when the
@@ -28,7 +22,7 @@ public sealed partial class CommandStream
         {
             try
             {
-                Offsets = EntityFieldResolver.GetOffsets(CommandTypeInfo<T>.Type).ToArray();
+                Offsets = EntityFieldResolver.GetOffsets(Component<T>.ComponentType).ToArray();
                 HasEntityFields = Offsets.Length > 0;
             }
             catch (InvalidOperationException)
@@ -53,8 +47,7 @@ public sealed partial class CommandStream
         public abstract bool HasCommands { get; }
         public abstract bool HasStructuralCommands { get; }
         public abstract int ComponentDeltaCapacityHint { get; }
-        public abstract void PreflightValidate(
-            World world, int[] generations, byte[] presence, int epoch, bool useSetLocationCache);
+        public abstract void PreflightValidate(World world, int[] generations, byte[] presence, int epoch);
         public abstract void PreflightEmbeddedPlaceholders(CommandStream stream);
         public abstract void ApplyToWorld(World world);
         public abstract void EmitToDelta(FrameDelta delta);
@@ -82,12 +75,13 @@ public sealed partial class CommandStream
             PerEntryArchetype,
         }
 
-        // ── Main (merged) storage — read path ──
+        // ── Recorded commands, in record order ──
         private StoreEntry<T>[] _entries = [];
         private int _count;
 
-        // ── Kind tracking: enables a branchless Set-only fast path in ApplyToWorld ──
-        // _allSetKind is true only when every entry in this store has Kind == KindSet.
+        // ── Kind tracking ──
+        // _allSetKind is true only when every entry in this store has Kind == KindSet;
+        // only such a store may build the set-location cache below.
         private bool _allSetKind = true;
 
         // Set-only consume cache. When no component store contains Add/Remove,
@@ -121,18 +115,6 @@ public sealed partial class CommandStream
             entry.Value = value;
             _count = count + 1;
             if (kind != KindSet) _allSetKind = false;
-        }
-
-        public void AppendRemove(Entity entity)
-        {
-            ArrayGrowth.EnsureLength(ref _entries, _count + 1, 256);
-            var count = _count;
-            ref var entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_entries), count);
-            entry.Entity = entity;
-            entry.Kind = KindRemove;
-            entry.Value = default;
-            _count = count + 1;
-            _allSetKind = false;
         }
 
         public override void Clear()
@@ -240,61 +222,14 @@ public sealed partial class CommandStream
 
         // ── Read-only consumers ──
 
-        public override void PreflightValidate(
-            World world, int[] generations, byte[] presence, int epoch, bool useSetLocationCache)
+        public override void PreflightValidate(World world, int[] generations, byte[] presence, int epoch)
         {
-            if (_allSetKind)
-            {
-                PreflightSetOnly(world, useSetLocationCache);
-                return;
-            }
-
-            PreflightMixed(world, generations, presence, epoch);
-        }
-
-        private void PreflightSetOnly(World world, bool useSetLocationCache)
-        {
-            var count = _count;
-            var compType = Component<T>.ComponentType;
-            if (useSetLocationCache && TryPreflightSetLocationCache(count, compType))
-                return;
-
-            ResetSetLocationCache();
-            if (useSetLocationCache)
-                ArrayGrowth.EnsureLength(ref _setLocationRows, count, 256);
-
-            ref var entriesRef = ref MemoryMarshal.GetArrayDataReference(_entries);
-            Archetype? lastArchetype = null;
-            var lastHasComponent = false;
-            var uniformArchetype = true;
-
-            for (var i = 0; i < count; i++)
-            {
-                ref var entry = ref Unsafe.Add(ref entriesRef, i);
-                var record = world.GetRecordFast(entry.Entity);
-                var archetype = record.Archetype!;
-
-                if (useSetLocationCache)
-                    _setLocationRows[i] = record.RowIndex;
-
-                if (archetype != lastArchetype)
-                {
-                    if (lastArchetype is not null)
-                        uniformArchetype = false;
-                    lastArchetype = archetype;
-                    lastHasComponent = archetype.TryGetComponentIndex(compType, out _);
-                }
-
-                if (!lastHasComponent)
-                    throw new InvalidOperationException(
-                        $"Entity {entry.Entity} does not have component {typeof(T).Name}.");
-            }
-
-            if (useSetLocationCache && count > 0 && uniformArchetype)
-            {
-                _setLocationCacheKind = SetLocationCacheKind.UniformArchetype;
-                _setLocationUniformArchetype = lastArchetype;
-            }
+            // A set-location cache exists only for an all-Set store prepared with
+            // row reuse; it answers presence from the captured archetypes. Every
+            // other store, Set-only ones included, takes the general check, which
+            // reports the same first violation with the same message.
+            if (!TryPreflightSetLocationCache(_count, Component<T>.ComponentType))
+                PreflightMixed(world, generations, presence, epoch);
         }
 
         private bool TryPreflightSetLocationCache(int count, ComponentType compType)
@@ -304,8 +239,7 @@ public sealed partial class CommandStream
 
             if (_setLocationCacheKind == SetLocationCacheKind.UniformArchetype)
             {
-                var archetype = _setLocationUniformArchetype ?? throw new InvalidOperationException(
-                    $"Entity {_entries[0].Entity} does not have component {typeof(T).Name}.");
+                var archetype = _setLocationUniformArchetype!;
                 if (!archetype.TryGetComponentIndex(compType, out _))
                     throw new InvalidOperationException(
                         $"Entity {_entries[0].Entity} does not have component {typeof(T).Name}.");
@@ -390,39 +324,26 @@ public sealed partial class CommandStream
 
         public override void ApplyToWorld(World world)
         {
-            if (_allSetKind)
+            // A set-location cache exists only for an all-Set store prepared with
+            // row reuse (PrepareForConsume). Every other store, Set-only ones
+            // included, reads each entity's record in ApplyMixed.
+            switch (_setLocationCacheKind)
             {
-                ApplySetOnly(world);
-                return;
+                case SetLocationCacheKind.UniformArchetype:
+                    ApplyUniformSetLocationCache(_count, Component<T>.ComponentType);
+                    return;
+                case SetLocationCacheKind.PerEntryArchetype:
+                    ApplyPerEntrySetLocationCache(_count, Component<T>.ComponentType);
+                    return;
+                default:
+                    ApplyMixed(world);
+                    return;
             }
-
-            ApplyMixed(world);
-        }
-
-        private void ApplySetOnly(World world)
-        {
-            var count = _count;
-            var compType = Component<T>.ComponentType;
-
-            if (_setLocationCacheKind == SetLocationCacheKind.UniformArchetype)
-            {
-                ApplyUniformSetLocationCache(count, compType);
-                return;
-            }
-
-            if (_setLocationCacheKind == SetLocationCacheKind.PerEntryArchetype)
-            {
-                ApplyPerEntrySetLocationCache(count, compType);
-                return;
-            }
-
-            ApplySetOnlyUncached(world, count, compType);
         }
 
         private void ApplyUniformSetLocationCache(int count, ComponentType compType)
         {
-            var arch = _setLocationUniformArchetype ?? throw new InvalidOperationException(
-                $"Entity {_entries[0].Entity} does not have component {typeof(T).Name}.");
+            var arch = _setLocationUniformArchetype!;
             if (!arch.TryGetComponentIndex(compType, out var colIdx))
                 throw new InvalidOperationException(
                     $"Entity {_entries[0].Entity} does not have component {typeof(T).Name}.");
@@ -479,38 +400,6 @@ public sealed partial class CommandStream
                     arch.SetComponentAtFlat<T>(cachedByteOffset, row, in entry.Value);
                 else
                     arch.SetComponentAtTyped(cachedColIdx, row, in entry.Value);
-            }
-        }
-
-        private void ApplySetOnlyUncached(World world, int count, ComponentType compType)
-        {
-            Archetype? fastArch = null;
-            int fastColIdx = -1;
-            int fastByteOffset = 0;
-            bool fastIsChunked = false;
-            ref var entriesRef = ref MemoryMarshal.GetArrayDataReference(_entries);
-
-            for (var i = 0; i < count; i++)
-            {
-                ref var entry = ref Unsafe.Add(ref entriesRef, i);
-                var record = world.GetRecordFast(entry.Entity);
-                Debug.Assert(record.Archetype is not null && record.Version == entry.Entity.Version,
-                    $"GetRecordFast returned stale or unoccupied record for entity {entry.Entity}.");
-                var arch = record.Archetype!;
-                if (arch != fastArch)
-                {
-                    fastArch = arch;
-                    if (!arch.TryGetComponentIndex(compType, out fastColIdx))
-                        throw new InvalidOperationException(
-                            $"Entity {entry.Entity} does not have component {typeof(T).Name}.");
-                    fastByteOffset = arch.GetColumnByteOffset(fastColIdx);
-                    fastIsChunked = arch.IsChunked;
-                }
-
-                if (!fastIsChunked)
-                    arch.SetComponentAtFlat<T>(fastByteOffset, record.RowIndex, in entry.Value);
-                else
-                    arch.SetComponentAtTyped(fastColIdx, record.RowIndex, in entry.Value);
             }
         }
 

@@ -120,6 +120,59 @@ public sealed class CommandTimelineTests
     }
 
     [Fact]
+    public void BUG_Placeholder_lookup_survives_another_deferred_streams_clear()
+    {
+        // Debug builds stamped each placeholder with a World-wide epoch that any
+        // stream's Clear bumped, so after another stream cleared, this stream's
+        // Add/Destroy on its own placeholders were silently dropped (Debug only).
+        using var world = new World();
+        var stream = new CommandStream(world, deferredEntities: true);
+        var other = new CommandStream(world, deferredEntities: true);
+        var a = stream.Create();
+        var b = stream.Create();
+        var c = stream.Create();
+        var slotA = stream.Track(a);
+        var slotC = stream.Track(c);
+
+        other.Clear();
+        stream.Add(a, new Position(1)); // not the last-created placeholder
+        stream.Add(c, new Position(3)); // the last-created placeholder
+        stream.Destroy(b);              // cancels a pending placeholder
+
+        Assert.True(stream.Submit());
+        Assert.Equal(2, world.EntityCount);
+        Assert.Equal(new Position(1), world.Get<Position>(slotA.Value));
+        Assert.Equal(new Position(3), world.Get<Position>(slotC.Value));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BUG_Pending_slot_released_by_unvalidated_replay_stays_rejected_after_more_recording(bool cancelLater)
+    {
+        // An unvalidated delta with a bare Release, replayed through another
+        // stream, frees this stream's pending slot. A later Create or cancel
+        // used to resync the stream's release epoch, so Submit skipped its slot
+        // check and materialized rows for entities that are not alive.
+        using var world = new World();
+        var stream = new CommandStream(world);
+        var a = stream.Create();
+        stream.Add(a, new Position(7));
+        var bare = new FrameDelta();
+        bare.AddRelease(a);
+        new CommandStream(world).Replay(bare);
+
+        var later = stream.Create();
+        if (cancelLater)
+            stream.Destroy(later);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => stream.Submit());
+        Assert.Contains("no longer in reserved state", ex.Message);
+        Assert.Equal(0, world.EntityCount);
+        Assert.Empty(MiniArch.Diagnostics.WorldValidator.Validate(world).Issues);
+    }
+
+    [Fact]
     public void Empty_and_failed_recording_do_not_bind_a_stream_to_an_old_timeline()
     {
         using var world = new World();

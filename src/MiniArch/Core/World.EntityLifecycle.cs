@@ -726,7 +726,7 @@ public sealed partial class World
     /// <summary>
     /// Returns <c>entity.Version + 1</c>, wrapping to 1 on overflow past <see cref="int.MaxValue"/>.
     /// </summary>
-    private static int NextEntityVersion(Entity entity)
+    internal static int NextEntityVersion(Entity entity)
     {
         return entity.Version == int.MaxValue ? 1 : entity.Version + 1;
     }

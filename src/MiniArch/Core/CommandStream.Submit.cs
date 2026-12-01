@@ -1,7 +1,3 @@
-using System.Buffers;
-using System.Diagnostics;
-using System.Diagnostics.CodeAnalysis;
-using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -13,8 +9,8 @@ public sealed partial class CommandStream
 
     /// <summary>
     /// Runs the stream's explicit semantic validation stages in deterministic
-    /// order: batch dedup scan + embedded placeholder lifecycle, component store
-    /// presence validation. Idempotent: running
+    /// order: embedded placeholder lifecycle, then component store presence
+    /// validation. Idempotent: running
     /// <see cref="Validate"/> before <see cref="Submit"/> does not change the result
     /// <see cref="Submit"/> produces.
     /// </summary>
@@ -45,7 +41,7 @@ public sealed partial class CommandStream
             return;
 
         // Keep a deterministic first-violation order: embedded placeholder
-        // lifecycle (with last-wins batch dedup), then component store presence.
+        // lifecycle, then component store presence.
         PreflightEntityReferences(useFlagFastPath: false);
         PreflightComponentStores();
     }
@@ -96,28 +92,11 @@ public sealed partial class CommandStream
         var submitted = false;
         try
         {
-            // Order matches EmitPrepared: Create —Ops —Destroy.
-            // Keeping Submit and Snapshot aligned lets hosts use Submit on source and
-            // Replay on replica without diverging for combined command patterns.
-            //
-            // Component-presence validation is opt-in via Validate(). Mandatory
-            // slot and entity-reference checks run before free-list
-            // alignment, deferred resolution, then materialize/apply/destroy.
-            //
-            // Before any free-list mutations, align the cancelled-batch entries to
-            // match the wire emission order. CancelPendingEntity pushes free-list
-            // entries in user destroy-order during recording, but Replay processes
-            // Release ops in batch (creation) order. The batch-order realignment
-            // below corrects this divergence so the source's free-list matches the
-            // shadow's after Replay.
-            //
-            // Entity-reference / layout rejection is flag-driven: the
-            // record path probes component values and explicit endpoints, setting
-            // a frame flag only when a reference may need validation (or a component
-            // layout is unresolvable). The scan below runs the full last-wins
-            // pass only for flagged frames — before id reservation, free-list
-            // realignment and materialization. The finally block retains the
-            // failure cleanup for reservations made during recording.
+            // Order matches EmitPrepared: Create —Ops —Destroy, so Submit on the
+            // source and Replay on a replica do not diverge. Component presence
+            // is opt-in (Validate()); the slot and entity-reference checks are
+            // mandatory and run before any free-list or allocator mutation. The
+            // finally block releases the frame's reservations on failure.
             PreValidatePendingSlots();
             PreflightEntityReferences();
             AlignCancelledBatchFreeListOrder();
@@ -169,9 +148,8 @@ public sealed partial class CommandStream
             if (entity.Id < 0)
                 continue; // deferred placeholder —no free-list push during record
 
-            // CancelPendingEntity increments version before pushing.
-            var expectedVersion = entity.Version == int.MaxValue ? 1 : entity.Version + 1;
-            _world.RepushFreeEntry(entity.Id, expectedVersion);
+            // CancelPendingEntity released it, which advanced its version.
+            _world.RepushFreeEntry(entity.Id, World.NextEntityVersion(entity));
         }
     }
 
@@ -227,8 +205,6 @@ public sealed partial class CommandStream
 
     private void PreflightComponentStores()
     {
-        var useSetLocationCache = CanReuseSetLocationCache();
-
         var required = _world.EntitySlotCount;
         if (_preflightGenerations.Length < required)
         {
@@ -252,8 +228,7 @@ public sealed partial class CommandStream
                 _preflightEpoch++;
             }
 
-            store.PreflightValidate(
-                _world, _preflightGenerations, _preflightPresence, _preflightEpoch, useSetLocationCache);
+            store.PreflightValidate(_world, _preflightGenerations, _preflightPresence, _preflightEpoch);
         }
     }
 
@@ -402,16 +377,7 @@ public sealed partial class CommandStream
     /// consume-entry time; it is replaced with a real id by
     /// <see cref="ResolveDeferredCreates"/> before materialization/emission.
     /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal bool IsValidDeferredPlaceholder(Entity embedded)
-    {
-        var seq = embedded.Version;
-        if ((uint)seq >= (uint)_deferredSeq)
-            return false;
-        var batchIdx = _pendingBatchDeferredArr[seq];
-        return (uint)batchIdx < (uint)_pendingBatchCount &&
-            !_batchCanceled[batchIdx];
-    }
+    private bool IsValidDeferredPlaceholder(Entity embedded) => TryGetDeferredBatch(embedded, out _);
 
     /// <summary>
     /// Rejects a component value whose effective <see cref="Entity"/> fields

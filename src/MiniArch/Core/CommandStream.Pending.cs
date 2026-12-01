@@ -1,9 +1,7 @@
 using System.Buffers;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using System.Numerics;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 
 namespace MiniArch.Core;
 
@@ -20,8 +18,9 @@ public sealed partial class CommandStream
 
     // ── Pending entity materialization ─────────────────────────────────
 
-    private void MaterializePending(Entity entity, int batchIdx)
+    private void MaterializePending(int batchIdx)
     {
+        var entity = _batchEntities[batchIdx];
         var count = _batchCompCounts[batchIdx];
         if (count == 0)
         {
@@ -168,7 +167,7 @@ public sealed partial class CommandStream
                     blockedCount = count;
             }
 
-            MaterializePending(_batchEntities[batchIdx], batchIdx);
+            MaterializePending(batchIdx);
             batchIdx++;
         }
     }
@@ -244,29 +243,31 @@ public sealed partial class CommandStream
 
     private void EmitCreate(FrameDelta delta, int index)
     {
-        // The wire lists a Create's components in ascending type id.
+        // The wire lists a Create's components in ascending type id. The chain
+        // is newest first, so filling from the back restores insertion order,
+        // which is already sorted when components were added in type-id order.
         var count = _batchCompCounts[index];
         ArrayGrowth.EnsureLength(ref _createScratch, count, 16);
         var components = _createScratch.AsSpan(0, count);
         var current = _batchHeads[index];
-        for (var i = 0; i < count; i++)
+        for (var i = count - 1; i >= 0; i--)
         {
             ref var component = ref _batchComps[current];
-            components[i] = new RawComponentValue(component.Type, _batchBuf, component.Offset, component.Size);
+            components[i] = new ComponentSlice(component.Type, component.Offset, component.Size);
             current = component.Next;
         }
 
         SortByComponentType(components);
-        delta.AddCreate(_batchEntities[index], components);
+        delta.AddCreate(_batchEntities[index], components, _batchBuf);
     }
 
-    private static void SortByComponentType(Span<RawComponentValue> components)
+    private static void SortByComponentType(Span<ComponentSlice> components)
     {
         for (var i = 1; i < components.Length; i++)
         {
             var key = components[i];
             var j = i - 1;
-            while (j >= 0 && components[j].ComponentType.Value > key.ComponentType.Value)
+            while (j >= 0 && components[j].Type.Value > key.Type.Value)
             {
                 components[j + 1] = components[j];
                 j--;
@@ -294,51 +295,47 @@ public sealed partial class CommandStream
     {
         if (entity == _lastCreated && _lastCreatedBatch >= 0)
         {
-#if DEBUG
-            if (entity.Id < 0)
-            {
-                var seq = entity.Version;
-                if ((uint)seq >= (uint)_pendingBatchDeferredEpoch.Length ||
-                    _pendingBatchDeferredEpoch[seq] != _world._deferredEpoch)
-                {
-                    batchIdx = -1;
-                    return false;
-                }
-            }
-#endif
             batchIdx = _lastCreatedBatch;
             return true;
         }
 
-        if (entity.Id >= 0)
+        if (entity.Id < 0)
+            return TryGetDeferredBatch(entity, out batchIdx);
+
+        var id = entity.Id;
+        if ((uint)(id - _pendingBatchMin) < (uint)(_pendingBatchMax - _pendingBatchMin) &&
+            id < _pendingBatch.Length)
         {
-            var id = entity.Id;
-            if ((uint)(id - _pendingBatchMin) < (uint)(_pendingBatchMax - _pendingBatchMin) &&
-                id < _pendingBatch.Length)
-            {
-                // Guard against a stale mapping: the batch must still hold this exact entity.
-                batchIdx = _pendingBatch[id];
-                if ((uint)batchIdx < (uint)_pendingBatchCount &&
-                    !_batchCanceled[batchIdx] && _batchEntities[batchIdx] == entity)
-                    return true;
-            }
+            // Guard against a stale mapping: the batch must still hold this exact entity.
+            batchIdx = _pendingBatch[id];
+            if ((uint)batchIdx < (uint)_pendingBatchCount &&
+                !_batchCanceled[batchIdx] && _batchEntities[batchIdx] == entity)
+                return true;
         }
-        else
+        batchIdx = -1;
+        return false;
+    }
+
+    /// <summary>
+    /// Finds the live batch of a placeholder created this frame. Cancelling a
+    /// placeholder unmaps its seq (-1), so a mapped seq is never a cancelled batch.
+    /// </summary>
+    /// <remarks>
+    /// Out of line on purpose: <see cref="TryGetPendingBatch"/> is inlined into
+    /// every Add/Set/Remove/Destroy call site, and inlining this too used up the
+    /// caller's budget, so later Adds in a create sequence became calls (Hero
+    /// Attack about 4% slower). Real-id streams never reach it, and a placeholder
+    /// just created takes the _lastCreated fast path first.
+    /// </remarks>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool TryGetDeferredBatch(Entity placeholder, out int batchIdx)
+    {
+        var seq = placeholder.Version;
+        if ((uint)seq < (uint)_deferredSeq)
         {
-            var seq = entity.Version;
-            if ((uint)seq < (uint)_deferredSeq)
-            {
-                batchIdx = _pendingBatchDeferredArr[seq];
-                if (batchIdx >= 0 && (uint)batchIdx < (uint)_batchCanceled.Length && !_batchCanceled[batchIdx])
-                {
-#if DEBUG
-                    if ((uint)seq >= (uint)_pendingBatchDeferredEpoch.Length ||
-                        _pendingBatchDeferredEpoch[seq] != _world._deferredEpoch)
-                        return false;
-#endif
-                    return true;
-                }
-            }
+            batchIdx = _pendingBatchDeferredArr[seq];
+            Debug.Assert(batchIdx < 0 || !_batchCanceled[batchIdx], "A mapped placeholder seq points at a cancelled batch.");
+            return batchIdx >= 0;
         }
         batchIdx = -1;
         return false;
@@ -358,13 +355,19 @@ public sealed partial class CommandStream
                 var batchIdx = _pendingBatch[id];
                 if (batchIdx >= 0)
                 {
+                    // Resync the release epoch only when it was in sync before
+                    // this release: then this cancel (excluded from the slot
+                    // check) is the only release since. Otherwise an earlier
+                    // foreign release must stay visible to PreValidatePendingSlots.
+                    var epochInSync = _submitEpoch == _world.ReservedReleaseEpoch;
                     _world.ReleaseReservedEntity(entity);
                     _pendingBatch[id] = -1;
                     _batchHeads[batchIdx] = -1;
                     _batchCompCounts[batchIdx] = 0;
                     _batchCanceled[batchIdx] = true;
                     _cancelledBatchCount++;
-                    _submitEpoch = _world.ReservedReleaseEpoch;
+                    if (epochInSync)
+                        _submitEpoch = _world.ReservedReleaseEpoch;
                 }
             }
         }
@@ -405,7 +408,7 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void WriteBatchComponent<T>(int batchIdx, in T component) where T : unmanaged
     {
-        var type = CommandTypeInfo<T>.Type;
+        var type = Component<T>.ComponentType;
         var node = FindBatchComponent(batchIdx, type);
         if (node >= 0)
         {
@@ -499,10 +502,6 @@ public sealed partial class CommandStream
         // Non-canonical: bypass local cache (mask is not a unique key).
         if (!World.IsMaskCanonical(mask, types.Length))
             return _world.GetOrCreateArchetype(mask, types);
-
-        // Zero-component mask: empty signature.
-        if (mask.IsZero())
-            return _world.GetOrCreateArchetype(Signature.Empty);
 
         // ── Canonical mask: use local cache ──
         if (_lastMaskArchetype is { } last && _lastMask.Equals(mask))
