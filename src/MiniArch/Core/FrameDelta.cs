@@ -156,27 +156,10 @@ public sealed class FrameDelta
         // Compute _opCount during the validation scan; only commit on success.
         // If the scan throws (malformed wire), reset state so the instance
         // remains in a well-defined empty state.
-        var computedOpCount = 0;
+        int computedOpCount;
         try
         {
-            var decoder = GetDecoder();
-            while (decoder.MoveNext())
-            {
-                computedOpCount++;
-                switch (decoder.Kind)
-                {
-                    case DeltaOpKind.Add:
-                    case DeltaOpKind.Set:
-                        decoder.SkipData();
-                        break;
-                    case DeltaOpKind.Remove:
-                        decoder.ReadComponentType();
-                        break;
-                    case DeltaOpKind.Create:
-                        decoder.SkipCreatePayload();
-                        break;
-                }
-            }
+            computedOpCount = CountOperations();
         }
         catch
         {
@@ -185,6 +168,33 @@ public sealed class FrameDelta
             throw;
         }
         _opCount = computedOpCount;
+    }
+
+    // Kept out of Deserialize so the decode loop is not inside a try region,
+    // where the JIT keeps the cursor in memory instead of registers.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int CountOperations()
+    {
+        var count = 0;
+        var decoder = GetDecoder();
+        while (decoder.MoveNext())
+        {
+            count++;
+            switch (decoder.Kind)
+            {
+                case DeltaOpKind.Add:
+                case DeltaOpKind.Set:
+                    decoder.SkipData();
+                    break;
+                case DeltaOpKind.Remove:
+                    decoder.ReadComponentType();
+                    break;
+                case DeltaOpKind.Create:
+                    decoder.SkipCreatePayload();
+                    break;
+            }
+        }
+        return count;
     }
 
     // ── Validation (defense-in-depth for untrusted deltas) ─────────────
@@ -237,77 +247,170 @@ public sealed class FrameDelta
         // Per-entity state machine: state is implied by which set the entity
         // belongs to. "reserved" = reserved but not yet created/released.
         // "terminal" = created or released (can no longer be reserved again).
-        var reserved = new HashSet<Entity>();
-        var terminal = new HashSet<Entity>();
-        var created = new HashSet<Entity>();
-        var destroyed = new HashSet<Entity>();
+        var sets = ValidationSets.Rent();
 
         while (decoder.MoveNext())
         {
-            ValidateEntityShape(decoder.Entity);
-            if (decoder.Kind != DeltaOpKind.Destroy && destroyed.Contains(decoder.Entity))
-                throw new InvalidOperationException(
-                    $"Operation targets destroyed entity {decoder.Entity}.");
-
-            switch (decoder.Kind)
+            var entity = decoder.Entity;
+            ValidateEntityShape(entity);
+            var kind = decoder.Kind;
+            switch (kind)
             {
-                case DeltaOpKind.Reserve:
-                {
-                    if (terminal.Contains(decoder.Entity))
-                        throw new InvalidOperationException(
-                            $"Reserve for entity {decoder.Entity} after its terminal operation.");
-                    if (!reserved.Add(decoder.Entity))
-                        throw new InvalidOperationException(
-                            $"Duplicate Reserve for entity {decoder.Entity}.");
-                    break;
-                }
-
-                case DeltaOpKind.Release:
-                {
-                    if (!reserved.Remove(decoder.Entity))
-                        throw new InvalidOperationException(
-                            $"Release for entity {decoder.Entity} without preceding Reserve.");
-                    terminal.Add(decoder.Entity);
-                    break;
-                }
-
-                case DeltaOpKind.Create:
-                {
-                    if (!reserved.Remove(decoder.Entity))
-                        throw new InvalidOperationException(
-                            $"Create for entity {decoder.Entity} without preceding Reserve.");
-                    terminal.Add(decoder.Entity);
-                    created.Add(decoder.Entity);
-                    ValidateCreatePayload(ref decoder, reserved, terminal);
-                    break;
-                }
-
                 case DeltaOpKind.Add:
                 case DeltaOpKind.Set:
-                    ValidateOperationTargetState(decoder.Entity, reserved, terminal, created);
-                    ValidateComponentData(ref decoder, reserved, terminal);
+                {
+                    // Hot path, kept inline: with no entity state recorded yet
+                    // and a real target the state-machine checks cannot fail,
+                    // and a type without Entity fields has no embedded
+                    // placeholders to check.
+                    if (sets.HasEntityState || entity.IsPlaceholder)
+                        ValidateTargetState(entity, sets);
+                    var typeId = decoder.ReadVarint();
+                    var dataSize = decoder.ReadVarint();
+                    ValidateComponentSize(typeId, dataSize);
+                    var data = decoder.ReadBytes(dataSize);
+                    var componentType = new ComponentType(typeId);
+                    if (!EntityFieldResolver.GetOffsets(componentType).IsEmpty)
+                        ValidateEmbeddedPlaceholders(componentType, data, sets.Reserved, sets.Terminal);
                     break;
+                }
 
                 case DeltaOpKind.Remove:
-                    ValidateOperationTargetState(decoder.Entity, reserved, terminal, created);
+                    if (sets.HasEntityState || entity.IsPlaceholder)
+                        ValidateTargetState(entity, sets);
                     ValidateComponentType(decoder.ReadComponentType().Value);
                     break;
 
-                case DeltaOpKind.Destroy:
-                    ValidateOperationTargetState(decoder.Entity, reserved, terminal, created);
-                    destroyed.Add(decoder.Entity);
+                case DeltaOpKind.Create:
+                {
+                    // A copy keeps the loop's decoder from being address-taken.
+                    var payload = decoder;
+                    ValidateCreate(ref payload, entity, sets);
+                    decoder = payload;
                     break;
+                }
 
                 default:
-                    // MoveNext already rejects unknown op kinds.
+                    ValidateLifecycleOperation(kind, entity, sets);
                     break;
             }
         }
 
+        var reserved = sets.Reserved;
         if (reserved.Count != 0)
         {
             throw new InvalidOperationException(
                 $"FrameDelta contains {reserved.Count} Reserve operation(s) without a terminal Create or Release.");
+        }
+
+        ValidationSets.Return(sets);
+    }
+
+    /// <summary>
+    /// The state-machine sets of <see cref="Validate"/>, reused per thread so a
+    /// steady stream of validated frames does not allocate. A call that throws
+    /// never returns its sets, and sets that grew past
+    /// <see cref="MaxRetainedEntries"/> are dropped, so one huge frame does not
+    /// pin its tables on the thread.
+    /// </summary>
+    private sealed class ValidationSets
+    {
+        private const int MaxRetainedEntries = 1 << 14;
+
+        [ThreadStatic]
+        private static ValidationSets? t_cached;
+
+        public readonly HashSet<Entity> Reserved = new();
+        public readonly HashSet<Entity> Terminal = new();
+        public readonly HashSet<Entity> Created = new();
+        public readonly HashSet<Entity> Destroyed = new();
+
+        // Created is a subset of Terminal.
+        public bool HasEntityState =>
+            Reserved.Count != 0 || Terminal.Count != 0 || Destroyed.Count != 0;
+
+        public static ValidationSets Rent()
+        {
+            var sets = t_cached ?? new ValidationSets();
+            t_cached = null;
+            return sets;
+        }
+
+        public static void Return(ValidationSets sets)
+        {
+            if (sets.Reserved.Count + sets.Terminal.Count + sets.Created.Count + sets.Destroyed.Count
+                > MaxRetainedEntries)
+                return;
+
+            sets.Reserved.Clear();
+            sets.Terminal.Clear();
+            sets.Created.Clear();
+            sets.Destroyed.Clear();
+            t_cached = sets;
+        }
+    }
+
+    // Add/Set/Remove target checks: not destroyed, then the state machine.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ValidateTargetState(Entity entity, ValidationSets sets)
+    {
+        if (sets.Destroyed.Count != 0 && sets.Destroyed.Contains(entity))
+            throw new InvalidOperationException(
+                $"Operation targets destroyed entity {entity}.");
+        ValidateOperationTargetState(entity, sets.Reserved, sets.Terminal, sets.Created);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ValidateCreate(ref OpDecoder decoder, Entity entity, ValidationSets sets)
+    {
+        if (sets.Destroyed.Count != 0 && sets.Destroyed.Contains(entity))
+            throw new InvalidOperationException(
+                $"Operation targets destroyed entity {entity}.");
+        if (!sets.Reserved.Remove(entity))
+            throw new InvalidOperationException(
+                $"Create for entity {entity} without preceding Reserve.");
+        sets.Terminal.Add(entity);
+        sets.Created.Add(entity);
+        ValidateCreatePayload(ref decoder, sets.Reserved, sets.Terminal);
+    }
+
+    // Reserve, Release and Destroy.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ValidateLifecycleOperation(DeltaOpKind kind, Entity entity, ValidationSets sets)
+    {
+        var reserved = sets.Reserved;
+        var terminal = sets.Terminal;
+        var destroyed = sets.Destroyed;
+        if (kind != DeltaOpKind.Destroy && destroyed.Count != 0 && destroyed.Contains(entity))
+            throw new InvalidOperationException(
+                $"Operation targets destroyed entity {entity}.");
+
+        switch (kind)
+        {
+            case DeltaOpKind.Reserve:
+                if (terminal.Count != 0 && terminal.Contains(entity))
+                    throw new InvalidOperationException(
+                        $"Reserve for entity {entity} after its terminal operation.");
+                if (!reserved.Add(entity))
+                    throw new InvalidOperationException(
+                        $"Duplicate Reserve for entity {entity}.");
+                break;
+
+            case DeltaOpKind.Release:
+                if (!reserved.Remove(entity))
+                    throw new InvalidOperationException(
+                        $"Release for entity {entity} without preceding Reserve.");
+                terminal.Add(entity);
+                break;
+
+            case DeltaOpKind.Destroy:
+                ValidateOperationTargetState(entity, reserved, terminal, sets.Created);
+                destroyed.Add(entity);
+                break;
+
+            default:
+                // MoveNext already rejects unknown op kinds.
+                break;
         }
     }
 
@@ -317,13 +420,13 @@ public sealed class FrameDelta
         HashSet<Entity> terminal,
         HashSet<Entity> created)
     {
-        if (reserved.Contains(entity))
+        if (reserved.Count != 0 && reserved.Contains(entity))
         {
             throw new InvalidOperationException(
                 $"Operation targets reserved entity {entity} before Create.");
         }
 
-        if (terminal.Contains(entity) && !created.Contains(entity))
+        if (terminal.Count != 0 && terminal.Contains(entity) && !created.Contains(entity))
         {
             throw new InvalidOperationException(
                 $"Operation targets released entity {entity}.");
@@ -341,23 +444,30 @@ public sealed class FrameDelta
     /// <c>Id == -1</c> and <c>Version</c> within <see cref="MaxPlaceholderSeq"/>.
     /// Real entities must have <c>Id >= 0</c>. Rejects <c>Id &lt; -1</c>.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void ValidateEntityShape(Entity entity)
     {
+        var valid = entity.Id >= 0
+            ? entity.Version > 0
+            : entity.Id == -1 && (uint)entity.Version <= MaxPlaceholderSeq;
+        if (!valid)
+            ThrowInvalidEntityShape(entity);
+    }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowInvalidEntityShape(Entity entity)
+    {
         if (entity.Id == -1)
-        {
-            if ((uint)entity.Version > MaxPlaceholderSeq)
-                throw new InvalidOperationException(
-                    $"Placeholder entity seq={entity.Version} exceeds max ({MaxPlaceholderSeq}).");
-            return;
-        }
+            throw new InvalidOperationException(
+                $"Placeholder entity seq={entity.Version} exceeds max ({MaxPlaceholderSeq}).");
 
         if (entity.Id < -1)
             throw new InvalidOperationException(
                 $"Invalid entity id {entity.Id}: only -1 (placeholder) and >= 0 are valid.");
 
-        if (entity.Version <= 0)
-            throw new InvalidOperationException(
-                $"Invalid real entity version {entity.Version}: versions must be positive.");
+        throw new InvalidOperationException(
+            $"Invalid real entity version {entity.Version}: versions must be positive.");
     }
 
     private static void ValidateCreatePayload(
@@ -368,11 +478,27 @@ public sealed class FrameDelta
         var compCount = decoder.ReadVarint();
         if (compCount == 0) return;
 
-        var seenTypes = new HashSet<int>();
+        // Up to 32 components: duplicate check by linear scan of a stack
+        // buffer. Larger (rare or hostile) counts keep a set so the check
+        // stays linear in the component count.
+        const int MaxStackTypes = 32;
+        Span<int> stackTypes = stackalloc int[MaxStackTypes];
+        var seenTypes = compCount > MaxStackTypes ? new HashSet<int>() : null;
         for (var i = 0; i < compCount; i++)
         {
             var typeId = decoder.ReadVarint();
-            if (!seenTypes.Add(typeId))
+            bool duplicate;
+            if (seenTypes is null)
+            {
+                duplicate = stackTypes[..i].Contains(typeId);
+                stackTypes[i] = typeId;
+            }
+            else
+            {
+                duplicate = !seenTypes.Add(typeId);
+            }
+
+            if (duplicate)
                 throw new InvalidOperationException(
                     $"Duplicate component type id {typeId} in Create op.");
 
@@ -381,18 +507,6 @@ public sealed class FrameDelta
             var data = decoder.ReadBytes(dataSize);
             ValidateEmbeddedPlaceholders(new ComponentType(typeId), data, reserved, terminal);
         }
-    }
-
-    private static void ValidateComponentData(
-        ref OpDecoder decoder,
-        HashSet<Entity> reserved,
-        HashSet<Entity> terminal)
-    {
-        var typeId = decoder.ReadVarint();
-        var dataSize = decoder.ReadVarint();
-        ValidateComponentSize(typeId, dataSize);
-        var data = decoder.ReadBytes(dataSize);
-        ValidateEmbeddedPlaceholders(new ComponentType(typeId), data, reserved, terminal);
     }
 
     private static void ValidateEmbeddedPlaceholders(
@@ -423,16 +537,25 @@ public sealed class FrameDelta
             throw new InvalidOperationException($"Unknown component type id {typeId}.");
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void ValidateComponentSize(int typeId, int dataSize)
     {
-        var compType = new ComponentType(typeId);
-        if (!ComponentRegistry.Shared.TryGetType(compType, out var clrType))
+        if (!ComponentSizeCache.TryGetSize(new ComponentType(typeId), out var expected) || dataSize != expected)
+            ThrowComponentSizeMismatch(typeId, dataSize, expected);
+    }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowComponentSizeMismatch(int typeId, int dataSize, int expected)
+    {
+        // expected is 0 when the id is not registered (every size is at least 1).
+        // Reuse the caller's lookup: a second one could see a type registered in
+        // between and report a contradictory size.
+        if (expected == 0)
             throw new InvalidOperationException($"Unknown component type id {typeId}.");
 
-        var expected = ComponentSizeCache.GetSize(clrType);
-        if (dataSize != expected)
-            throw new InvalidOperationException(
-                $"Component type id {typeId} has size {expected} bytes, but delta declares {dataSize} bytes.");
+        throw new InvalidOperationException(
+            $"Component type id {typeId} has size {expected} bytes, but delta declares {dataSize} bytes.");
     }
 
     // ── Writer API (used by CommandStream) ─────────────────────────────
@@ -500,6 +623,7 @@ public sealed class FrameDelta
     private static int GetRemoveOperationWireSize(Entity entity, ComponentType componentType) =>
         1 + GetEntityWireSize(entity) + VarintSize(componentType.Value);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static long GetComponentDataOperationWireSize(
         Entity entity, ComponentType componentType, int dataSize) =>
         1L + GetEntityWireSize(entity) + VarintSize(componentType.Value) +
@@ -527,8 +651,18 @@ public sealed class FrameDelta
     // and payloads are copied through spans, so a sizing mistake throws instead
     // of writing past the buffer.
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int BeginOperation(long operationBytes)
     {
+        // Fast path: the operation fits in the current buffer and the frame
+        // budget. Anything else (growth, a budget or op-count violation) goes
+        // through EnsureOperationCapacity, which grows or throws.
+        var length = _length;
+        if (_opCount < MaxOpsPerFrame &&
+            (ulong)operationBytes <= (ulong)(uint)(_buffer.Length - length) &&
+            operationBytes <= MaxFrameBytes - length)
+            return length;
+
         EnsureOperationCapacity(operationBytes);
         return _length;
     }
@@ -556,6 +690,12 @@ public sealed class FrameDelta
 
     internal void AddDestroy(Entity e) => AddEntityOperation(DeltaOpKind.Destroy, e);
 
+    // The entity, Create and Remove writers are one out-of-line call per
+    // operation with the budget check and varint writes inlined inside. If a
+    // caller inlined several whole writers it would exhaust its inlining
+    // budget, and the varint writes would become calls that keep the cursor
+    // in memory.
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private void AddEntityOperation(DeltaOpKind kind, Entity e)
     {
         var pos = BeginOperation(GetEntityOperationWireSize(e));
@@ -564,6 +704,7 @@ public sealed class FrameDelta
         EndOperation(pos);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     internal void AddCreate(Entity e, ReadOnlySpan<RawComponentValue> components)
     {
         var pos = BeginOperation(GetCreateOperationWireSize(e, components));
@@ -583,6 +724,7 @@ public sealed class FrameDelta
         EndOperation(pos);
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     internal void AddRemove(Entity e, ComponentType t)
     {
         var pos = BeginOperation(GetRemoveOperationWireSize(e, t));
@@ -592,13 +734,13 @@ public sealed class FrameDelta
         EndOperation(pos);
     }
 
-    internal void AddAdd(Entity e, ComponentType t, ReadOnlySpan<byte> data)
-        => AddComponentData(DeltaOpKind.Add, e, t, data);
-
-    internal void AddSet(Entity e, ComponentType t, ReadOnlySpan<byte> data)
-        => AddComponentData(DeltaOpKind.Set, e, t, data);
-
-    private void AddComponentData(DeltaOpKind kind, Entity e, ComponentType t, ReadOnlySpan<byte> data)
+    /// <summary>
+    /// Writes an Add or Set operation. Inlined into the typed component store
+    /// writer, where the payload size is a constant: the size varint folds and
+    /// the payload copy becomes a fixed-size move.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void AddComponentData(DeltaOpKind kind, Entity e, ComponentType t, ReadOnlySpan<byte> data)
     {
         var pos = BeginOperation(GetComponentDataOperationWireSize(e, t, data.Length));
         _buffer[pos++] = (byte)kind;
@@ -622,6 +764,13 @@ public sealed class FrameDelta
     /// </summary>
     internal struct OpDecoder
     {
+        // Hot reads keep the cursor in a local and write _pos back once. A
+        // varint of up to four bytes (any value below 2^28) decodes without a
+        // loop when five bytes remain; anything else, and every malformed
+        // input, goes through ReadVarintSlow, which re-reads from the start
+        // with the full checks. Throws live in helpers so the hot methods stay
+        // small enough to inline. Indexing stays bounds-checked: _end never
+        // exceeds _buffer.Length.
         private readonly byte[] _buffer;
         private readonly int _end;
         private int _pos;
@@ -640,27 +789,26 @@ public sealed class FrameDelta
             Entity = default;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool MoveNext()
         {
-            if (_pos >= _end) return false;
+            var pos = _pos;
+            if (pos >= _end) return false;
             if (++_opCount > MaxOpsPerFrame)
-                throw new InvalidOperationException(OpsViolation());
-            var opByte = _buffer[_pos++];
+                ThrowOpsViolation();
+            var opByte = _buffer[pos];
             // Reject unknown op kinds loudly. For lockstep/multiplayer, a peer
             // that silently skips an op it does not understand will desync.
             // Failing fast surfaces version mismatches at the first unknown op
             // instead of producing a subtly corrupted world.
-            if (opByte is 0x04 or 0x05)
-                throw new InvalidOperationException(
-                    $"FrameDelta hierarchy op kind 0x{opByte:X2} at offset {_pos - 1} is no longer supported; built-in hierarchy support was removed.");
-            if (opByte < 0x01 || opByte > 0x09)
-                throw new InvalidOperationException(
-                    $"Unknown FrameDelta op kind 0x{opByte:X2} at offset {_pos - 1}. " +
-                    "This typically indicates a version mismatch between the delta producer and consumer.");
+            if ((uint)(opByte - 1) > 8u || opByte is 0x04 or 0x05)
+                ThrowInvalidOpKind(opByte, pos);
+            pos++;
+            var rawId = ReadVarintAt(ref pos);
+            var version = ReadVarintAt(ref pos);
+            _pos = pos;
             Kind = (DeltaOpKind)opByte;
-            var id = DecodeEntityId((uint)ReadVarint());
-            var ver = ReadVarint();
-            Entity = new Entity(id, ver);
+            Entity = new Entity(DecodeEntityId((uint)rawId), version);
             return true;
         }
 
@@ -671,19 +819,53 @@ public sealed class FrameDelta
         /// encodes a value above int.MaxValue). Every count, size and length
         /// the decoder reads therefore needs no separate negative check.
         /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public int ReadVarint()
         {
+            var pos = _pos;
+            var value = ReadVarintAt(ref pos);
+            _pos = pos;
+            return value;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private readonly int ReadVarintAt(ref int pos)
+        {
             var buf = _buffer;
-            var end = _end;
-            var startPos = _pos;
+            if (_end - pos >= 5)
+            {
+                int b = buf[pos];
+                if (b < 0x80) { pos += 1; return b; }
+                var result = b & 0x7F;
+                b = buf[pos + 1];
+                result |= (b & 0x7F) << 7;
+                if (b < 0x80) { pos += 2; return result; }
+                b = buf[pos + 2];
+                result |= (b & 0x7F) << 14;
+                if (b < 0x80) { pos += 3; return result; }
+                b = buf[pos + 3];
+                result |= (b & 0x7F) << 21;
+                if (b < 0x80) { pos += 4; return result; }
+            }
+            // The slow path takes pos by value and returns the value and the
+            // new position packed together, so the caller's cursor is never
+            // address-taken and stays in a register.
+            var packed = ReadVarintSlow(buf, _end, pos);
+            pos = (int)(packed >> 32);
+            return (int)(uint)packed;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static ulong ReadVarintSlow(byte[] buf, int end, int pos)
+        {
+            var startPos = pos;
             int result = 0;
             int shift = 0;
             for (var i = 0; i < 5; i++)
             {
-                if (_pos >= end)
-                    throw new InvalidOperationException(
-                        $"Truncated FrameDelta: varint extends past end of buffer at offset {startPos}.");
-                var b = buf[_pos++];
+                if (pos >= end)
+                    ThrowTruncatedVarint(startPos);
+                var b = buf[pos++];
                 result |= (b & 0x7F) << shift;
                 if ((b & 0x80) == 0)
                 {
@@ -692,56 +874,51 @@ public sealed class FrameDelta
                     // which would cause downstream IndexOutOfRangeException or
                     // corruption when used as an array index. Reject early.
                     if (result < 0)
-                        throw new InvalidOperationException(
-                            $"Malformed FrameDelta: varint at offset {startPos} encodes a " +
-                            $"value that exceeds int.MaxValue (decoded as {result}).");
-                    return result;
+                        ThrowVarintAboveIntMax(startPos, result);
+                    return ((ulong)(uint)pos << 32) | (uint)result;
                 }
                 shift += 7;
             }
             // 5 bytes consumed but continuation bit still set: the producer is
             // encoding a value wider than 32 bits, or the stream is corrupt.
-            throw new InvalidOperationException(
-                $"Malformed FrameDelta: varint exceeds 32-bit range at offset {startPos}.");
+            ThrowVarintTooWide(startPos);
+            return 0;
         }
 
         /// <summary>
         /// Reads the component type for Add/Set/Remove operations.
         /// </summary>
-        public ComponentType ReadComponentType()
-        {
-            return new ComponentType(ReadVarint());
-        }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ComponentType ReadComponentType() => new(ReadVarint());
 
         /// <summary>
         /// Reads length bytes from the buffer without a length prefix.
         /// Callers pass a <see cref="ReadVarint"/> result; any length beyond the
         /// remaining bytes (a negative one included) throws as truncated.
         /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public ReadOnlySpan<byte> ReadBytes(int length)
         {
             if (length == 0) return ReadOnlySpan<byte>.Empty;
-            if ((uint)length > (uint)(_end - _pos))
-                throw new InvalidOperationException(
-                    $"Truncated FrameDelta: insufficient data bytes at offset {_pos} " +
-                    $"(need {length} bytes, {_end - _pos} remaining).");
-            var span = new ReadOnlySpan<byte>(_buffer, _pos, length);
-            _pos += length;
-            return span;
+            var pos = _pos;
+            if ((uint)length > (uint)(_end - pos))
+                ThrowTruncatedData(pos, length, _end - pos);
+            _pos = pos + length;
+            return new ReadOnlySpan<byte>(_buffer, pos, length);
         }
 
         /// <summary>
         /// Skips over the data payload for the current Add/Set operation.
         /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void SkipData()
         {
-            ReadVarint(); // ComponentType
-            var size = ReadVarint();
-            if ((uint)size > (uint)(_end - _pos))
-                throw new InvalidOperationException(
-                    $"Truncated FrameDelta in SkipData at offset {_pos} " +
-                    $"(need {size} bytes, {_end - _pos} remaining).");
-            _pos += size;
+            var pos = _pos;
+            ReadVarintAt(ref pos); // ComponentType
+            var size = ReadVarintAt(ref pos);
+            if ((uint)size > (uint)(_end - pos))
+                ThrowTruncatedSkip("SkipData", pos, size, _end - pos);
+            _pos = pos + size;
         }
 
         /// <summary>
@@ -749,20 +926,91 @@ public sealed class FrameDelta
         /// </summary>
         public void SkipCreatePayload()
         {
-            var count = ReadVarint();
+            var pos = _pos;
+            var count = ReadVarintAt(ref pos);
             for (var i = 0; i < count; i++)
             {
-                ReadVarint(); // type
-                var size = ReadVarint();
-                if ((uint)size > (uint)(_end - _pos))
-                    throw new InvalidOperationException(
-                        $"Truncated FrameDelta in SkipCreatePayload at offset {_pos} " +
-                        $"(need {size} bytes, {_end - _pos} remaining).");
-                _pos += size;
+                ReadVarintAt(ref pos); // type
+                var size = ReadVarintAt(ref pos);
+                if ((uint)size > (uint)(_end - pos))
+                {
+                    _pos = pos;
+                    ThrowTruncatedSkip("SkipCreatePayload", pos, size, _end - pos);
+                }
+                pos += size;
             }
+            _pos = pos;
         }
 
-        public int CurrentPosition => _pos;
+        /// <summary>
+        /// Reads a Create op's component entries in one pass: each type, data
+        /// size and data offset, leaving the cursor after the payload. Same
+        /// checks and messages as <see cref="ReadComponentType"/>,
+        /// <see cref="ReadVarint"/> and <see cref="ReadBytes"/> in sequence.
+        /// </summary>
+        public void ReadCreateComponents(Span<ComponentType> types, Span<int> sizes, Span<int> offsets)
+        {
+            var pos = _pos;
+            for (var i = 0; i < types.Length; i++)
+            {
+                types[i] = new ComponentType(ReadVarintAt(ref pos));
+                var size = ReadVarintAt(ref pos);
+                if ((uint)size > (uint)(_end - pos))
+                    ThrowTruncatedData(pos, size, _end - pos);
+                sizes[i] = size;
+                offsets[i] = pos;
+                pos += size;
+            }
+            _pos = pos;
+        }
+
+        public readonly int CurrentPosition => _pos;
+
+        /// <summary>End of the delta's bytes (exclusive).</summary>
+        public readonly int End => _end;
+
+        [DoesNotReturn]
+        private static void ThrowOpsViolation() =>
+            throw new InvalidOperationException(OpsViolation());
+
+        [DoesNotReturn]
+        private static void ThrowInvalidOpKind(byte opByte, int offset)
+        {
+            if (opByte is 0x04 or 0x05)
+                throw new InvalidOperationException(
+                    $"FrameDelta hierarchy op kind 0x{opByte:X2} at offset {offset} is no longer supported; built-in hierarchy support was removed.");
+            throw new InvalidOperationException(
+                $"Unknown FrameDelta op kind 0x{opByte:X2} at offset {offset}. " +
+                "This typically indicates a version mismatch between the delta producer and consumer.");
+        }
+
+        [DoesNotReturn]
+        private static void ThrowTruncatedVarint(int startPos) =>
+            throw new InvalidOperationException(
+                $"Truncated FrameDelta: varint extends past end of buffer at offset {startPos}.");
+
+        [DoesNotReturn]
+        private static void ThrowVarintAboveIntMax(int startPos, int decoded) =>
+            throw new InvalidOperationException(
+                $"Malformed FrameDelta: varint at offset {startPos} encodes a " +
+                $"value that exceeds int.MaxValue (decoded as {decoded}).");
+
+        [DoesNotReturn]
+        private static void ThrowVarintTooWide(int startPos) =>
+            throw new InvalidOperationException(
+                $"Malformed FrameDelta: varint exceeds 32-bit range at offset {startPos}.");
+
+        [DoesNotReturn]
+        private static void ThrowTruncatedData(int offset, int need, int remaining) =>
+            throw new InvalidOperationException(
+                $"Truncated FrameDelta: insufficient data bytes at offset {offset} " +
+                $"(need {need} bytes, {remaining} remaining).");
+
+        [DoesNotReturn]
+        private static void ThrowTruncatedSkip(string method, int offset, int need, int remaining) =>
+            throw new InvalidOperationException(
+                $"Truncated FrameDelta in {method} at offset {offset} " +
+                $"(need {need} bytes, {remaining} remaining).");
     }
 
     // ── Varint helpers ─────────────────────────────────────────────────
@@ -783,16 +1031,49 @@ public sealed class FrameDelta
 
     /// <summary>
     /// Writes a LEB128 varint into this instance's buffer at pos and advances pos.
+    /// Values below 2^21 are written inline; wider ones go through a helper
+    /// that takes pos by value, so the caller's cursor is never address-taken
+    /// and stays in a register.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void WriteVarintAt(ref int pos, int value)
     {
         var buf = _buffer;
-        while (value >= 0x80 || value < 0)
+        var v = (uint)value;
+        if (v < 0x80)
         {
-            buf[pos++] = (byte)((uint)value | 0x80);
-            value = (int)((uint)value >> 7);
+            buf[pos] = (byte)v;
+            pos += 1;
+        }
+        else if (v < 0x4000)
+        {
+            buf[pos] = (byte)(v | 0x80);
+            buf[pos + 1] = (byte)(v >> 7);
+            pos += 2;
+        }
+        else if (v < 0x200000)
+        {
+            buf[pos] = (byte)(v | 0x80);
+            buf[pos + 1] = (byte)((v >> 7) | 0x80);
+            buf[pos + 2] = (byte)(v >> 14);
+            pos += 3;
+        }
+        else
+        {
+            pos = WriteVarintSlow(buf, pos, v);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int WriteVarintSlow(byte[] buf, int pos, uint value)
+    {
+        while (value >= 0x80)
+        {
+            buf[pos++] = (byte)(value | 0x80);
+            value >>= 7;
         }
         buf[pos++] = (byte)value;
+        return pos;
     }
 }
 

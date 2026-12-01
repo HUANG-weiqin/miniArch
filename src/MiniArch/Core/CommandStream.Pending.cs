@@ -395,7 +395,16 @@ public sealed partial class CommandStream
         // placeholder ref (per-type static verdict; probe never throws). The
         // consume-time scan rejects flagged frames before any mutation.
         FlagFrameIfMayContainPlaceholder(component);
+        WriteBatchComponent(batchIdx, component);
+    }
 
+    /// <summary>
+    /// Sets the batch's value for <typeparamref name="T"/>: overwrites the
+    /// type's node in place (last write wins) or appends a new one.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void WriteBatchComponent<T>(int batchIdx, in T component) where T : unmanaged
+    {
         var type = CommandTypeInfo<T>.Type;
         var node = FindBatchComponent(batchIdx, type);
         if (node >= 0)

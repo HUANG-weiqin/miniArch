@@ -2,7 +2,7 @@
 title: Command Stream Runtime
 module: MiniArch.Core CommandStream
 description: CommandStream 的三段帧状态（pending 链录制时折叠 / typed store / destroy）、consume-time 校验、Submit/Snapshot/Replay 确定性、写出期预算与回滚时间线契约
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 # Command Stream Runtime
 
@@ -85,7 +85,7 @@ pending/foreign placeholder 的 `IsPlaceholder` 仍在 record 阶段用于本地
 未知/已取消占位符引用（`Entity(-1, seq)`）、非法显式 entity shape 与真正不可解析布局（例如 Entity-bearing `LayoutKind.Auto`）**绝不落库/落 wire**——这是 lockstep 分叉防线（源端静默应用/发出 → 副本 Replay/`FrameDelta.Validate()` 拒绝），不是组件存在性等语义校验。Nested Entity 本身合法，必须由 source 与 Replay 使用同一完整 offsets 合同发现并解析：
 
 - **record 期泛型静态探测**：`FieldKinds<T>`（`static readonly bool HasEntityFields` + `static readonly int[] Offsets` + 静态 ctor，ctor 永不抛——布局失败保守置 `HasEntityFields=true`，由扫描器抛）；无 Entity 字段类型每值 1 次 static 读 + 1 分支。探测点 = `WritePendingComponent<T>`（batch 写前）+ `CommandStream.Add/Set<T>` 的 store 分支。
-- **Clone raw 导入探测（非泛型）**：Clone 从 World/raw archetype 复制字节时无泛型类型可用，走 `FlagFrameIfMayContainPlaceholder(ComponentType, ReadOnlySpan<byte>)`：`GetOffsets` 返回完整 nested/InlineArray offsets，仅在实际 Entity 字段为 placeholder 时置 flag（值探测）；真正布局失败（例如 Entity-bearing `LayoutKind.Auto`）保守置 flag但 Clone 期不抛（布局错误由 consume 扫描器在原有时机抛）；flag 已为 1 直接返回。探测点是 `CloneMaterializedComponents` merger 的**最终有效 values**，而不是可能被 store overlay 覆盖/移除的旧 World 值。`CopyComponentsFromBatch`（pending source clone）的字节源均由已探测的提交路径产生，无需重复探测。
+- **Clone raw 导入探测（非泛型）**：Clone 从 World/raw archetype 复制字节时无泛型类型可用，走 `FlagFrameIfMayContainPlaceholder(ComponentType, ReadOnlySpan<byte>)`：`GetOffsets` 返回完整 nested/InlineArray offsets，仅在实际 Entity 字段为 placeholder 时置 flag（值探测）；真正布局失败（例如 Entity-bearing `LayoutKind.Auto`）保守置 flag但 Clone 期不抛（布局错误由 consume 扫描器在原有时机抛）；flag 已为 1 直接返回。探测点是 `CloneMaterializedComponents` 叠加 store overlay（`OverlayEntityEntries`）之后 clone 链上的**最终有效 values**，而不是可能被 overlay 覆盖/移除的旧 World 值（2026-12-01 起不再有 `ComponentMerger`，overlay 直接写链）。`CopyComponentsFromBatch`（pending source clone）的字节源均由已探测的提交路径产生，无需重复探测。
 - **显式 endpoint 探测**：Destroy 的非法 shape 置同一 flag；普通 `Entity` 组件引用仍走现有 resolver。合法 real 只做可内联 `Entity.IsValid` 分支，flag 已置位后不重复写入。
 - **帧级 flag**：`_mayNeedEntityReferencePreflight` 是单线程录制状态中的单调 `bool`，由 record 路径置位、`ResetFrame` 复位。
 - **consume 扫描器**：Submit/Snapshot/SnapshotInto 在 reserve/free-list/materialize/emit **前**调 `PreflightEntityReferences()`——首行读 flag，`false` 直接 return；`true` 时扫描有效的显式目标与 component refs/layout。batch 扫描（`RejectBatchEmbeddedPlaceholders`）与 `ResolveDeferredCreates` 同形：直接遍历每个未取消 batch 的组件链（链上即最终值）→ `GetOffsets` → `RejectEmbeddedPlaceholders`；per-stream 的 `_scanFieldKind` 字节判定缓存已删除（重复了 `EntityFieldResolver` 的全局缓存）。store 侧 lazy-offsets；deferred-aware：同帧合法 placeholder 放行。`GetOffsets` 返回完整 nested/InlineArray offsets；只有 Entity-bearing Auto 或真正无法解析的布局失败。**原子拒绝**：失败不消耗 id/version（v1 保留）、不会发出本地 `FrameDelta.Validate()` 拒绝的 wire。
@@ -255,6 +255,84 @@ existing-set-multi 的 5 轮差异不显著（Mann-Whitney U=8，n=5/5 的临界
 
 Replay 仍比 Submit 慢 3.4–4.7 倍，这是第二步（Replay 复用 Submit 的批量 apply）的依据，见 `kb-design-rationale.md` §4。
 
+### 2026-11-30 接收路径分段测量（第二轮简化之后）
+
+**结论**：Replay 慢的大头是**解码**，不是 apply。10k Set 帧 Replay 208 µs，其中光解码扫描就约 130 µs（13 ns/op），apply 约 78 µs，而 Submit 的 apply 是 26 µs。`FrameDelta.Validate` 比 Replay 还慢（Set 帧 504 µs），创建帧每次还分配约 958 KB。Set 行位置缓存值得保留：关掉后 existing-set 的 Submit 从 31 µs 变成 48 µs（+55%），existing-set-multi 从 65.5 µs 变成 74 µs（+13%）。
+
+方法：一次性 lab（未入库）。real-id stream 加一个初始状态相同的镜像 World，同一个 `FrameDelta` 每帧复用，每段单独计时：record、`SnapshotInto`、`Submit`、`Deserialize`（拷贝 + 解码扫描）、`Validate`、镜像 `Replay`。Release，9 轮×200 帧取中位数，最后核对两个 World 的 CanonicalChecksum 一致。缓存对照是临时用环境变量让 `CanReuseSetLocationCache()` 返回 false，同一二进制交错 4 轮，测完已还原源码。
+
+| µs/帧 | 10k existing Set | 2k Create×4 组件 | 10k Add/Remove 交替 |
+|---|---:|---:|---:|
+| record | 41 | 83 | 45 |
+| `SnapshotInto` | 79 | 162 | 73 |
+| `Submit` | 26.5 | 58 | 260 |
+| `Deserialize`（拷贝 + 解码扫描） | 143 | 92 | 128 |
+| `Validate` | 504 | 544（分配约 958 KB） | 404 |
+| 镜像 `Replay` | 208 | 228 | 381 |
+
+结构性操作（Add/Remove 迁移行）的帧里，World 侧搬行成本占主导，Replay 只比 Submit 慢 1.47 倍；纯 Set 帧慢 7.9 倍，创建帧慢 3.9 倍。改进候选与约束见 `kb-design-rationale.md` §4。
+
+### 2026-12-01 解码器 / 编码器 / Validate / Clone 重写之后
+
+**结论**：解码扫描快约 3.5 倍，`Validate` 快 3–5.5 倍且稳态 0 B，Replay 耗时降 16–44%，`SnapshotInto` 持平略快。当时剩下的大头是 Replay 的逐 op apply（10k Set 帧 Replay 约 110 µs，Submit 约 26.5 µs）；同日随后的 ReplayCore 重排把它再降一半多，见下一段。wire 字节、异常类型和消息都不变：byte oracle 4800 帧 0 差异。
+
+方法：同 11-30 的一次性分段 lab，新旧两个二进制（main 与工作树）交错跑，`SKIPVALIDATE` 环境变量单独量 Replay。Release，µs/帧，main → 新：
+
+| µs/帧 | 10k existing Set | 2k Create×4 组件 | 10k Add/Remove 交替 |
+|---|---:|---:|---:|
+| `Deserialize`（拷贝 + 解码扫描） | 142 → 40 | 92 → 26 | 129 → 37 |
+| `Validate` | 482 → 87 | 508 → 168（958 KB → 0 B） | 392 → 97 |
+| 镜像 `Replay` | ~195 → ~110 | ~224 → ~175 | ~360 → ~288 |
+| `SnapshotInto` | 76.5 → 73.5 | 147 → 147.6 | 70 → 71 |
+
+Create×2 组件 Replay 175 → 135，Create×6 组件 268 → 224。Hero 门禁与 main 交错各跑 3 轮，持平：Movement 中位数 2479 vs 2481，Attack 中位数 1411 vs 1411 rounds/s。
+
+改了什么：
+
+- **解码器**（`FrameDelta.OpDecoder`）：游标用局部 `pos`；varint 在剩余 ≥5 字节时走展开的 ≤4 字节快路径，否则进 `static ReadVarintSlow(buf, end, pos)`，按值收 `pos`、把新 `pos` 和值打包成 `ulong` 返回；所有 throw 移到 helper，消息逐字保留。`Deserialize` 的计数扫描移出 `try`（`CountOperations`）。
+- **编码器**：`BeginOperation` 与 `WriteVarintAt` 有内联快路径。Add/Set 合并为一个 `AddComponentData(kind, ...)`，Remove、Entity 类 op、Create 的写入器标 `NoInlining`，让 typed `EmitToDelta<T>` 只有一个内联点（原因见坑点）。
+- **Validate**：4 个 `HashSet<Entity>` 改为 `[ThreadStatic]` 租借（超过 16k 条目就丢弃不缓存）。Add/Set/Remove 热路径内联，只有实体有生命周期状态或是 placeholder 时才查集合。组件大小查 `ComponentSizeCache.TryGetSize(id)` 的按 id 数组。Create 的组件去重 ≤32 个用 `stackalloc` 线性查。
+- **Clone**：删除 `ComponentMerger`，改为先把 archetype 组件拷进 clone 的 pending 链，再让每个 store 的 `OverlayEntityEntries` 把本帧对 source 的 Add/Set/Remove 直接叠到链上，最后对整条链做一次 placeholder 标记。不再租池数组，也不再用 try/finally。
+
+试过但没收益、已还原的：
+
+- `MoveNext` 不内联。
+- `ReplayCreateOpCore` 里拷一份局部 decoder（变慢）。
+- varint 只内联 1 字节（变慢）。
+- 拆分 pooled create 路径（变慢）。
+- Replay 对连续 Set run 缓存列查找（110.6 / 149.1 / 103.7 vs 109.3 / 108.7 / 107.3 µs，无收益）。**被下一段推翻**：当时瓶颈是栈上的 decoder，掩盖了它；循环重排后同一缓存快 15%。
+
+### 2026-12-01 ReplayCore 重排（同日续）
+
+**结论**：Replay 比 main 快 53–60%（Add/Remove 帧 13%），Set 帧与 Submit 的差距从约 7 倍缩到约 3 倍。剩下的主要是解码本身（10k Set 帧纯解码扫描约 40 µs），由 wire 格式决定。两遍式批量 Replay（先解码成 run 再批量施加）估计最多再省约 10%，还会把解码错误提前到任何施加之前、改变部分施加点，不做。同时修了一个早已存在的越界读（`kb-code-review-findings.md` “2026-12-01 Replay 组件拷贝读过 delta 末尾”）。
+
+方法：同上的分段 lab，`SKIPVALIDATE`，每个场景单独一个进程（Dynamic PGO 会按先到的场景塑形 `ReplayCore`，多场景同进程会互相污染），与 main 交错 5 轮。本机有周期性噪声尖峰，取中位数并参考最小值。µs/帧，main → 新：
+
+| 镜像 `Replay` | main | 新 | Submit（新） |
+|---|---:|---:|---:|
+| 10k existing Set | ~190 | ~75–86 | 25.5 |
+| 2k Create×2 组件 | ~175 | ~80 | — |
+| 2k Create×4 组件 | ~213 | ~96 | 55 |
+| 2k Create×6 组件 | 258 | 121 | 78 |
+| 10k Add/Remove 交替 | 344 | 299 | ~250 |
+
+Submit 的创建帧也略快（Create×4 62.6 → 55.1，Create×6 82.7 → 78.1），因为它和 Replay 共用 `WriteComponentRaw`。
+
+改了什么：
+
+- **热循环**：只有 Set、Add 在循环里解码，Create 拿 decoder 的拷贝去不内联的 `ReplayCreateOpResolved`，Reserve/Release/Remove/Destroy 进不内联的 `ReplayEntityOp(kind, entity, comp, mapLen)`，返回新的 `mapLen`。placeholder 解析对 Reserve 以外的所有 kind 提到循环顶部（原来每个分支也是先解析）。placeholder map 数组在 replay 期间就放在 `_replayPlaceholderMap` 字段里，`_replayMapCount` 仍只在成功结束时发布。原来的 `ReplayCore` 在 Tier1 内联了 117 个方法（约 10 KB、936 字节栈帧），把 decoder 以 `ref` 传给 Create helper 又让 decoder 全部字段留在栈上，每个 op 都在存储转发链上等待。
+- **Set**：整次 replay 缓存 `(原型, 组件类型) → 列、元素大小、是否含 Entity 字段`，原地写入；`ApplyRawSet` 删除。
+- **Add**：`ApplyRawAdd` 标 `NoInlining`（原因见坑点）。
+- **Create**：`OpDecoder.ReadCreateComponents` 用局部游标一次解完组件头；wire 类型列表等于上一个 Create 原型的 signature 时直接复用该原型，列号就是序号（`_lastReplayCreateArchetype`）。
+- **共用**：`Archetype.WriteComponentRaw` 改用已有的 `CopySmall`（1/2/4/8/12/16 字节一两条 mov，其余 `CopyBlock`），去掉每个组件一次的 memcpy helper 调用；`TryRemoveFromFreeList` 先查尾部（real-id Reserve 几乎总在尾部）。
+
+试过但没收益、已还原的：
+
+- Create 暂存区改定长 `stackalloc` + `[SkipLocalsInit]`：持平。
+- 用 `Span.SequenceEqual` 一次比较 Create 的声明尺寸与列尺寸，代替逐组件越界检查：短 span 的调用开销更大（create6 121 → 126）。逐组件检查在 create6 上约 5%，为内存安全接受。
+
+验证：byte oracle 4800 帧 0 差异；Release 1063 + 2、Debug 1076 测试通过；soak、lockstep soak（含 determinism）、BulletLockstep slice 2–9 通过；对抗审阅 4 个维度 0 条发现；Hero 门禁与 main 交错 3 轮，Movement 中位数 2523 vs 2409、Attack 1419 vs 1404 rounds/s，无回退。
+
 ## 认知模型
 
 把 CommandStream 看成“append-only intent + 单次消费裁决”，不是 World 的事务镜像：
@@ -280,6 +358,13 @@ Replay 仍比 Submit 慢 3.4–4.7 倍，这是第二步（Replay 复用 Submit 
 - 不能跨结构变更复用 preflight row、column index、ChunkView 或裸 span。
 - strict Add/Set/Remove 契约不能为吞吐放松；Remove 缺失保持幂等 no-op。
 - `CommandStream` 不支持并发调用；并行计算必须在调用方完成同步后再录制。
+- **`FrameDelta` 热路径的 JIT 陷阱（2026-12-01 实测）**。改编解码器前先用 `DOTNET_JitDisasm` 看汇编，不要只看源码：
+  - 把 `ref int pos` 传给不内联的方法会让 `pos` 地址暴露：整个循环都在栈上读写它，Create Replay 因此慢了 4–9%。慢路径要按值收 `pos`，再返回新 `pos`（或打包成 `ulong`）。
+  - `AggressiveInlining` 不是保证：调用方的内联预算用完后，后面的 helper 照样变成 call。typed `EmitToDelta<T>` 只留 `AddComponentData` 一个内联点，常量 `SizeOf<T>` 才能把 size varint 折叠掉、把 payload memmove 变成一条 mov。把写入器全标 `NoInlining` 同样会丢掉折叠（Set snapshot 76 → 128 µs）。
+  - 解码循环放在 `try` 里会降低寄存器分配质量（`Deserialize` 慢 34%）。循环要移到 `try` 外的 `NoInlining` helper。
+  - 反过来，被调方太小也会出事：一个很小的 handler 会把大方法（`ApplyRawAdd` → `MoveEntity`）整个内联进来，预算用完后 `TryGetLocation`、`GetColumnRef`、`CopySmall` 这些小方法反而变成 call（Add/Remove 帧慢 9%）。让大方法单独编译（`NoInlining`），它内部的小方法才会全部内联。
+  - 循环里的 decoder 不能以 `ref` 传出去，否则整个 decoder 都留在栈上；要传就传拷贝（`var payload = decoder; ...; decoder = payload;`）。
+  - 量 Replay 时每个场景单独一个进程：Dynamic PGO 按先跑到的场景决定 `ReplayCore` 的内联和布局。
 - 自己生成的 local delta 只有在显式 `Replay(delta, resolveSlots: true)` 时解析本 stream 跟踪的 `EntitySlot`；网络反序列化副本没有本地 slot ownership。
 - `FrameDelta.Validate()` 是不可信 wire 的结构预检，不提供 target World rollback。
 - **不要把 real-id delta Replay 回产生它的 World**：producer 仍持有这些 reservation，`EnsureReplayReservation` 会在任何 mutation 前拒绝（2026-11-30 合同反转；旧的"复用 producer reservation"豁免已删）。producer 用 `Submit`（authority 先 `SnapshotInto`/`Snapshot` 再 `Submit`）应用自己的帧；placeholder 流的自我 Replay 不受影响。

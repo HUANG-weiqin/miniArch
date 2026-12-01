@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -49,140 +48,6 @@ public sealed partial class CommandStream
     private const byte KindSet = 1;
     private const byte KindRemove = 2;
 
-    /// <summary>
-    /// Merges component store overlay entries directly into a flat array during Clone.
-    /// <para/>
-    /// Callbacks from <see cref="ComponentStore.ForEachEntityEntry"/> go straight into
-    /// the caller's stackalloc (or pooled) arrays — no lambda closures, no temp lists.
-    /// </summary>
-    private ref struct ComponentMerger
-    {
-        private readonly CommandStream _core;
-        private Span<ComponentType> _types;
-        private Span<int> _offsets;
-        private Span<int> _sizes;
-        private ref int _count;
-        private ComponentType[]? _rentedTypes;
-        private int[]? _rentedOffsets;
-        private int[]? _rentedSizes;
-
-        public ComponentMerger(CommandStream core,
-            Span<ComponentType> types, Span<int> offsets, Span<int> sizes,
-            ref int count)
-        {
-            _core = core;
-            _types = types;
-            _offsets = offsets;
-            _sizes = sizes;
-            _count = ref count;
-            _rentedTypes = null;
-            _rentedOffsets = null;
-            _rentedSizes = null;
-        }
-
-        public readonly Span<ComponentType> Types => _types;
-        public readonly Span<int> Offsets => _offsets;
-        public readonly Span<int> Sizes => _sizes;
-        public readonly int Count => _count;
-
-        /// <summary>Returns any rented arrays back to the pool. Safe to call even if no arrays were rented.</summary>
-        public void ReturnRented()
-        {
-            if (_rentedTypes is not null)
-            {
-                ArrayPool<ComponentType>.Shared.Return(_rentedTypes);
-                _rentedTypes = null;
-            }
-            if (_rentedOffsets is not null)
-            {
-                ArrayPool<int>.Shared.Return(_rentedOffsets);
-                _rentedOffsets = null;
-            }
-            if (_rentedSizes is not null)
-            {
-                ArrayPool<int>.Shared.Return(_rentedSizes);
-                _rentedSizes = null;
-            }
-        }
-
-        /// <summary>
-        /// Merges one overlay entry directly into the typed arrays.
-        /// <c>KindRemove</c> → find and shift-delete from the arrays.
-        /// <c>KindAdd</c> / <c>KindSet</c> → overwrite in place or append.
-        /// </summary>
-        public void Add(ComponentType type, byte kind, ReadOnlySpan<byte> data)
-        {
-            if (kind == KindRemove)
-            {
-                // KindRemove: find type and remove by shifting remaining elements left
-                for (var i = 0; i < _count; i++)
-                {
-                    if (_types[i] == type)
-                    {
-                        var shiftCount = _count - i - 1;
-                        for (var j = 0; j < shiftCount; j++)
-                        {
-                            _types[i + j] = _types[i + j + 1];
-                            _offsets[i + j] = _offsets[i + j + 1];
-                            _sizes[i + j] = _sizes[i + j + 1];
-                        }
-                        _count--;
-                        return;
-                    }
-                }
-                // Type not found → nothing to remove
-                return;
-            }
-
-            // KindAdd / KindSet: ensure capacity for at least one more entry
-            if (_count >= _types.Length)
-                Grow();
-
-            // Reserve batch buffer space and copy data
-            var offset = _core.ReserveBatchBufSpace(data.Length);
-            data.CopyTo(new Span<byte>(_core._batchBuf, offset, data.Length));
-
-            // Find existing type → overwrite; otherwise append
-            for (var i = 0; i < _count; i++)
-            {
-                if (_types[i] == type)
-                {
-                    _offsets[i] = offset;
-                    _sizes[i] = data.Length;
-                    return;
-                }
-            }
-
-            // Append new entry
-            _types[_count] = type;
-            _offsets[_count] = offset;
-            _sizes[_count] = data.Length;
-            _count++;
-        }
-
-        private void Grow()
-        {
-            var newLen = ArrayGrowth.NextLength(_types.Length, _count + 1, 64);
-
-            var newTypes = ArrayPool<ComponentType>.Shared.Rent(newLen);
-            var newOffsets = ArrayPool<int>.Shared.Rent(newLen);
-            var newSizes = ArrayPool<int>.Shared.Rent(newLen);
-
-            _types[.._count].CopyTo(newTypes);
-            _offsets[.._count].CopyTo(newOffsets);
-            _sizes[.._count].CopyTo(newSizes);
-
-            ReturnRented();
-
-            _types = newTypes;
-            _offsets = newOffsets;
-            _sizes = newSizes;
-            _rentedTypes = newTypes;
-            _rentedOffsets = newOffsets;
-            _rentedSizes = newSizes;
-        }
-    }
-
     private abstract class ComponentStore
     {
         public abstract bool HasCommands { get; }
@@ -196,7 +61,7 @@ public sealed partial class CommandStream
         public abstract bool PrepareForConsume(World world, bool buildSetLocationCache);
         public abstract void Clear();
         public abstract void ReplacePlaceholders(ReadOnlySpan<Entity> resolveMap);
-        protected internal abstract void ForEachEntityEntry(Entity entity, ref ComponentMerger merger);
+        public abstract void OverlayEntityEntries(Entity entity, CommandStream stream, int batchIdx);
     }
 
     private struct StoreEntry<T> where T : unmanaged
@@ -703,20 +568,16 @@ public sealed partial class CommandStream
             for (var i = 0; i < _count; i++)
             {
                 ref var entry = ref _entries[i];
-                switch (entry.Kind)
+                if (entry.Kind == KindRemove)
                 {
-                    case KindAdd:
-                        delta.AddAdd(entry.Entity, compType,
-                            MemoryMarshal.AsBytes(new ReadOnlySpan<T>(ref entry.Value)));
-                        break;
-                    case KindSet:
-                        delta.AddSet(entry.Entity, compType,
-                            MemoryMarshal.AsBytes(new ReadOnlySpan<T>(ref entry.Value)));
-                        break;
-                    case KindRemove:
-                        delta.AddRemove(entry.Entity, compType);
-                        break;
+                    delta.AddRemove(entry.Entity, compType);
+                    continue;
                 }
+
+                // One inlined writer for Add and Set keeps this loop within the
+                // JIT's inlining budget.
+                delta.AddComponentData(entry.Kind == KindAdd ? DeltaOpKind.Add : DeltaOpKind.Set,
+                    entry.Entity, compType, MemoryMarshal.AsBytes(new ReadOnlySpan<T>(ref entry.Value)));
             }
         }
 
@@ -780,17 +641,17 @@ public sealed partial class CommandStream
             }
         }
 
-        protected internal override void ForEachEntityEntry(Entity entity, ref ComponentMerger merger)
+        public override void OverlayEntityEntries(Entity entity, CommandStream stream, int batchIdx)
         {
-            var ct = Component<T>.ComponentType;
             for (var i = 0; i < _count; i++)
             {
                 ref var entry = ref _entries[i];
-                if (entry.Entity == entity)
-                {
-                    merger.Add(ct, entry.Kind,
-                        MemoryMarshal.AsBytes(new ReadOnlySpan<T>(ref entry.Value)));
-                }
+                if (entry.Entity != entity)
+                    continue;
+                if (entry.Kind == KindRemove)
+                    stream.RemoveBatchComponent(batchIdx, Component<T>.ComponentType);
+                else
+                    stream.WriteBatchComponent(batchIdx, entry.Value);
             }
         }
     }

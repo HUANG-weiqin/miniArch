@@ -2,7 +2,7 @@
 title: 代码审阅发现
 module: Meta
 description: 审阅前必读的当前风险、已修复真 bug 回归索引与已排除非 bug 猜想；只保留结论和验证入口
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 # 代码审阅发现
 
@@ -52,6 +52,22 @@ updated: 2026-11-30
 CommandStream 的占位符/布局守卫（FieldKinds 探测 + flag 扫描器）修复了 lockstep 分叉路径（P0#1/P0#2），`Validate()` 覆盖仍保留的组件存在性等语义违规；nested Entity 现在由完整递归 offsets 合同支持，零校验 Submit 的存在性违规仍在 apply 期抛（部分应用），且不把 Submit 或 Replay 提升为灾难性异常下的通用事务。
 
 ## 已修复的真 bug 索引
+
+### 2026-12-01 Replay 组件拷贝读过 delta 末尾
+
+由 Replay 重排的设计评审发现，不是这次引入的：HEAD 也有。未经 `Validate` 的 delta 若声明的组件大小小于组件实际大小，Replay 仍按组件实际大小拷贝。最后一个 op 时，拷贝会读过 delta 末尾：复用的缓冲读到旧字节，按长度精确分配的缓冲则读出数组末尾，违反“未校验 Replay 只保证内存安全”的合同。
+
+| 回归测试 | 位置 / witness | 修复边界 |
+|---|---|---|
+| `FrameDeltaAttackSurfaceTests.BUG_replay_set_never_reads_component_bytes_past_the_delta_end` / `BUG_replay_add_never_reads_component_bytes_past_the_delta_end` / `BUG_replay_create_never_reads_component_bytes_past_the_delta_end` | 最后一个 op 声明 Position（8 字节）只有 1 字节，`_length` 之后放 16 个 0xEE 哨兵字节。修复前三条路径都不抛，组件读进哨兵字节 | 每次拷贝前检查组件大小不超过到 delta 末尾的剩余字节，超过就抛 `InvalidOperationException`（“... only N remain in the delta. Call FrameDelta.Validate() before Replay().”）。Set 在缓存的列大小上比较，Add 在 `MoveEntity` 之前检查，Create 逐组件检查（实体已放入原型，属可接受的部分施加）。尺寸不符但仍在 delta 内的旧行为（`Replay_without_validate_accepts_size_mismatch_and_corrupts_data`）不变 |
+
+### 2026-12-01 FrameDelta 解码器 / Validate 重写审阅（提交前修复）
+
+对抗审阅（5 个维度 + 逐条反驳验证）对未提交改动报出 7 条，全部属实、均为低严重度，其中 6 条是文档或死 `using`，已在同一批改动里修掉。唯一的代码问题如下。它只在与类型注册并发时出现，无法确定性复现，所以没有 `BUG_` 测试。
+
+| 回归测试 | 位置 / witness | 修复边界 |
+|---|---|---|
+| 无（竞态，靠走读） | `FrameDelta.ThrowComponentSizeMismatch` 为了选消息又查了一次 `ComponentSizeCache.TryGetSize`。另一线程恰在两次查找之间注册该 id 时，未注册的 type id 会报出“has size 8 bytes, but delta declares 8 bytes”这种自相矛盾的消息，而旧代码报“Unknown component type id”。仍会拒绝该帧，异常类型不变 | 调用方把第一次查到的 `expected` 传进 throw helper（0 表示未注册，组件大小至少 1），决定与消息出自同一次查找 |
 
 ### 2026-11-30 wave 2/3 合并后的最终审阅（有序查询 / placeholder map）
 
@@ -166,7 +182,7 @@ CommandStream 的占位符/布局守卫（FieldKinds 探测 + flag 扫描器）�
 |---|---|---|
 | `BUG_clone_preserves_more_than_32_direct_children`（退役层级测试） | `GetVirtualChildren` 只写固定 32-slot buffer，容量满后静默忽略；包含 33 个直接 child 的合法 source 最终只克隆 32 个，违反 deep-clone 全子树契约 | virtual-child buffer 改为 `ArrayPool` 数组的 ref owner，写满时用既有 `GrowPooled` 扩容；同一数组在各 DFS 节点复用并由唯一 finally 归还 |
 | `BUG_clone_grows_cycle_detection_for_more_than_32_descendants`（退役层级测试） | Clone 的 visited buffer 固定租 32 slots，追加第 33 个 descendant 前不扩容，合法深树会抛 `IndexOutOfRangeException` | 每次 append 前按需增长 visited；cycle 检测、显式 DFS stack 与零稳态 GC 语义保持不变 |
-| `BUG_clone_materialized_source_with_more_than_64_components` | `CloneMaterializedComponents` 在构造会自动扩容的 merger 之前，先把 source archetype 全部 component 写入三组固定 `stackalloc[64]`；合法的第 65 个 component 会抛 `IndexOutOfRangeException` | ≤64 的常见路径继续 stackalloc；更大 archetype 的三组初始 scratch arrays 改从 `ArrayPool` 获取，并在唯一 finally 与 merger 自有增长数组分别归还 |
+| `BUG_clone_materialized_source_with_more_than_64_components` | `CloneMaterializedComponents` 在构造会自动扩容的 merger 之前，先把 source archetype 全部 component 写入三组固定 `stackalloc[64]`；合法的第 65 个 component 会抛 `IndexOutOfRangeException` | ≤64 的常见路径继续 stackalloc；更大 archetype 的三组初始 scratch arrays 改从 `ArrayPool` 获取，并在唯一 finally 与 merger 自有增长数组分别归还。2026-12-01 起 merger 与 scratch arrays 一并删除：archetype component 逐个 `CommitBatchComponent` 进可增长的 batch 链，不再有 64 上限；回归测试保留 |
 
 ### 2026-08-15 nested Entity offset reconstruction
 
@@ -180,7 +196,7 @@ CommandStream 的占位符/布局守卫（FieldKinds 探测 + flag 扫描器）�
 |---|---|---|
 | P0#1：占位符静默落库分叉 | non-deferred 帧（`_deferredSeq==0`）伪造 `Entity(-1,seq)` 引用经 store/batch 静默写入 World；Snapshot 产出含坏值 delta；副本 Replay 的 Add/Set/Create op 端 `GetOffsets`+`ResolveInPlace` 抛 "Unresolved placeholder" → 源端静默、副本抛错 = **lockstep 分叉** | `FieldKinds<T>` 泛型静态探测（record 期 5 咽喉点，static readonly bool 1 读 1 分支）+ 帧级 flag + Submit/Snapshot/async 扫描器（reserve/materialize/emit 前原子拒绝，last-wins 语义）；占位符原子拒绝由已恢复的 8 个 `BUG_*` 测试锁定 |
 | P0#2：nested Entity offsets 漏扫导致分叉 | 历史实现只发现 top-level Entity；nested Entity 值可在 source 落库，但 Replay 端无法按同一完整 offsets 解析 | 5.2 `EntityFieldResolver` 递归验证并收集完整 actual CLR offsets；source、Snapshot、Validate、Replay 与 Clone 共用缓存，Entity-bearing Auto 与真正无法解析的布局仍在 mutation 前拒绝 |
-| P0#3：Clone raw 导入绕过 marker fast path | World 组件中的 `Entity(-1,seq)` 占位符可经 `CommandStream.Clone` 的 raw `ReadComponentRaw→CommitBatchComponent` 导入 batch；泛型 record 探测（`FieldKinds<T>` + `WritePendingComponent`/store Add/Set）未覆盖 → 帧 flag 保持 0 → 旧实现可能静默导入 placeholder 或漏掉 nested 值，Snapshot 产出 `Validate()` 拒绝的 delta（P0#1/P0#2 的 Clone 变体） | 非泛型 raw 探测 `FlagFrameIfMayContainPlaceholder(ComponentType, ReadOnlySpan<byte>)` 使用 `GetOffsets` 检查任意深度 Entity 字段；Auto 或真正无法解析的布局保守置 flag，但在 consume 扫描器中才抛。探测点 = `CloneMaterializedComponents` merger 的最终有效 values；`CopyComponentsFromBatch`/`ComponentMerger.Add` 的字节源已由提交路径探测。回归测试：`BUG_clone_imported_placeholder_is_rejected_by_default_submit` / `BUG_clone_imported_placeholder_is_rejected_by_default_snapshot` / `BUG_clone_imports_nested_entity_layout_and_deep_inline_values` |
+| P0#3：Clone raw 导入绕过 marker fast path | World 组件中的 `Entity(-1,seq)` 占位符可经 `CommandStream.Clone` 的 raw `ReadComponentRaw→CommitBatchComponent` 导入 batch；泛型 record 探测（`FieldKinds<T>` + `WritePendingComponent`/store Add/Set）未覆盖 → 帧 flag 保持 0 → 旧实现可能静默导入 placeholder 或漏掉 nested 值，Snapshot 产出 `Validate()` 拒绝的 delta（P0#1/P0#2 的 Clone 变体） | 非泛型 raw 探测 `FlagFrameIfMayContainPlaceholder(ComponentType, ReadOnlySpan<byte>)` 使用 `GetOffsets` 检查任意深度 Entity 字段；Auto 或真正无法解析的布局保守置 flag，但在 consume 扫描器中才抛。探测点 = `CloneMaterializedComponents` 叠加 store overlay（`OverlayEntityEntries`）后对 clone 链最终有效 values 统一探测（2026-12-01 起 `ComponentMerger` 已删除）；`CopyComponentsFromBatch` 的字节源已由提交路径探测。回归测试：`BUG_clone_imported_placeholder_is_rejected_by_default_submit` / `BUG_clone_imported_placeholder_is_rejected_by_default_snapshot` / `BUG_clone_imports_nested_entity_layout_and_deep_inline_values` |
 | P0#4：async real-id delta 为已取消 deferred batch 伪造 allocator 事件 | deferred 模式（当时 `DeferredEntities=true`）下 pending Create 被取消时从未触碰 source allocator，`ResolveDeferredCreates` 也有意保留其 placeholder；但 async real-id writer 仍发 `Reserve(placeholder)→Release(placeholder)`，replica 会真实分配并释放一个 slot。若后面有 live Create，Replay 立即 reservation mismatch；即使全取消，下一次 Create 也出现 source `Entity(0,v1)` / replica `Entity(0,v2)` 分叉 | real-id budget、upper bound 与 writer 统一跳过 `BatchCanceled && BatchEntities[i].IsPlaceholder`；immediate real-id cancellation 仍保留 Reserve+Release 以镜像 source 已发生的 reserve/release。~~`BUG_async_real_id_delta_omits_cancelled_deferred_batches`~~（2026-11-30 随 async 删除：deferred stream 不再产出 real-id delta，该 witness 不可表示；immediate real-id 取消的 Reserve+Release 由 `Prepared_wire_and_typed_apply_preserve_cancelled_batch_parity` 守卫）曾锁定 async wire 不含 cancelled placeholder，且 Replay 收敛、下一 id/version 一致（切换模式 Snapshot 的 `BUG_real_id_snapshot_omits_cancelled_deferred_batches` 于 2026-11-30 随可写模式一起退役） |
 | P0#5：显式 Entity endpoint 绕过 mandatory wire guard（层级子路径退役，Destroy shape 守卫保留） | 零语义校验后，AddChild/RemoveChild 的未知 placeholder 会被 Snapshot 写成 `FrameDelta.Validate()` 拒绝的 wire；Submit 先 detach child 再因 placeholder parent 抛错，留下 hierarchy 部分修改。Destroy 的 `Entity(-1,-1)`、id<-1、real version≤0 也会产出结构无效 delta | 将帧 flag 扩为 `MayNeedEntityReferencePreflight`；AddChild/RemoveChild 与 Destroy record 对 placeholder/非法 shape 置位，统一 `PreflightEntityReferences()` 在 allocator/World/target/worker 前验证 final hierarchy endpoint、destroy shape、embedded refs/layout。`BUG_hierarchy_placeholder_is_rejected_before_submit_mutates_existing_relation`、`BUG_snapshot_rejects_unknown_hierarchy_placeholder_before_returning_delta`、`BUG_snapshot_rejects_unknown_hierarchy_child_placeholder`（前三个随层级于 2026-11-30 退役）、`BUG_snapshot_rejects_invalid_explicit_entity_shapes` 锁定 |
 | ~~`BUG_real_id_budget_rejects_before_deferred_resolution`~~（**已退役**：2026-11-30 整帧预算预检随 async 删除。real-id stream 录制时即拿到真实 id，placeholder stream 的 Snapshot 不解析 deferred 实体，"先 resolve 再超预算"不可表示；超预算由写出期逐 op 检查拒绝且不动 World，见 `BUG_snapshot_paths_reject_MaxFrameBytes_without_world_mutation_and_leave_target_empty`） | real-id Snapshot/async 在 `ResolveDeferredCreates()` 前用 placeholder 的短 wire width 做“精确”预算；帧可先通过 preflight，resolve 消耗 source allocator，随后 worker writer 因真实 id varint 更宽而超 `MaxFrameBytes`。实测失败后 5000 个 deferred entity 已落进 World（18423→23423） | real-id budget 对尚未解析的 pending Reserve/Create 与 hierarchy parent/child endpoint 按合法 Entity 最大 wire width（5B id + 5B version）计费；仍在 resolve/free-list/worker/target/World mutation 前拒绝。边界回归用 3-byte real ids + 精确 filler 锁定 allocator/checksum 零变化，并单测 11/12/11/21B endpoint 计费 |
@@ -389,6 +405,11 @@ B7-B16 属于旧 `ChangeQuery` / `Track().Capture().Previous()` / shared tracker
 | `SnapshotInto` 写出中途超预算抛错 | target 半写、录制帧被消费或 World 被改 | 非 bug。写出只读录制帧与 World；`catch` 中 `target.Clear()` 后重抛，`_pendingReplay` 不置位，同帧仍可 `Submit` | `BUG_snapshot_paths_reject_MaxFrameBytes_without_world_mutation_and_leave_target_empty` |
 | `ComponentStore<T>` Set-apply 循环缓存 `(arch, colIdx, byteOffset, isChunked)` 并分派 `SetComponentAtFlat` / `SetComponentAtTyped` | 与 chunk 统一重复，应只缓存 `(arch, colIdx)` 并删掉 `SetComponentAtFlat`/`GetColumnByteOffset`（审阅 X36(b)） | 非 bug，刻意保留：这是 CommandStream Set 热路径（Hero Movement 走它），合并要每行多一个 `IsChunked` 分支和一次偏移读取；要改先用 `CommandBufferGame.Perf` 与 Hero 门禁量过 | wave 2 lane 报告的 skipped 项；`CommandStream.ComponentStore.cs` Set apply 两个循环走读 |
 | `HardeningEdgeCaseTests.Replay_create_with_huge_entity_id_without_validate_fails_without_growing_storage` | 未经 `Validate` 的 Replay 遇到超大 entity id 必须抛某个特定异常类型 | 非 bug：合同只有内存安全——会失败、不是 `OutOfMemoryException`、`EntityCapacity` 不增长到该 id；异常类型不是合同（原测试钉 `IndexOutOfRangeException`，2026-11-30 放宽）。鬼实体泄漏见 `FrameDeltaAttackSurfaceTests.Replay_without_validate_accepts_create_without_reserve_and_leaks_ghost` | 该测试本身 |
+| `CommandStream.AlignCancelledBatchFreeListOrder`（Submit 前按 batch 顺序 `RepushFreeEntry` 取消的 real-id） | 录制期折叠后取消已即时释放 id，这一步像是冗余，可删以简化 | 不可删。immediate 模式下取消的 id 立刻回到 free-list，同帧后续 Create 会复用；不重排会让 Submit 与 Replay 的 free-list 演化顺序不同，id 与 wire 字节随之改变。没有取消时直接 `return`，零成本 | 2026-12-01 `CancelPendingEntity` → `ReleaseReservedEntity` 与 Submit 预留顺序走读；`_cancelledBatchCount == 0` 提前返回 |
+| `CommandStream.CloneMaterializedComponents` 改为把 store 条目直接叠到 clone 链（2026-12-01 删除 `ComponentMerger`） | 叠加顺序与旧的合并器不同，Add→Remove、Remove archetype 组件、Set 覆盖等组合可能得出不同组件集或字节 | 非 bug。链先拷 archetype 组件，再按 store 条目顺序执行 Remove（摘节点）或写入（覆盖/追加）。最终集合只取决于每个类型的最后一条命令，与旧合并器一致；链顺序不进结果（见上方 `CopyComponentsFromBatch` 行） | byte oracle 4800 帧（含 Clone）Snapshot 逐字节相同、Submit/Replay checksum 一致；Clone 相关测试 Release 全量回归 |
+| `World.ReplayCore` 的 Set 缓存（`setArch`/`setComp` → 列、元素大小、是否含 Entity 字段，整次 replay 有效） | 两个 Set 之间的 Add/Remove/Create/Destroy、chunk 晋升或原型扩容会让缓存的列或大小过期 | 非 bug。缓存键是原型对象和组件类型。原型的列映射和元素大小在构造后只读，原型只增不删；行号每个 op 都重新经 `RequireLocation` 读取；晋升只改存储，列号不变 | 2026-12-01 对抗审阅（4 维度，0 条发现）；`Archetype` 构造与 `_componentIdToColumnIndex`/`_elementSizes` 只读字段走读 |
+| `World._lastReplayCreateArchetype`（wire 类型列表等于原型 signature 时复用，列号 = 序号） | 跨 replay、RestoreState 或不同 delta 复用会写错原型或列 | 非 bug。命中条件是类型列表与 signature 逐项相等，所以命中的原型就是 mask 查找会返回的那个，列 i 就是 signature 第 i 项。未排序或含重复的列表永远不命中、走原路径。原型只在 `Dispose` 清空，`Dispose` 同时清这个字段；RestoreState 只 `ResetCount` 同一批原型 | 2026-12-01 对抗审阅；byte oracle 与 Release/Debug 全量 |
+| `World.TryRemoveFromFreeList` 尾部快路径 | 先查尾部会改变 free-list 顺序 | 非 bug。移除尾元素后没有需要左移的元素，结果与原循环在 `i = last` 时完全相同 | 2026-12-01 走读；byte oracle、lockstep soak |
 
 ### 读模型（ComponentBucketQuery / FrameLookup）
 

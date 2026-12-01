@@ -701,7 +701,16 @@ public sealed partial class World
         if ((uint)entity.Id >= (uint)_entitySlotCount || _records[entity.Id].Version != entity.Version)
             return false;
 
-        for (var i = _freeIdCount - 1; i >= 0; i--)
+        // Usual case first: the slot was pushed last (Submit reserves by popping
+        // the tail), so no survivors need shifting.
+        var last = _freeIdCount - 1;
+        if (last >= 0 && _freeIds[last] == entity.Id)
+        {
+            _freeIdCount = last;
+            return true;
+        }
+
+        for (var i = last - 1; i >= 0; i--)
         {
             if (_freeIds[i] != entity.Id)
                 continue;

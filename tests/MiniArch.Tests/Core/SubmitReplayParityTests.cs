@@ -212,8 +212,8 @@ public sealed class SubmitReplayParityTests
 
         // Submit path: zero-validation Submit throws the same violation at apply
         // time (Remove applied, Set rejected because the component no longer
-        // exists). Replay throws InvalidOperationException from ApplyRawSet's
-        // explicit guard. All three paths reject —neither silently accepts
+        // exists). Replay throws InvalidOperationException from its raw Set
+        // missing-column guard. All three paths reject —neither silently accepts
         // the invalid operation —which is the critical property.
         var submitEx = Record.Exception(() => stream.Submit());
         Assert.NotNull(submitEx);

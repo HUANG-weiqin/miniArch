@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 using MiniArch.Core;
 
@@ -95,6 +96,8 @@ public sealed partial class World : IDisposable
     // Valid prefix length of _replayPlaceholderMap: published by ReplayCore,
     // read by TryResolvePlaceholder, reset to 0 by RestoreState and Dispose.
     private int _replayMapCount;
+    // Archetype of the last replayed Create; see ReplayCreateOpCore.
+    private Archetype? _lastReplayCreateArchetype;
 
     private EntityRecord[] _records;
     private int _entitySlotCount;
@@ -179,6 +182,7 @@ public sealed partial class World : IDisposable
         _destroyCurrentGen = 0;
         _replayPlaceholderMap = [];
         _replayMapCount = 0;
+        _lastReplayCreateArchetype = null;
         _stateSnapshotPool.Clear();
         ClearCreateArchetypeCache();
     }
@@ -638,95 +642,136 @@ public sealed partial class World : IDisposable
     {
         AssertNotDisposed();
 
-        var map = _replayPlaceholderMap;
+        // The map array lives in _replayPlaceholderMap (only Reserve grows it);
+        // mapLen is its valid prefix for this replay, published at the end.
         var mapLen = 0;
 
-        // Pin the backing buffer once for the entire replay. Every Create op
-        // reads component data from this buffer via direct pointer arithmetic,
-        // and Add/Set ops do the same —sharing one pin avoids per-op fixed
-        // overhead.
+        // Pin the backing buffer once for the entire replay: component data is
+        // copied straight from it.
         fixed (byte* bufPtr = delta._buffer)
         {
+            // Keep this loop small: Set (the bulk of a steady-state frame) is
+            // inline, the rest calls out of line with plain arguments. Inlining
+            // everything, or passing this decoder by ref, spills the loop's
+            // state to the stack on every op.
             var decoder = delta.GetDecoder();
+            Archetype? setArch = null;
+            var setComp = default(ComponentType);
+            var setCol = -1;
+            var setSize = 0;
+            var setHasRefs = false;
             while (decoder.MoveNext())
             {
-                switch (decoder.Kind)
+                var kind = decoder.Kind;
+                var entity = decoder.Entity;
+                // Every kind but Reserve targets a mapped entity; it is resolved
+                // before the payload is read.
+                if (entity.Id < 0 && kind != DeltaOpKind.Reserve)
+                    entity = ResolveReplayEntity(entity, _replayPlaceholderMap, mapLen);
+
+                if (kind == DeltaOpKind.Set)
                 {
-                    case DeltaOpKind.Reserve:
+                    var comp = decoder.ReadComponentType();
+                    var dataSize = decoder.ReadVarint();
+                    var dataOffset = decoder.CurrentPosition;
+                    _ = decoder.ReadBytes(dataSize);
+
+                    // Write in place. Runs of Sets share an archetype and type, so
+                    // the column lookup and the Entity-field check are reused
+                    // until either changes; archetype column maps never change.
+                    var loc = RequireLocation(entity);
+                    var arch = loc.Archetype!;
+                    if (arch != setArch || comp != setComp)
                     {
-                        var raw = decoder.Entity;
-                        if (raw.IsPlaceholder)
-                        {
-                            // Placeholder: allocate a fresh local id.
-                            var real = ReserveEntity();
-                            EnsurePlaceholderMap(ref map, ref mapLen, raw.Version);
-                            map[raw.Version] = real;
-                        }
-                        else
-                        {
-                            EnsureReplayReservation(raw);
-                        }
-                        break;
+                        if (!arch.TryGetComponentIndex(comp, out setCol))
+                            ThrowReplaySetMissingComponent(entity, comp);
+                        setArch = arch;
+                        setComp = comp;
+                        setSize = arch._elementSizes[setCol];
+                        setHasRefs = !EntityFieldResolver.GetOffsets(comp).IsEmpty;
                     }
-
-                    case DeltaOpKind.Release:
-                        ReleaseReservedEntity(ResolveReplayEntity(decoder.Entity, map, mapLen));
-                        break;
-
-                    case DeltaOpKind.Create:
-                    {
-                        var placeholderMap = new ReadOnlySpan<Entity>(map, 0, mapLen);
-                        ReplayCreateOpResolved(ResolveReplayEntity(decoder.Entity, map, mapLen), ref decoder, bufPtr, placeholderMap);
-                        break;
-                    }
-
-                    case DeltaOpKind.Add:
-                    case DeltaOpKind.Set:
-                    {
-                        var entity = ResolveReplayEntity(decoder.Entity, map, mapLen);
-                        var comp = decoder.ReadComponentType();
-                        var dataSize = decoder.ReadVarint();
-                        var src = bufPtr + decoder.CurrentPosition;
-                        _ = decoder.ReadBytes(dataSize);
-
-                        var loc = RequireLocation(entity);
-                        if (decoder.Kind == DeltaOpKind.Add)
-                            ApplyRawAdd(entity, loc, comp, src);
-                        else
-                            ApplyRawSet(entity, loc, comp, src);
-
-                        if (!EntityFieldResolver.GetOffsets(comp).IsEmpty)
-                        {
-                            // Add moved the entity; read its new location.
-                            ResolveReplayCell(RequireLocation(entity), comp,
-                                new ReadOnlySpan<Entity>(map, 0, mapLen));
-                        }
-                        break;
-                    }
-
-                    case DeltaOpKind.Remove:
-                    {
-                        var entity = ResolveReplayEntity(decoder.Entity, map, mapLen);
-                        var comp = decoder.ReadComponentType();
-                        RemoveComponent(entity, comp);
-                        break;
-                    }
-
-                    case DeltaOpKind.Destroy:
-                    {
-                        DestroyIfAlive(ResolveReplayEntity(decoder.Entity, map, mapLen));
-                        break;
-                    }
-
-                    default:
-                        throw new InvalidOperationException(
-                            $"Unknown FrameDelta operation kind: 0x{(byte)decoder.Kind:X2}");
+                    if (setSize > decoder.End - dataOffset)
+                        ThrowReplayDataPastEnd(comp, setSize, decoder.End - dataOffset);
+                    arch.WriteComponentRaw(setCol, loc.RowIndex, bufPtr + dataOffset);
+                    if (setHasRefs)
+                        ResolveReplayCell(loc, comp, new ReadOnlySpan<Entity>(_replayPlaceholderMap, 0, mapLen));
+                    continue;
                 }
+
+                if (kind == DeltaOpKind.Add)
+                {
+                    var comp = decoder.ReadComponentType();
+                    var dataSize = decoder.ReadVarint();
+                    var dataOffset = decoder.CurrentPosition;
+                    _ = decoder.ReadBytes(dataSize);
+
+                    ApplyRawAdd(entity, RequireLocation(entity), comp, bufPtr + dataOffset, decoder.End - dataOffset);
+                    if (!EntityFieldResolver.GetOffsets(comp).IsEmpty)
+                    {
+                        // Add moved the entity; read its new location.
+                        ResolveReplayCell(RequireLocation(entity), comp,
+                            new ReadOnlySpan<Entity>(_replayPlaceholderMap, 0, mapLen));
+                    }
+                    continue;
+                }
+
+                if (kind == DeltaOpKind.Create)
+                {
+                    // The out-of-line Create reads its payload from a copy.
+                    var payload = decoder;
+                    ReplayCreateOpResolved(entity, ref payload, bufPtr,
+                        new ReadOnlySpan<Entity>(_replayPlaceholderMap, 0, mapLen));
+                    decoder = payload;
+                    continue;
+                }
+
+                var removed = kind == DeltaOpKind.Remove ? decoder.ReadComponentType() : default;
+                mapLen = ReplayEntityOp(kind, entity, removed, mapLen);
             }
         }
 
-        _replayPlaceholderMap = map;
         _replayMapCount = mapLen;
+    }
+
+    /// <summary>
+    /// Applies a Reserve, Release, Remove or Destroy op of <see cref="ReplayCore"/>
+    /// and returns the placeholder map's new valid length.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int ReplayEntityOp(DeltaOpKind kind, Entity entity, ComponentType component, int mapLen)
+    {
+        switch (kind)
+        {
+            case DeltaOpKind.Reserve:
+                if (entity.IsPlaceholder)
+                {
+                    // Placeholder: allocate a fresh local id.
+                    var real = ReserveEntity();
+                    EnsurePlaceholderMap(ref _replayPlaceholderMap, ref mapLen, entity.Version);
+                    _replayPlaceholderMap[entity.Version] = real;
+                }
+                else
+                {
+                    EnsureReplayReservation(entity);
+                }
+                return mapLen;
+
+            case DeltaOpKind.Release:
+                ReleaseReservedEntity(entity);
+                return mapLen;
+
+            case DeltaOpKind.Remove:
+                RemoveComponent(entity, component);
+                return mapLen;
+
+            case DeltaOpKind.Destroy:
+                DestroyIfAlive(entity);
+                return mapLen;
+
+            default:
+                throw new InvalidOperationException(
+                    $"Unknown FrameDelta operation kind: 0x{(byte)kind:X2}");
+        }
     }
 
     // ── Replay placeholder helpers ─────────────────────────────────────
@@ -830,30 +875,44 @@ public sealed partial class World : IDisposable
         scoped Span<ComponentType> types, scoped Span<int> offsets, scoped Span<int> sizes,
         scoped ReadOnlySpan<Entity> placeholderMap)
     {
-        // One pass over the Create payload: read type, build mask, record the
-        // data offset, advance past data. Data is written back below once the
-        // archetype (and therefore the row) is known.
-        var builder = new MaskBuilder();
-        for (var i = 0; i < compCount; i++)
+        // One pass over the Create payload records each type and data offset;
+        // data is written below once the archetype (and so the row) is known.
+        decoder.ReadCreateComponents(types, sizes, offsets);
+
+        // A spawn wave repeats one component list. EmitCreate writes the list in
+        // ascending type order, which is the archetype's signature, so a list
+        // equal to the last Create's signature reuses that archetype with
+        // column i = entry i. Other lists (unsorted or duplicated, from old or
+        // malformed deltas) never match and take the mask lookup. Archetypes
+        // live until Dispose, so the cached one stays valid.
+        var cached = _lastReplayCreateArchetype;
+        var inSignatureOrder = cached is not null &&
+            MemoryMarshal.Cast<ComponentType, int>(types[..compCount]).SequenceEqual(
+                MemoryMarshal.Cast<ComponentType, int>(cached.Signature.AsSpan()));
+        Archetype archetype;
+        if (inSignatureOrder)
         {
-            var t = decoder.ReadComponentType();
-            types[i] = t;
-            builder.SetBit(t.Value);
-
-            var size = decoder.ReadVarint();
-            sizes[i] = size;
-            offsets[i] = decoder.CurrentPosition;
-            decoder.ReadBytes(size);
+            archetype = cached!;
         }
-
-        var archetype = GetOrCreateArchetype(builder.ToMask(), types[..compCount]);
+        else
+        {
+            var builder = new MaskBuilder();
+            for (var i = 0; i < compCount; i++)
+                builder.SetBit(types[i].Value);
+            archetype = GetOrCreateArchetype(builder.ToMask(), types[..compCount]);
+            _lastReplayCreateArchetype = archetype;
+        }
 
         // Copy each component into its column, then resolve its Entity fields
         // in the cell (the delta buffer is shared and must not be mutated).
         var rowIndex = PlaceEntityInArchetype(entity, archetype);
+        var end = decoder.End;
         for (var i = 0; i < compCount; i++)
         {
-            var colIdx = archetype.GetComponentIndexFast(types[i]);
+            var colIdx = inSignatureOrder ? i : archetype.GetComponentIndexFast(types[i]);
+            var size = archetype._elementSizes[colIdx];
+            if (size > end - offsets[i])
+                ThrowReplayDataPastEnd(types[i], size, end - offsets[i]);
             Debug.Assert(archetype._elementSizes[colIdx] == sizes[i],
                 $"Replay component data size mismatch: delta declares {sizes[i]} bytes " +
                 $"but archetype expects {archetype._elementSizes[colIdx]} bytes for " +

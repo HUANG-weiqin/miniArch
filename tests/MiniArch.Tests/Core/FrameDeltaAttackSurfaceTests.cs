@@ -189,6 +189,76 @@ public sealed class FrameDeltaAttackSurfaceTests
         Assert.NotEqual(200, p.Y);
     }
 
+    // A size mismatch is accepted corruption only while the component's bytes
+    // stay inside the delta. When the declared size is short and the component
+    // runs past the delta's end, the copy would read past it: into stale bytes
+    // of a reused buffer, or past the array of an exactly sized one. The bytes
+    // beyond _length below stand in for both.
+    private static FrameDelta WithStaleTail(System.Collections.Generic.List<byte> ops, int opCount)
+    {
+        var length = ops.Count;
+        ops.AddRange(System.Linq.Enumerable.Repeat((byte)0xEE, 16));
+        return new FrameDelta { _buffer = ops.ToArray(), _length = length, _opCount = opCount };
+    }
+
+    [Fact]
+    public void BUG_replay_set_never_reads_component_bytes_past_the_delta_end()
+    {
+        var world = new World();
+        var e = world.CreateEmpty();
+        world.Add(e, new Position(100, 200));
+
+        var buf = new System.Collections.Generic.List<byte> { (byte)DeltaOpKind.Set };
+        buf.AddRange(Enc(e));
+        buf.AddRange(V(Component<Position>.ComponentType.Value));
+        buf.AddRange(V(1)); // declares 1 byte; Position is 8
+        buf.Add(0x42);
+
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => new CommandStream(world).Replay(WithStaleTail(buf, 1)));
+        Assert.Contains("remain in the delta", ex.Message);
+        Assert.True(world.TryGet(e, out Position p));
+        Assert.Equal(new Position(100, 200), p);
+    }
+
+    [Fact]
+    public void BUG_replay_add_never_reads_component_bytes_past_the_delta_end()
+    {
+        var world = new World();
+        var e = world.Create(new Health(5));
+
+        var buf = new System.Collections.Generic.List<byte> { (byte)DeltaOpKind.Add };
+        buf.AddRange(Enc(e));
+        buf.AddRange(V(Component<Position>.ComponentType.Value));
+        buf.AddRange(V(1)); // declares 1 byte; Position is 8
+        buf.Add(0x42);
+
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => new CommandStream(world).Replay(WithStaleTail(buf, 1)));
+        Assert.Contains("remain in the delta", ex.Message);
+        Assert.False(world.Has<Position>(e));
+    }
+
+    [Fact]
+    public void BUG_replay_create_never_reads_component_bytes_past_the_delta_end()
+    {
+        var world = new World();
+        var e = new Entity(0, 1);
+
+        var buf = new System.Collections.Generic.List<byte> { (byte)DeltaOpKind.Reserve };
+        buf.AddRange(Enc(e));
+        buf.Add((byte)DeltaOpKind.Create);
+        buf.AddRange(Enc(e));
+        buf.AddRange(V(1)); // one component
+        buf.AddRange(V(Component<Position>.ComponentType.Value));
+        buf.AddRange(V(1)); // declares 1 byte; Position is 8
+        buf.Add(0x42);
+
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => new CommandStream(world).Replay(WithStaleTail(buf, 2)));
+        Assert.Contains("remain in the delta", ex.Message);
+    }
+
     // ══════════════════════════════════════════════════════════
     //  5. Negative component count in Create
     // ══════════════════════════════════════════════════════════

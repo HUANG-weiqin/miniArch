@@ -417,7 +417,7 @@ internal sealed partial class Archetype
     internal unsafe void WriteComponentRaw(int columnIndex, int row, byte* source)
     {
         var size = _elementSizes[columnIndex];
-        Unsafe.CopyBlockUnaligned(ref GetColumnRef(this, columnIndex, row, size), ref *source, (uint)size);
+        CopySmall(ref GetColumnRef(this, columnIndex, row, size), ref *source, size);
     }
 
     /// <summary>

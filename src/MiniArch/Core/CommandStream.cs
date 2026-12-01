@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
@@ -248,88 +247,37 @@ public sealed partial class CommandStream
     }
 
     /// <summary>
-    /// Copies components from a materialized (world-archetype) source entity into the clone's
-    /// batch buffer. Reads archetype storage + pending component store overlays via
-    /// <see cref="ComponentMerger"/>.
+    /// Copies a materialized source entity's components into the clone's batch,
+    /// then overlays this frame's Add/Set/Remove of the source on top, with the
+    /// same last-write-wins chain operations recording uses.
     /// </summary>
     private void CloneMaterializedComponents(Entity source, EntityRecord info, int batchIdx)
     {
         var archetype = info.Archetype!;
         var sourceRow = info.RowIndex;
         var components = archetype.Signature.AsSpan();
-
-        // Step 1: keep the common path on the stack, but support larger archetypes.
-        ComponentType[]? pooledTypes = null;
-        int[]? pooledOffsets = null;
-        int[]? pooledSizes = null;
-        Span<ComponentType> mergedTypes = components.Length <= 64
-            ? stackalloc ComponentType[64]
-            : (pooledTypes = ArrayPool<ComponentType>.Shared.Rent(components.Length))
-                .AsSpan(0, components.Length);
-        Span<int> mergedOffsets = components.Length <= 64
-            ? stackalloc int[64]
-            : (pooledOffsets = ArrayPool<int>.Shared.Rent(components.Length))
-                .AsSpan(0, components.Length);
-        Span<int> mergedSizes = components.Length <= 64
-            ? stackalloc int[64]
-            : (pooledSizes = ArrayPool<int>.Shared.Rent(components.Length))
-                .AsSpan(0, components.Length);
-        var count = 0;
-
-        // Step 2: one ComponentMerger scans all stores
-        var merger = new ComponentMerger(this, mergedTypes, mergedOffsets, mergedSizes, ref count);
-
-        try
+        for (var i = 0; i < components.Length; i++)
         {
-            for (var i = 0; i < components.Length; i++)
+            var size = archetype._elementSizes[i];
+            var offset = ReserveBatchBufSpace(size);
+            unsafe
             {
-                var ct = components[i];
-                var size = archetype._elementSizes[i];
-                var offset = ReserveBatchBufSpace(size);
-                unsafe
-                {
-                    fixed (byte* ptr = &_batchBuf[offset])
-                        archetype.ReadComponentRaw(i, sourceRow, ptr);
-                }
-                mergedTypes[count] = ct;
-                mergedOffsets[count] = offset;
-                mergedSizes[count] = size;
-                count++;
+                fixed (byte* ptr = &_batchBuf[offset])
+                    archetype.ReadComponentRaw(i, sourceRow, ptr);
             }
-
-            var stores = _stores;
-            for (var s = 0; s < stores.Length; s++)
-            {
-                var store = stores[s];
-                if (store is null) continue;
-                store.ForEachEntityEntry(source, ref merger);
-            }
-
-            // Step 3: Read final arrays from merger (may have grown past initial capacity)
-            var finalTypes = merger.Types;
-            var finalOffsets = merger.Offsets;
-            var finalSizes = merger.Sizes;
-            var finalCount = merger.Count;
-
-            for (var i = 0; i < finalCount; i++)
-            {
-                // Probe the merger's FINAL effective values (archetype raw copy +
-                // store overlay merged) — raw archetype bytes that an overlay
-                // supersedes or removes must not flag the frame.
-                FlagFrameIfMayContainPlaceholder(finalTypes[i],
-                    new ReadOnlySpan<byte>(_batchBuf, finalOffsets[i], finalSizes[i]));
-                CommitBatchComponent(batchIdx, finalTypes[i], finalOffsets[i], finalSizes[i]);
-            }
+            CommitBatchComponent(batchIdx, components[i], offset, size);
         }
-        finally
+
+        foreach (var store in _stores)
+            store?.OverlayEntityEntries(source, this, batchIdx);
+
+        // Probe only the final values: archetype bytes that an overlay
+        // superseded or removed must not flag the frame.
+        for (var node = _batchHeads[batchIdx]; node >= 0; node = _batchComps[node].Next)
         {
-            merger.ReturnRented();
-            if (pooledTypes is not null)
-                ArrayPool<ComponentType>.Shared.Return(pooledTypes);
-            if (pooledOffsets is not null)
-                ArrayPool<int>.Shared.Return(pooledOffsets);
-            if (pooledSizes is not null)
-                ArrayPool<int>.Shared.Return(pooledSizes);
+            var component = _batchComps[node];
+            FlagFrameIfMayContainPlaceholder(component.Type,
+                new ReadOnlySpan<byte>(_batchBuf, component.Offset, component.Size));
         }
     }
 
