@@ -36,7 +36,7 @@ updated: 2026-12-01
 
 ## 2026-12-01 FrameDelta 解码器 / Validate 重写 + ReplayCore 重排（Unreleased）
 
-- 范围与状态：分支 `perf/framedelta-decoder`，基于 `main` `d2cb715`，所有者说“搞定提交”后作为一个提交落在该分支，未合入 `main`、未推送。所有者先要求“先重写解码器”，再给出目标“把 commandstream 代码整理到不再有收益为止”。
+- 范围与状态：分支 `perf/framedelta-decoder`，基于 `main` `d2cb715`，所有者说“搞定提交”后作为一个提交落在该分支；之后续二～续四各一个提交。所有者说“Merge into main”后以 `--no-ff` 合并为 `7cf8910`（分支头 `d05eb01`），未推送、未发版（CHANGELOG 仍记在 Unreleased）。所有者先要求“先重写解码器”，再给出目标“把 commandstream 代码整理到不再有收益为止”。
 - 为什么：11-30 分段 lab 显示 Replay 慢的大头是解码扫描（约 13 ns/op），`Validate` 比 Replay 还慢且创建帧每次分配约 958 KB。
 - 改了什么（数字、做法与 JIT 坑点见 `kb-command-stream.md`“2026-12-01 解码器 / 编码器 / Validate / Clone 重写之后”）：
   - 解码器：局部游标、≤4 字节 varint 展开快路径、按值收 `pos` 的静态慢路径、throw helper、扫描移出 `try`。
