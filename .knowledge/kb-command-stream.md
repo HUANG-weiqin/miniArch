@@ -304,7 +304,7 @@ Create×2 组件 Replay 175 → 135，Create×6 组件 268 → 224。Hero 门禁
 
 ### 2026-12-01 ReplayCore 重排（同日续）
 
-**结论**：Replay 比 main 快 53–60%（Add/Remove 帧 13%），Set 帧与 Submit 的差距从约 7 倍缩到约 3 倍。剩下的主要是解码本身（10k Set 帧纯解码扫描约 40 µs），由 wire 格式决定。两遍式批量 Replay（先把连续 Set 解码进 run 缓冲，再批量施加）实测**更慢** 43–56%，不做：单遍循环里乱序执行本来就让 op i 的施加和 op i+1 的解码重叠，拆成两遍只多出存储与回读。同时修了一个早已存在的越界读（`kb-code-review-findings.md` “2026-12-01 Replay 组件拷贝读过 delta 末尾”）。
+**结论**：Replay 比 main 快 53–60%（Add/Remove 帧 13%），Set 帧与 Submit 的差距从约 7 倍缩到约 3 倍。剩下的主要是解码本身（同循环、不做施加的 decode-only 直接测量约 45 µs，即每个 Set op 约 4.5 ns，由 wire 格式的 varint 决定），施加约 23 µs（见下一节）。两遍式批量 Replay（先把连续 Set 解码进 run 缓冲，再批量施加）实测**更慢** 43–56%，不做：单遍循环里乱序执行本来就让 op i 的施加和 op i+1 的解码重叠，拆成两遍只多出存储与回读。同时修了一个早已存在的越界读（`kb-code-review-findings.md` “2026-12-01 Replay 组件拷贝读过 delta 末尾”）。
 
 方法：同上的分段 lab，`SKIPVALIDATE`，每个场景单独一个进程（Dynamic PGO 会按先到的场景塑形 `ReplayCore`，多场景同进程会互相污染），与 main 交错 5 轮。本机有周期性噪声尖峰，取中位数并参考最小值。µs/帧，main → 新：
 
@@ -333,6 +333,26 @@ Submit 的创建帧也略快（Create×4 62.6 → 55.1，Create×6 82.7 → 78.1
 - 两遍式 Set run：连续 Set 先解码进 256 项 run 缓冲（三个 `stackalloc` span，或一个 `{Entity, Comp, Offset}` 结构体数组），遇到非 Set op、缓冲满或 delta 结束时由不内联的 `ApplySetRun` 统一施加（同样的列缓存与越界检查）。与已提交版本交错 9 轮：10k Set 帧 125.7 / 113.1 vs 80.4 / 78.8 µs（慢 43–56%），Add/Remove 与 Create 帧也慢 5–8%（每个非 Set op 多一次 flush 判断）。
 
 验证：byte oracle 4800 帧 0 差异；Release 1063 + 2、Debug 1076 测试通过；soak、lockstep soak（含 determinism）、BulletLockstep slice 2–9 通过；对抗审阅 4 个维度 0 条发现；Hero 门禁与 main 交错 3 轮，Movement 中位数 2523 vs 2409、Attack 1419 vs 1404 rounds/s，无回退。
+
+### 2026-12-01 施加半边直接测量与 Set 基址提升（同日续二）
+
+**结论**：Set 帧 Replay 的两半都已直接测过：解码 ~45 µs（decode-only，同一循环、不做施加），施加 ~23 µs（Replay − decode-only）。施加里大头原先是每个 op 重算列地址；把列基址按原型提出来后，Set Replay 快约 8%（9 轮中位数 72.4 → 66.7 µs，最小值 71.5 → 61.0 µs）。解码部分由 wire 格式决定（每个 Set op 4 个 varint），在不改 wire 的前提下没有可测的剩余收益，所以 Set 路径到此为止。
+
+方法：seglab 里的一次性 decode-only 循环（与 `ReplayCore` 同样的 `MoveNext` + 载荷读取，不施加），需要临时让 seglab 能访问 internal 的 `GetDecoder`（测完还原）。Release，每个场景单独进程，与已提交版本交错。
+
+| 实验 | 结果 | 判断 |
+|---|---|---|
+| 去掉列写入（只保留记录查找） | Replay 少 20–27 µs | 施加的大头是写列，不是查记录 |
+| Set 基址提升（每个原型算一次列基址，非 Set op 清空） | Set 9 轮中位数 72.4 → 66.7 µs；create 与 Add/Remove 在噪声内 | 保留 |
+| 8 字节 Set 直接写（绕过 `CopySmall` 的 switch） | 无可测差别 | 不做 |
+| 去掉 varint 快路径的数组边界检查 | decode-only 45 → 45 µs，Replay 68 → 69 µs | 不做：边界检查不是成本，且 `_end ≤ _buffer.Length` 是 wire 输入的安全前提 |
+| 两遍式批量 Set（上节） | 慢 43–56% | 不做 |
+
+基址提升的安全条件：`GrowFlat` 会换掉 `_data` 和列偏移，所以缓存的基址只在下一个非 Set op 之前有效。实现上每个非 Set op 都先清空 `setArch`。去掉这一行后，`Replay_set_after_archetype_growth_writes_to_current_storage` 得到 X=128 而不是 2001（陈旧写入丢失）。
+
+创建路径：基址提升后 create 与 create6 相对之前各约 +1%，在噪声内，记为持平。
+
+Set Replay 与 Submit 的差距因此可以分解：解码 ~45 µs（wire 决定）+ 施加 ~23 µs（接近 Submit 整体的 25.5 µs）。要再压解码只能改 wire 格式，超出本页的约束。
 
 ## 认知模型
 
@@ -366,6 +386,8 @@ Submit 的创建帧也略快（Create×4 62.6 → 55.1，Create×6 82.7 → 78.1
   - 反过来，被调方太小也会出事：一个很小的 handler 会把大方法（`ApplyRawAdd` → `MoveEntity`）整个内联进来，预算用完后 `TryGetLocation`、`GetColumnRef`、`CopySmall` 这些小方法反而变成 call（Add/Remove 帧慢 9%）。让大方法单独编译（`NoInlining`），它内部的小方法才会全部内联。
   - 循环里的 decoder 不能以 `ref` 传出去，否则整个 decoder 都留在栈上；要传就传拷贝（`var payload = decoder; ...; decoder = payload;`）。
   - 量 Replay 时每个场景单独一个进程：Dynamic PGO 按先跑到的场景决定 `ReplayCore` 的内联和布局。
+- Replay 的 Set 基址（`ReplayCore` 的 `setBase`）只在 `setArch` 有效时可用；任何非 Set op 都必须先清空 `setArch`，因为 `GrowFlat` 会换掉 `_data`。回归测试 `Replay_set_after_archetype_growth_writes_to_current_storage` 去掉这一行后得到 X=128 而不是 2001。测试的写值必须随步骤变化，否则陈旧写入的值和正确值一样，测试发现不了。
+- seglab 的 decode-only 循环必须用 `SkipCreatePayload` 跳过 Create 载荷；否则错位后会读到非法 op 字节（这是工具的 bug，不是库的 bug）。
 - 自己生成的 local delta 只有在显式 `Replay(delta, resolveSlots: true)` 时解析本 stream 跟踪的 `EntitySlot`；网络反序列化副本没有本地 slot ownership。
 - `FrameDelta.Validate()` 是不可信 wire 的结构预检，不提供 target World rollback。
 - **不要把 real-id delta Replay 回产生它的 World**：producer 仍持有这些 reservation，`EnsureReplayReservation` 会在任何 mutation 前拒绝（2026-11-30 合同反转；旧的"复用 producer reservation"豁免已删）。producer 用 `Submit`（authority 先 `SnapshotInto`/`Snapshot` 再 `Submit`）应用自己的帧；placeholder 流的自我 Replay 不受影响。

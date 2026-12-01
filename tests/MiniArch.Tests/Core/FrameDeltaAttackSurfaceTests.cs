@@ -698,4 +698,54 @@ public sealed class FrameDeltaAttackSurfaceTests
         var ex = Record.Exception(() => TestDelta.FromWire(wire));
         Assert.IsType<InvalidOperationException>(ex);
     }
+
+    // A Set caches its archetype's column base. A Remove that moves rows into
+    // that archetype can reallocate its storage, so the Set after it must
+    // write to the current storage, not through the old base.
+    [Fact]
+    public void Replay_set_after_archetype_growth_writes_to_current_storage()
+    {
+        var world = new World();
+        var target = world.Create(new Position(0, 0));
+        var holders = new Entity[2000];
+        for (var i = 0; i < holders.Length; i++)
+            holders[i] = world.Create(new Position(-1, -1), new Health(i));
+
+        var posType = Component<Position>.ComponentType.Value;
+        var healthType = Component<Health>.ComponentType.Value;
+        var buf = new System.Collections.Generic.List<byte>();
+        void SetPos(Entity e, int x)
+        {
+            buf.Add((byte)DeltaOpKind.Set);
+            buf.AddRange(Enc(e));
+            buf.AddRange(V(posType));
+            buf.AddRange(V(8));
+            buf.AddRange(System.BitConverter.GetBytes(x));
+            buf.AddRange(System.BitConverter.GetBytes(0));
+        }
+
+        SetPos(target, 1);
+        for (var i = 0; i < holders.Length; i++)
+        {
+            buf.Add((byte)DeltaOpKind.Remove); // moves the holder into target's archetype
+            buf.AddRange(Enc(holders[i]));
+            buf.AddRange(V(healthType));
+            SetPos(target, i + 2); // a different value each time, so a lost write shows
+        }
+
+        var delta = new FrameDelta { _buffer = buf.ToArray(), _length = buf.Count, _opCount = buf.Count };
+        // Premise: the holders must move into target's own archetype, or the
+        // growth they cause never touches the storage target's Set writes to.
+        world.TryGetLocation(target, out var targetLocation);
+        world.TryGetLocation(holders[0], out var holderLocation);
+        var removeDestination = world.GetOrCreateArchetype(
+            holderLocation.Archetype!.Signature.Remove(Component<Health>.ComponentType));
+        Assert.Same(targetLocation.Archetype, removeDestination);
+
+        new CommandStream(world).Replay(delta);
+
+        Assert.False(world.Has<Health>(holders[0])); // the Remove really ran
+        Assert.True(world.TryGet(target, out Position p));
+        Assert.Equal(new Position(holders.Length + 1, 0), p);
+    }
 }

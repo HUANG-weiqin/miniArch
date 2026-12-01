@@ -47,6 +47,7 @@ updated: 2026-12-01
   - 修复早已存在的越界读：未校验 delta 声明尺寸偏小时，Replay 拷贝会读过 delta 末尾（3 个 `BUG_` 测试，见 `kb-code-review-findings.md`）。
 - 明确跳过：两遍式批量 Replay。重排后剩余差距主要是解码本身；两遍式原型（连续 Set 先解码进 run 缓冲再批量施加，两种缓冲布局）实测慢 43–56%，已还原（`kb-design-rationale.md` §4）。上午认为“连续 Set run 缓存列查找无收益”，循环重排后被推翻（快 15%，已采用）。`AlignCancelledBatchFreeListOrder` 与 Set 行位置缓存经复核保留（`kb-code-review-findings.md`）。
 - 对抗审阅：5 个维度（解码器、编码器、Validate、Clone/store、遗留物）各一个只读审阅，每条发现再由独立 agent 尝试反驳。7 条全部属实且均为低严重度，已在同批修掉：`ThrowComponentSizeMismatch` 二次查找导致的竞态消息（见 `kb-code-review-findings.md` 2026-12-01 段）、两个死 `using System.Buffers`、三处 KB 仍写着已删的 merger、CHANGELOG 零分配说法补上例外。另外 `WriteBatchComponent` 补上 `AggressiveInlining`，让录制路径 `WritePendingComponent` 保持拆分前的内联形态。
+- 续二（同日）：直接测量施加半边（decode-only 45 µs，施加 23 µs），Set 基址提升后 Set Replay 快约 8%（9 轮中位数 72.4 → 66.7 µs）。未提交，见 `kb-command-stream.md`“施加半边直接测量与 Set 基址提升”。
 - 验证（最终批次）：byte oracle 4800 帧 0 差异；Release/Debug 构建 0 警告；测试 Release 1063 + 2、Debug 1076 通过；soak（seed 111 2 万帧、sweep 20、determinism）、lockstep soak（seed 111 1 万帧、sweep 10、determinism）、BulletLockstep slice 2–9 均通过；两轮对抗审阅（解码/Validate 批 7 条已修，ReplayCore 批 0 条）；Hero 门禁与 main 交错 3 轮无回退（Movement 中位数 2523 vs 2409，Attack 1419 vs 1404）。
 
 ## 2026-11-30 重新发布 MiniArch 8.0.0（覆盖原 8.0.0）

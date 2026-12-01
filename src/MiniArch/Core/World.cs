@@ -660,6 +660,11 @@ public sealed partial class World : IDisposable
             var setCol = -1;
             var setSize = 0;
             var setHasRefs = false;
+            // Base of the cached column when its archetype is flat. Valid only
+            // until a non-Set op, which may reallocate archetype storage; those
+            // ops clear setArch, so a cache hit implies the base is current.
+            ref byte setBase = ref Unsafe.NullRef<byte>();
+            var setFlat = false;
             while (decoder.MoveNext())
             {
                 var kind = decoder.Kind;
@@ -689,14 +694,23 @@ public sealed partial class World : IDisposable
                         setComp = comp;
                         setSize = arch._elementSizes[setCol];
                         setHasRefs = !EntityFieldResolver.GetOffsets(comp).IsEmpty;
+                        setFlat = !arch.IsChunked;
+                        if (setFlat)
+                            setBase = ref arch.GetFlatColumnBase(setCol);
                     }
                     if (setSize > decoder.End - dataOffset)
                         ThrowReplayDataPastEnd(comp, setSize, decoder.End - dataOffset);
-                    arch.WriteComponentRaw(setCol, loc.RowIndex, bufPtr + dataOffset);
+                    if (setFlat)
+                        Archetype.CopySmall(ref Unsafe.Add(ref setBase, loc.RowIndex * setSize),
+                            ref *(bufPtr + dataOffset), setSize);
+                    else
+                        arch.WriteComponentRaw(setCol, loc.RowIndex, bufPtr + dataOffset);
                     if (setHasRefs)
                         ResolveReplayCell(loc, comp, new ReadOnlySpan<Entity>(_replayPlaceholderMap, 0, mapLen));
                     continue;
                 }
+
+                setArch = null; // non-Set ops may reallocate archetype storage
 
                 if (kind == DeltaOpKind.Add)
                 {

@@ -414,6 +414,19 @@ internal sealed partial class Archetype
         Unsafe.CopyBlockUnaligned(ref *destination, ref GetColumnRef(this, columnIndex, row, size), (uint)size);
     }
 
+    /// <summary>
+    /// Base of one column of a flat (non-chunked) archetype; row r of the column
+    /// is at <c>base + r * elementSize</c>. The reference is valid only until the
+    /// archetype's storage is next reallocated (a row is added or the archetype
+    /// is promoted), so callers must drop it before any such operation.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref byte GetFlatColumnBase(int columnIndex)
+    {
+        Debug.Assert(!IsChunked, "GetFlatColumnBase requires a flat archetype.");
+        return ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_data), _columnByteOffsets[columnIndex]);
+    }
+
     internal unsafe void WriteComponentRaw(int columnIndex, int row, byte* source)
     {
         var size = _elementSizes[columnIndex];
