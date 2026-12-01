@@ -1679,13 +1679,11 @@ public sealed class ArchetypeTests
         Assert.Throws<InvalidOperationException>(() => dst.CopyRowsFrom(src));
     }
 
-    // H5.4: CopySharedComponentsFrom across modes — cross-archetype copy of
-    // shared components when source and destination have different modes.
-    // This is used in World.StructuralChange when moving entities between
-    // archetypes. Test through the public API: add entity to empty archetype,
-    // then add component (moves entity between archetypes which may cross modes).
+    // H5.4: CopyRowAcrossEdge across modes — the row copy World.StructuralChange
+    // uses when an entity moves along a one-component edge, here a Remove edge
+    // from a chunked {Position, Velocity} to a flat {Position}.
     [Fact]
-    public void CopySharedComponentsFrom_across_flat_and_chunked()
+    public void CopyRowAcrossEdge_across_flat_and_chunked()
     {
         var registry = new ComponentRegistry();
         var posComp = registry.GetOrCreate<Position>();
@@ -1704,21 +1702,19 @@ public sealed class ArchetypeTests
         srcArch.ForceChunkedForTesting();
         Assert.True(srcArch.IsChunked);
 
-        var dstArch = new Archetype(new Signature(posComp, velComp),
-            [typeof(Position), typeof(Velocity)], capacity: 4);
+        var dstArch = new Archetype(new Signature(posComp), [typeof(Position)], capacity: 4);
         for (var i = 0; i < 5; i++)
         {
             var e = new Entity(i + 101, 1);
             var row = dstArch.AddEntity(e);
             dstArch.SetComponentAtTyped(0, row, new Position(i + 100, i + 101));
-            dstArch.SetComponentAtTyped(1, row, new Velocity(i + 200, i + 201));
         }
         Assert.False(dstArch.IsChunked);
 
-        // Copy from chunked src to flat dst
-        dstArch.CopySharedComponentsFrom(srcArch, 3, 2);
+        // Copy from chunked src to flat dst; Velocity (source column 1) is dropped.
+        dstArch.CopyRowAcrossEdge(srcArch, 3, 2, extraColumn: 1, extraInDestination: false);
         Assert.Equal(new Position(3, 4), dstArch.GetComponentAt<Position>(0, 2));
-        Assert.Equal(new Velocity(6, 9), dstArch.GetComponentAt<Velocity>(1, 2));
+        Assert.Equal(new Position(101, 102), dstArch.GetComponentAt<Position>(0, 1));
     }
 
     // H5.5: RestorePackedBackup chunked path — restore a backup larger than
@@ -2281,24 +2277,66 @@ public sealed class ArchetypeTests
     //  CopyComponent 4-mode combos
     // ──────────────────────────────────────────────
     // These test GetColumnRef correctness for all src×dst storage mode
-    // combinations by calling CopySharedComponentsFrom (which calls CopyComponent).
+    // combinations by calling CopyRowAcrossEdge (which calls CopyComponent) on an
+    // Add edge {Position} -> {Position, Velocity}.
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CopyRowAcrossEdge_shifts_columns_after_the_extra_one(bool chunked)
+    {
+        // Ids follow registration: Position 0, Velocity 1, Health 2. Adding
+        // Velocity to {Position, Health} inserts it at column 1, so Health moves
+        // from source column 1 to destination column 2; removing it moves back.
+        var registry = new ComponentRegistry();
+        var position = registry.GetOrCreate<Position>();
+        var velocity = registry.GetOrCreate<Velocity>();
+        var health = registry.GetOrCreate<Health>();
+        var narrow = new Archetype(new Signature(position, health),
+            [typeof(Position), typeof(Health)], capacity: 4);
+        var wide = new Archetype(new Signature(position, velocity, health),
+            [typeof(Position), typeof(Velocity), typeof(Health)], capacity: 4);
+        if (chunked)
+        {
+            narrow.ForceChunkedForTesting();
+            wide.ForceChunkedForTesting();
+        }
+
+        var narrowRow = narrow.AddEntity(new Entity(1, 1));
+        narrow.SetComponentAtTyped(0, narrowRow, new Position(1, 2));
+        narrow.SetComponentAtTyped(1, narrowRow, new Health(7));
+
+        var wideRow = wide.AddEntity(new Entity(1, 1));
+        wide.CopyRowAcrossEdge(narrow, narrowRow, wideRow, extraColumn: 1, extraInDestination: true);
+        wide.SetComponentAtTyped(1, wideRow, new Velocity(3, 4));
+        Assert.Equal(new Position(1, 2), wide.GetComponentAt<Position>(0, wideRow));
+        Assert.Equal(new Health(7), wide.GetComponentAt<Health>(2, wideRow));
+
+        var backRow = narrow.AddEntity(new Entity(2, 1));
+        narrow.CopyRowAcrossEdge(wide, wideRow, backRow, extraColumn: 1, extraInDestination: false);
+        Assert.Equal(new Position(1, 2), narrow.GetComponentAt<Position>(0, backRow));
+        Assert.Equal(new Health(7), narrow.GetComponentAt<Health>(1, backRow));
+    }
 
     [Fact]
     public void CopyComponent_flat_src_flat_dst()
     {
         var registry = new ComponentRegistry();
         var position = registry.GetOrCreate<Position>();
+        var velocity = registry.GetOrCreate<Velocity>();
         var sig = new Signature(position);
         var types = new[] { typeof(Position) };
+        var dstSig = new Signature(position, velocity);
+        var dstTypes = new[] { typeof(Position), typeof(Velocity) };
 
         var src = new Archetype(sig, types, capacity: 8);
-        var dst = new Archetype(sig, types, capacity: 8);
+        var dst = new Archetype(dstSig, dstTypes, capacity: 8);
 
         var srcRow = src.AddEntity(new Entity(1, 1));
         src.SetComponentAtTyped(0, srcRow, new Position(10, 20));
 
         var dstRow = dst.AddEntity(new Entity(2, 1));
-        dst.CopySharedComponentsFrom(src, srcRow, dstRow);
+        dst.CopyRowAcrossEdge(src, srcRow, dstRow, extraColumn: 1, extraInDestination: true);
 
         Assert.False(src.IsChunked);
         Assert.False(dst.IsChunked);
@@ -2310,17 +2348,20 @@ public sealed class ArchetypeTests
     {
         var registry = new ComponentRegistry();
         var position = registry.GetOrCreate<Position>();
+        var velocity = registry.GetOrCreate<Velocity>();
         var sig = new Signature(position);
         var types = new[] { typeof(Position) };
+        var dstSig = new Signature(position, velocity);
+        var dstTypes = new[] { typeof(Position), typeof(Velocity) };
 
         var src = new Archetype(sig, types, capacity: 4);
         src.ForceChunkedForTesting();
         var srcRow = src.AddEntity(new Entity(1, 1));
         src.SetComponentAtTyped(0, srcRow, new Position(10, 20));
 
-        var dst = new Archetype(sig, types, capacity: 8);
+        var dst = new Archetype(dstSig, dstTypes, capacity: 8);
         var dstRow = dst.AddEntity(new Entity(2, 1));
-        dst.CopySharedComponentsFrom(src, srcRow, dstRow);
+        dst.CopyRowAcrossEdge(src, srcRow, dstRow, extraColumn: 1, extraInDestination: true);
 
         Assert.True(src.IsChunked);
         Assert.False(dst.IsChunked);
@@ -2332,17 +2373,20 @@ public sealed class ArchetypeTests
     {
         var registry = new ComponentRegistry();
         var position = registry.GetOrCreate<Position>();
+        var velocity = registry.GetOrCreate<Velocity>();
         var sig = new Signature(position);
         var types = new[] { typeof(Position) };
+        var dstSig = new Signature(position, velocity);
+        var dstTypes = new[] { typeof(Position), typeof(Velocity) };
 
         var src = new Archetype(sig, types, capacity: 8);
         var srcRow = src.AddEntity(new Entity(1, 1));
         src.SetComponentAtTyped(0, srcRow, new Position(30, 40));
 
-        var dst = new Archetype(sig, types, capacity: 4);
+        var dst = new Archetype(dstSig, dstTypes, capacity: 4);
         dst.ForceChunkedForTesting();
         var dstRow = dst.AddEntity(new Entity(2, 1));
-        dst.CopySharedComponentsFrom(src, srcRow, dstRow);
+        dst.CopyRowAcrossEdge(src, srcRow, dstRow, extraColumn: 1, extraInDestination: true);
 
         Assert.False(src.IsChunked);
         Assert.True(dst.IsChunked);
@@ -2354,18 +2398,21 @@ public sealed class ArchetypeTests
     {
         var registry = new ComponentRegistry();
         var position = registry.GetOrCreate<Position>();
+        var velocity = registry.GetOrCreate<Velocity>();
         var sig = new Signature(position);
         var types = new[] { typeof(Position) };
+        var dstSig = new Signature(position, velocity);
+        var dstTypes = new[] { typeof(Position), typeof(Velocity) };
 
         var src = new Archetype(sig, types, capacity: 4);
         src.ForceChunkedForTesting();
         var srcRow = src.AddEntity(new Entity(1, 1));
         src.SetComponentAtTyped(0, srcRow, new Position(50, 60));
 
-        var dst = new Archetype(sig, types, capacity: 4);
+        var dst = new Archetype(dstSig, dstTypes, capacity: 4);
         dst.ForceChunkedForTesting();
         var dstRow = dst.AddEntity(new Entity(2, 1));
-        dst.CopySharedComponentsFrom(src, srcRow, dstRow);
+        dst.CopyRowAcrossEdge(src, srcRow, dstRow, extraColumn: 1, extraInDestination: true);
 
         Assert.True(src.IsChunked);
         Assert.True(dst.IsChunked);

@@ -10,6 +10,92 @@ public sealed class FrameDeltaTests
     private readonly record struct Health(int Value);
 
     // ══════════════════════════════════════════════════════════—
+    // Decoder varint fast/slow paths
+    // ══════════════════════════════════════════════════════════—
+
+    [Fact]
+    public void Decoder_round_trips_every_varint_width_mid_buffer_and_at_the_end()
+    {
+        // Widths 1-5 bytes. The decoder inlines varints of up to 4 bytes when at
+        // least 5 bytes remain and falls back to the checked loop otherwise, so
+        // every width is placed both mid-buffer and in the final bytes.
+        int[] values = { 0, 1, 127, 128, 16383, 16384, (1 << 21) - 1, 1 << 21,
+            (1 << 28) - 1, 1 << 28, int.MaxValue - 1 };
+        var expected = new List<(DeltaOpKind Kind, Entity Entity, int Type)>();
+        var delta = new FrameDelta();
+        foreach (var id in values)
+        {
+            foreach (var version in new[] { 1, 128, 1 << 21, 1 << 28, int.MaxValue })
+            {
+                var entity = new Entity(id, version);
+                delta.AddDestroy(entity);
+                expected.Add((DeltaOpKind.Destroy, entity, -1));
+            }
+        }
+
+        foreach (var type in values)
+        {
+            // Remove ends in its component type varint; the last one sits in
+            // the final bytes of the buffer.
+            var entity = new Entity(type, 1);
+            delta.AddRemove(entity, new ComponentType(type));
+            expected.Add((DeltaOpKind.Remove, entity, type));
+        }
+
+        var copy = new FrameDelta();
+        copy.Deserialize(delta.AsSpan());
+        Assert.Equal(expected.Count, copy.OperationCount);
+
+        foreach (var source in new[] { delta, copy })
+        {
+            var actual = new List<(DeltaOpKind Kind, Entity Entity, int Type)>();
+            var decoder = source.GetDecoder();
+            while (decoder.MoveNext())
+            {
+                var type = decoder.Kind == DeltaOpKind.Remove ? decoder.ReadComponentType().Value : -1;
+                actual.Add((decoder.Kind, decoder.Entity, type));
+            }
+
+            Assert.Equal(expected, actual);
+        }
+    }
+
+    [Fact]
+    public void Validate_does_not_allocate_in_steady_state()
+    {
+        // Reserve/Create/Set/Remove/Destroy all go through the state-machine
+        // sets, which are reused per thread once warm.
+        var world = new World();
+        var victims = new Entity[64];
+        for (var i = 0; i < victims.Length; i++)
+            victims[i] = world.Create(new Position(i, i));
+        var stream = new CommandStream(world);
+        for (var i = 0; i < 200; i++)
+        {
+            var e = stream.Create();
+            stream.Add(e, new Position(i, i));
+            stream.Add(e, new Velocity(1, 1));
+        }
+        for (var i = 0; i < victims.Length; i++)
+        {
+            if (i % 2 == 0)
+                stream.Set(victims[i], new Position(-i, -i));
+            else
+                stream.Destroy(victims[i]);
+        }
+        var delta = stream.Snapshot();
+
+        delta.Validate();
+        delta.Validate();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 10; i++)
+            delta.Validate();
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, allocated);
+    }
+
+    // ══════════════════════════════════════════════════════════—
     // Zero-allocation reusable Deserialize
     // ══════════════════════════════════════════════════════════—
 

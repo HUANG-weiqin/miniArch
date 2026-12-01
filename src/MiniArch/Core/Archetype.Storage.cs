@@ -414,10 +414,23 @@ internal sealed partial class Archetype
         Unsafe.CopyBlockUnaligned(ref *destination, ref GetColumnRef(this, columnIndex, row, size), (uint)size);
     }
 
+    /// <summary>
+    /// Base of one column of a flat (non-chunked) archetype; row r of the column
+    /// is at <c>base + r * elementSize</c>. The reference is valid only until the
+    /// archetype's storage is next reallocated (a row is added or the archetype
+    /// is promoted), so callers must drop it before any such operation.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ref byte GetFlatColumnBase(int columnIndex)
+    {
+        Debug.Assert(!IsChunked, "GetFlatColumnBase requires a flat archetype.");
+        return ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_data), _columnByteOffsets[columnIndex]);
+    }
+
     internal unsafe void WriteComponentRaw(int columnIndex, int row, byte* source)
     {
         var size = _elementSizes[columnIndex];
-        Unsafe.CopyBlockUnaligned(ref GetColumnRef(this, columnIndex, row, size), ref *source, (uint)size);
+        CopySmall(ref GetColumnRef(this, columnIndex, row, size), ref *source, size);
     }
 
     /// <summary>
@@ -444,19 +457,36 @@ internal sealed partial class Archetype
     // ──────────────────────────────────────────────
 
     /// <summary>
-    /// Copies the components <paramref name="source"/> shares with this
-    /// archetype from <paramref name="sourceRow"/> to <paramref name="destinationRow"/>.
+    /// Copies row <paramref name="sourceRow"/> of <paramref name="source"/> into row
+    /// <paramref name="destinationRow"/> of this archetype when the two signatures
+    /// differ by exactly one component. Columns follow the sorted signature, so
+    /// every other column keeps its order: <paramref name="extraColumn"/> is the
+    /// column only the larger archetype has, in this archetype for an Add
+    /// (<paramref name="extraInDestination"/>) and in the source for a Remove.
+    /// The caller already looked that column up, so no column is searched here.
     /// </summary>
-    internal void CopySharedComponentsFrom(Archetype source, int sourceRow, int destinationRow)
+    internal void CopyRowAcrossEdge(
+        Archetype source, int sourceRow, int destinationRow, int extraColumn, bool extraInDestination)
     {
-        var components = _signature.AsSpan();
-        for (var index = 0; index < components.Length; index++)
-        {
-            var component = components[index];
-            if (!source.TryGetComponentIndex(component, out var sourceColumnIndex))
-                continue;
+        Debug.Assert(
+            extraInDestination
+                ? _elementSizes.Length == source._elementSizes.Length + 1
+                : _elementSizes.Length + 1 == source._elementSizes.Length,
+            "CopyRowAcrossEdge needs signatures that differ by one component.");
 
-            CopyComponent(source, sourceColumnIndex, sourceRow, index, destinationRow);
+        var columns = _elementSizes.Length;
+        for (var column = 0; column < extraColumn && column < columns; column++)
+            CopyComponent(source, column, sourceRow, column, destinationRow);
+
+        if (extraInDestination)
+        {
+            for (var column = extraColumn + 1; column < columns; column++)
+                CopyComponent(source, column - 1, sourceRow, column, destinationRow);
+        }
+        else
+        {
+            for (var column = extraColumn; column < columns; column++)
+                CopyComponent(source, column + 1, sourceRow, column, destinationRow);
         }
     }
 

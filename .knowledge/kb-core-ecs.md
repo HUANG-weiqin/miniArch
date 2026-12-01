@@ -2,7 +2,7 @@
 title: MiniArch Core ECS
 module: MiniArch.Core
 description: Target ECS architecture for entities, archetypes, flat byte chunk storage, direct-index writes, signatures, and queries
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 # MiniArch Core ECS
 
@@ -21,7 +21,7 @@ updated: 2026-11-30
    - **World partial 文件族（5 个）**：详见 `kb-architecture-review.md` §10
   - **Archetype partial 文件族（3 个）**：
     - `Archetype.cs`：字段声明、构造函数（容量夹到一段、`ComputeElementSizes` 一次性校验组件类型）、metadata 属性（EntityCount/Capacity/ComponentTypes）、edge cache（`CacheEdge` 一次写 add/remove 双向）、component index resolution
-    - `Archetype.Storage.cs`：存储操作（chunk 访问 `ChunkCount`/`GetChunk*`、EnsureCapacity、GrowFlat、`PromoteToChunked`（零拷贝）、GrowChunked、AddEntity、AllocateRows、WriteEntityAt、`RemoveAt(row, records)`、`CompactRemoveRows`、component read/write、CopySharedComponentsFrom、`CopyRows`/`CopyRowsFrom`/`CopyRow`、packed backup、CopySmall）
+    - `Archetype.Storage.cs`：存储操作（chunk 访问 `ChunkCount`/`GetChunk*`、EnsureCapacity、GrowFlat、`PromoteToChunked`（零拷贝）、GrowChunked、AddEntity、AllocateRows、WriteEntityAt、`RemoveAt(row, records)`、`CompactRemoveRows`、component read/write、`CopyRowAcrossEdge`、`CopyRows`/`CopyRowsFrom`/`CopyRow`、packed backup、CopySmall）
     - `Archetype.TestHooks.cs`：`*ForTesting` 内部方法（ForceChunked、AddSegment），与生产职责分离
   - `ChunkView.cs`：**public** readonly struct，一个 chunk 的视图（flat 原型是 chunk 0；给用户 batch API 用）
   - `Signature.cs`：组件集合键（排序 `ComponentType[]` + `ComponentMask` 512-bit bitmask）；不实现 `IEnumerable`，遍历用 `AsSpan()`
@@ -51,7 +51,7 @@ updated: 2026-11-30
   - `World.GetSingleton<T>()` 扫描所有 archetype 返回唯一含 `T` 的实体（singleton 语义：0 或 >1 抛异常），O(archetypes) 冷路径
   - `World.EnsureCapacity` 负责提前扩好 entity metadata 存储，不预建批量销毁 scratch
    - `World.CreateEmpty` 创建空实体（无组件），适用于运行期决定组件集合的场景
-  - `Add/Remove`（`World.StructuralChange.cs`）先算目标签名，再通过 edge cache（`_addDestinationCache`/`_removeDestinationCache` `Archetype?[]` 按 componentId 直索引）找到目标 Archetype，用 `Archetype.CopySharedComponentsFrom` 搬迁共享组件
+  - `Add/Remove`（`World.StructuralChange.cs`）先算目标签名，再通过 edge cache（`_addDestinationCache`/`_removeDestinationCache` `Archetype?[]` 按 componentId 直索引）找到目标 Archetype，用 `Archetype.CopyRowAcrossEdge` 按列号搬迁共享组件
   - `Set` 在组件已存在时直接定位到 typed column 的 row，原地写回，不触发迁移
 - `EntityAccessor` 缓存 `(Archetype, RowIndex)`，后续 `Get<T>` / `Has<T>` 跳过 `_records` 查找和 version check（写入经 `Get<T>()` 返回的 ref）
 - `Destroy(Entity)` 只销毁指定实体，不沿组件内的 `Entity` 引用扩展目标
@@ -135,7 +135,7 @@ updated: 2026-11-30
 - **DebugMetrics 已删除**：YAGNI 清理，不再维护 debug 计数器和报告 API。替代方案：`ArchetypeStats` 纯快照式诊断（`World.GetArchetypeStats()`），零新增状态、零热路径开销。曾经的 `WorldStats`/`World.GetStats()` 只是 `EntityCount`/`EntityCapacity`/原型数的第二份表示，2026-11-30 删除（破坏性变更）
 - ~~**ICommandRecorder 保留**~~ — 已删除（YAGNI）。测试层直接使用 `CommandStream`
 - **Edge cache 内联**：增删目标缓存直接挂在 Archetype 上（`Archetype?[]` 按 componentId 直索引），无需独立 ArchetypeEdges 对象
-- **迁移拷贝内联**：`CopySharedComponentsFrom` 直接在 Archetype 上实现，无需 MigrationPlan class
+- **迁移拷贝内联**：`CopyRowAcrossEdge` 直接在 Archetype 上实现，无需 MigrationPlan class。两侧列都按签名排序，单组件边上只差一列：多出那一列之前列号相同，之后差 1，所以按列号逐列拷贝，不再按类型查列（2026-12-01 取代 `CopySharedComponentsFrom`）
 - `EntityCount` 在所有构建配置下都只统计 **alive entity**；reserved pending id 不计入结果
 - **Query 迭代顺序契约**（2026-07-19 由"创建顺序"升级为"签名排序"；2026-10-06 改用稳定类型身份，消除跨 World 注册顺序干扰）：
   - **Archetype 顺序** = 将每个签名内的组件类型身份按 ordinal 排序，再对身份序列做字典序比较，前缀相同则短签名在前。v5 可持久化类型的身份为精确 `AssemblyQualifiedName`；不得直接比较按运行时 `ComponentType.Value` 排列的成员。`PublishArchetypeSnapshot` 在新 archetype 发布时排序插入；原 `Signature`、组件列和 FrameDelta wire 仍使用运行时 ID。
@@ -201,9 +201,9 @@ world.Destroy(e);
 
 ## 坑点
 
-- 迁移由唯一的 `MoveEntity(entity, sourceInfo, destination)`（`World.StructuralChange.cs`，AggressiveInlining，返回目标行）完成：分配目标行、拷贝共享列、源行 swap-remove、更新 record。没有 try/catch 回滚——列号在移动前已解析，剩下的只是新行上的算术与 memcpy；异常区还会阻止内联（2026-11-30 删除，原 `MoveEntityCore`/`FinishMoveEntity`/`MoveEntityFromBytes` 合并）
+- 迁移由唯一的 `MoveEntity(entity, sourceInfo, destination, extraColumn, isAdd)`（`World.StructuralChange.cs`，AggressiveInlining，返回目标行）完成：分配目标行、按边拷贝共享列（`extraColumn` 是多出那一列在较宽一侧的列号）、源行 swap-remove、更新 record。没有 try/catch 回滚——列号在移动前已解析，剩下的只是新行上的算术与 memcpy；异常区还会阻止内联（2026-11-30 删除，原 `MoveEntityCore`/`FinishMoveEntity`/`MoveEntityFromBytes` 合并）
 - swap-remove 必须同时移动 entity 和每个组件列的对应 byte block（`Archetype.Storage.cs: RemoveAt(row, records)`，它自己修正被移动实体的 `RowIndex`）
-- Archetype 扩容后 `_columnByteOffsets` 重新计算，`CopySharedComponentsFrom` 中每次拷贝都动态解析 offset，因此安全
+- Archetype 扩容后 `_columnByteOffsets` 重新计算，`CopyRowAcrossEdge` 中每次拷贝都动态解析 offset，因此安全
 - `Create<T...>` 如果复用 `Add` 迁移路径，会留下中间态 archetype
 - Edge cache 用 `Archetype?[]` 按 componentId 直索引，当组件 ID 稀疏时数组可能膨胀
 - Add/Set/Remove 的当前语义：`Add<T>` 组件已存在时抛异常，`Set<T>` 组件不存在时抛异常，`Remove<T>` 组件不存在时 no-op（详见 `kb-design-rationale.md` §2.9）

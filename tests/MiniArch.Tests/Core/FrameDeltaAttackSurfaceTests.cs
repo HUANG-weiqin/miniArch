@@ -189,6 +189,76 @@ public sealed class FrameDeltaAttackSurfaceTests
         Assert.NotEqual(200, p.Y);
     }
 
+    // A size mismatch is accepted corruption only while the component's bytes
+    // stay inside the delta. When the declared size is short and the component
+    // runs past the delta's end, the copy would read past it: into stale bytes
+    // of a reused buffer, or past the array of an exactly sized one. The bytes
+    // beyond _length below stand in for both.
+    private static FrameDelta WithStaleTail(System.Collections.Generic.List<byte> ops, int opCount)
+    {
+        var length = ops.Count;
+        ops.AddRange(System.Linq.Enumerable.Repeat((byte)0xEE, 16));
+        return new FrameDelta { _buffer = ops.ToArray(), _length = length, _opCount = opCount };
+    }
+
+    [Fact]
+    public void BUG_replay_set_never_reads_component_bytes_past_the_delta_end()
+    {
+        var world = new World();
+        var e = world.CreateEmpty();
+        world.Add(e, new Position(100, 200));
+
+        var buf = new System.Collections.Generic.List<byte> { (byte)DeltaOpKind.Set };
+        buf.AddRange(Enc(e));
+        buf.AddRange(V(Component<Position>.ComponentType.Value));
+        buf.AddRange(V(1)); // declares 1 byte; Position is 8
+        buf.Add(0x42);
+
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => new CommandStream(world).Replay(WithStaleTail(buf, 1)));
+        Assert.Contains("remain in the delta", ex.Message);
+        Assert.True(world.TryGet(e, out Position p));
+        Assert.Equal(new Position(100, 200), p);
+    }
+
+    [Fact]
+    public void BUG_replay_add_never_reads_component_bytes_past_the_delta_end()
+    {
+        var world = new World();
+        var e = world.Create(new Health(5));
+
+        var buf = new System.Collections.Generic.List<byte> { (byte)DeltaOpKind.Add };
+        buf.AddRange(Enc(e));
+        buf.AddRange(V(Component<Position>.ComponentType.Value));
+        buf.AddRange(V(1)); // declares 1 byte; Position is 8
+        buf.Add(0x42);
+
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => new CommandStream(world).Replay(WithStaleTail(buf, 1)));
+        Assert.Contains("remain in the delta", ex.Message);
+        Assert.False(world.Has<Position>(e));
+    }
+
+    [Fact]
+    public void BUG_replay_create_never_reads_component_bytes_past_the_delta_end()
+    {
+        var world = new World();
+        var e = new Entity(0, 1);
+
+        var buf = new System.Collections.Generic.List<byte> { (byte)DeltaOpKind.Reserve };
+        buf.AddRange(Enc(e));
+        buf.Add((byte)DeltaOpKind.Create);
+        buf.AddRange(Enc(e));
+        buf.AddRange(V(1)); // one component
+        buf.AddRange(V(Component<Position>.ComponentType.Value));
+        buf.AddRange(V(1)); // declares 1 byte; Position is 8
+        buf.Add(0x42);
+
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => new CommandStream(world).Replay(WithStaleTail(buf, 2)));
+        Assert.Contains("remain in the delta", ex.Message);
+    }
+
     // ══════════════════════════════════════════════════════════
     //  5. Negative component count in Create
     // ══════════════════════════════════════════════════════════
@@ -627,5 +697,55 @@ public sealed class FrameDeltaAttackSurfaceTests
 
         var ex = Record.Exception(() => TestDelta.FromWire(wire));
         Assert.IsType<InvalidOperationException>(ex);
+    }
+
+    // A Set caches its archetype's column base. A Remove that moves rows into
+    // that archetype can reallocate its storage, so the Set after it must
+    // write to the current storage, not through the old base.
+    [Fact]
+    public void Replay_set_after_archetype_growth_writes_to_current_storage()
+    {
+        var world = new World();
+        var target = world.Create(new Position(0, 0));
+        var holders = new Entity[2000];
+        for (var i = 0; i < holders.Length; i++)
+            holders[i] = world.Create(new Position(-1, -1), new Health(i));
+
+        var posType = Component<Position>.ComponentType.Value;
+        var healthType = Component<Health>.ComponentType.Value;
+        var buf = new System.Collections.Generic.List<byte>();
+        void SetPos(Entity e, int x)
+        {
+            buf.Add((byte)DeltaOpKind.Set);
+            buf.AddRange(Enc(e));
+            buf.AddRange(V(posType));
+            buf.AddRange(V(8));
+            buf.AddRange(System.BitConverter.GetBytes(x));
+            buf.AddRange(System.BitConverter.GetBytes(0));
+        }
+
+        SetPos(target, 1);
+        for (var i = 0; i < holders.Length; i++)
+        {
+            buf.Add((byte)DeltaOpKind.Remove); // moves the holder into target's archetype
+            buf.AddRange(Enc(holders[i]));
+            buf.AddRange(V(healthType));
+            SetPos(target, i + 2); // a different value each time, so a lost write shows
+        }
+
+        var delta = new FrameDelta { _buffer = buf.ToArray(), _length = buf.Count, _opCount = buf.Count };
+        // Premise: the holders must move into target's own archetype, or the
+        // growth they cause never touches the storage target's Set writes to.
+        world.TryGetLocation(target, out var targetLocation);
+        world.TryGetLocation(holders[0], out var holderLocation);
+        var removeDestination = world.GetOrCreateArchetype(
+            holderLocation.Archetype!.Signature.Remove(Component<Health>.ComponentType));
+        Assert.Same(targetLocation.Archetype, removeDestination);
+
+        new CommandStream(world).Replay(delta);
+
+        Assert.False(world.Has<Health>(holders[0])); // the Remove really ran
+        Assert.True(world.TryGet(target, out Position p));
+        Assert.Equal(new Position(holders.Length + 1, 0), p);
     }
 }

@@ -2,7 +2,7 @@
 title: Knowledge Base Changelog
 module: Meta
 description: Chronological log of significant changes to the miniArch knowledge base and architecture
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 # Knowledge Base Changelog
 
@@ -33,6 +33,24 @@ updated: 2026-11-30
 ## 坑点
 
 - 旧条目里的符号、测试数和性能数字是当时的快照，可能已改名、删除或被后来的测量推翻；引用前先到模块页或代码里确认。
+
+## 2026-12-01 FrameDelta 解码器 / Validate 重写 + ReplayCore 重排（Unreleased）
+
+- 范围与状态：分支 `perf/framedelta-decoder`，基于 `main` `d2cb715`，所有者说“搞定提交”后作为一个提交落在该分支，未合入 `main`、未推送。所有者先要求“先重写解码器”，再给出目标“把 commandstream 代码整理到不再有收益为止”。
+- 为什么：11-30 分段 lab 显示 Replay 慢的大头是解码扫描（约 13 ns/op），`Validate` 比 Replay 还慢且创建帧每次分配约 958 KB。
+- 改了什么（数字、做法与 JIT 坑点见 `kb-command-stream.md`“2026-12-01 解码器 / 编码器 / Validate / Clone 重写之后”）：
+  - 解码器：局部游标、≤4 字节 varint 展开快路径、按值收 `pos` 的静态慢路径、throw helper、扫描移出 `try`。
+  - 编码器：`BeginOperation`/`WriteVarintAt` 内联快路径；Add/Set 合并为 `AddComponentData`，其余写入器 `NoInlining`。
+  - `Validate`：集合 `[ThreadStatic]` 复用、Add/Set/Remove 内联热路径、`ComponentSizeCache.TryGetSize` 按 id 数组。
+  - Clone：删除 `ComponentMerger`，store 条目经 `OverlayEntityEntries` 直接叠到 clone 链。
+  - ReplayCore 重排（同日续，见 `kb-command-stream.md` “2026-12-01 ReplayCore 重排”）：小热循环 + 不内联的 handler、Set 列缓存、Create 原型复用与一次解完组件头、`WriteComponentRaw` 用 `CopySmall`、free-list 尾部快路径。Replay 比 main 快 53–60%（Add/Remove 13%）。
+  - 修复早已存在的越界读：未校验 delta 声明尺寸偏小时，Replay 拷贝会读过 delta 末尾（3 个 `BUG_` 测试，见 `kb-code-review-findings.md`）。
+- 明确跳过：两遍式批量 Replay。重排后剩余差距主要是解码本身；两遍式原型（连续 Set 先解码进 run 缓冲再批量施加，两种缓冲布局）实测慢 43–56%，已还原（`kb-design-rationale.md` §4）。上午认为“连续 Set run 缓存列查找无收益”，循环重排后被推翻（快 15%，已采用）。`AlignCancelledBatchFreeListOrder` 与 Set 行位置缓存经复核保留（`kb-code-review-findings.md`）。
+- 对抗审阅：5 个维度（解码器、编码器、Validate、Clone/store、遗留物）各一个只读审阅，每条发现再由独立 agent 尝试反驳。7 条全部属实且均为低严重度，已在同批修掉：`ThrowComponentSizeMismatch` 二次查找导致的竞态消息（见 `kb-code-review-findings.md` 2026-12-01 段）、两个死 `using System.Buffers`、三处 KB 仍写着已删的 merger、CHANGELOG 零分配说法补上例外。另外 `WriteBatchComponent` 补上 `AggressiveInlining`，让录制路径 `WritePendingComponent` 保持拆分前的内联形态。
+- 续二（同日）：直接测量施加半边（decode-only 45 µs，施加 23 µs），Set 基址提升后 Set Replay 快约 8%（9 轮中位数 72.4 → 66.7 µs）。所有者批准后提交为 `836370e`，见 `kb-command-stream.md`“施加半边直接测量与 Set 基址提升”。
+- 续三（同日，所有者要求“提交到 perf/framedelta-decoder，然后继续 CommandStream.cs、Record、Pending、ComponentStore、Submit 这五个文件”）：编码侧 `SnapshotInto` 创建帧快 42–60%（`ComponentSlice` 去掉冗余 `byte[]`、倒填、`CopySmall`、静态 varint 写入器），Set 帧约 4%；独立只读审阅五个文件，修 2 个真 bug（DEBUG epoch 让多 deferred stream 在 Debug 下丢命令；`_submitEpoch` 过度同步让 `Submit` 在外来释放后物化幽灵行，各有 `BUG_` 测试），删约 180 行重复或死代码（含 `ApplySetOnly*`）。清理第一版让 Hero Attack 慢约 4%，原因是录制路径内联预算，`TryGetDeferredBatch` 标 `NoInlining` 后剩约 1%（噪声内）。细节见 `kb-command-stream.md`“编码侧（SnapshotInto）与五文件清理”、`kb-code-review-findings.md` 2026-12-01 epoch 段。
+- 续四（同日，目标仍是“整理到不再有收益为止”）：Hero Attack 采样里 `Submit` 约占 45%，于是改 Submit 物化。结构迁移按边拷贝行（`CopyRowAcrossEdge` 取代 `CopySharedComponentsFrom`，列号由调用方给出、不再逐列按类型查找）；pending 物化用 4 个 MRU 计划（链上类型精确序列 → 原型与列号）取代 homogeneous run 探测，删掉 CommandStream 自己的 mask cache、`MaterializePending`、World 的两个 raw 物化入口。create 类 Submit 快 21–55%，Hero Attack +10%，源码净减 104 行。数字、内联坑与验证见 `kb-command-stream.md`“同日续四”。
+- 验证（最终批次）：byte oracle 4800 帧 0 差异；Release/Debug 构建 0 警告；测试 Release 1063 + 2、Debug 1076 通过；soak（seed 111 2 万帧、sweep 20、determinism）、lockstep soak（seed 111 1 万帧、sweep 10、determinism）、BulletLockstep slice 2–9 均通过；两轮对抗审阅（解码/Validate 批 7 条已修，ReplayCore 批 0 条）；Hero 门禁与 main 交错 3 轮无回退（Movement 中位数 2523 vs 2409，Attack 1419 vs 1404）。
 
 ## 2026-11-30 重新发布 MiniArch 8.0.0（覆盖原 8.0.0）
 

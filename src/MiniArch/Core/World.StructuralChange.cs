@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
 using MiniArch.Core;
@@ -81,18 +82,20 @@ public sealed partial class World
     }
 
     /// <summary>
-    /// Moves a live entity to <paramref name="destination"/>: copies the columns
-    /// both archetypes share, swap-removes the source row and points the record
-    /// at the new row, which it returns. The caller writes any column the
-    /// destination adds. Nothing here can fail once the destination row exists,
-    /// so there is no rollback path.
+    /// Moves a live entity across a one-component edge to <paramref name="destination"/>:
+    /// copies the columns both archetypes share, swap-removes the source row and
+    /// points the record at the new row, which it returns. <paramref name="extraColumn"/>
+    /// is the added component's column in the destination, or the removed one's in
+    /// the source (see <see cref="Archetype.CopyRowAcrossEdge"/>). The caller writes
+    /// any column the destination adds. Nothing here can fail once the destination
+    /// row exists, so there is no rollback path.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int MoveEntity(Entity entity, EntityRecord sourceInfo, Archetype destination)
+    private int MoveEntity(Entity entity, EntityRecord sourceInfo, Archetype destination, int extraColumn, bool isAdd)
     {
         var source = sourceInfo.Archetype!;
         var row = destination.AddEntity(entity);
-        destination.CopySharedComponentsFrom(source, sourceInfo.RowIndex, row);
+        destination.CopyRowAcrossEdge(source, sourceInfo.RowIndex, row, extraColumn, isAdd);
 
         source.RemoveAt(sourceInfo.RowIndex, _records);
 
@@ -118,7 +121,7 @@ public sealed partial class World
 
         var destination = GetOrCreateAddDestination(archetype, componentType);
         var column = destination.GetComponentIndex(componentType);
-        var row = MoveEntity(entity, info, destination);
+        var row = MoveEntity(entity, info, destination, column, isAdd: true);
         destination.SetComponentAtTyped(column, row, in component);
     }
 
@@ -130,8 +133,12 @@ public sealed partial class World
             "Use Set<T> to overwrite, or remove the component first.");
     }
 
-    // Raw-byte paths: ReplayCore dispatches Add/Set ops here.
-    internal unsafe void ApplyRawAdd(Entity entity, EntityRecord info, ComponentType componentType, byte* source)
+    // Raw-byte Add for ReplayCore. It stays out of line: inlined into the replay
+    // loop it uses up the inline budget and leaves the record and column
+    // helpers as calls.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal unsafe void ApplyRawAdd(
+        Entity entity, EntityRecord info, ComponentType componentType, byte* source, int available)
     {
         var archetype = info.Archetype!;
         if (archetype.TryGetComponentIndex(componentType, out _))
@@ -143,22 +150,29 @@ public sealed partial class World
 
         var destination = GetOrCreateAddDestination(archetype, componentType);
         var column = destination.GetComponentIndex(componentType);
-        var row = MoveEntity(entity, info, destination);
+        var size = destination._elementSizes[column];
+        if (size > available)
+            ThrowReplayDataPastEnd(componentType, size, available);
+        var row = MoveEntity(entity, info, destination, column, isAdd: true);
         destination.WriteComponentRaw(column, row, source);
     }
 
-    internal static unsafe void ApplyRawSet(Entity entity, EntityRecord info, ComponentType componentType, byte* source)
-    {
-        var archetype = info.Archetype!;
+    // Replay copies a component's full size from the delta. An unvalidated
+    // delta can declare less data than that; the copy must still stay inside
+    // the delta (a reused buffer holds stale bytes past it, an exact one ends).
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void ThrowReplayDataPastEnd(ComponentType componentType, int size, int available) =>
+        throw new InvalidOperationException(
+            $"Replay failed: component type id {componentType.Value} needs {size} bytes of data, " +
+            $"but only {available} remain in the delta. Call FrameDelta.Validate() before Replay().");
 
-        if (!archetype.TryGetComponentIndex(componentType, out var componentIndex))
-        {
-            throw new InvalidOperationException(
-                $"Entity {entity} does not have component type {componentType.Value}.");
-        }
-
-        archetype.WriteComponentRaw(componentIndex, info.RowIndex, source);
-    }
+    // Replay's raw Set writes in place (ReplayCore); this is its missing-column throw.
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowReplaySetMissingComponent(Entity entity, ComponentType componentType) =>
+        throw new InvalidOperationException(
+            $"Entity {entity} does not have component type {componentType.Value}.");
 
     // Edge-cache hit stays inline; the first transition per edge creates the
     // destination archetype out of line.
@@ -193,12 +207,12 @@ public sealed partial class World
     internal void RemoveComponent(Entity entity, EntityRecord info, ComponentType componentType)
     {
         var archetype = info.Archetype!;
-        if (!archetype.TryGetComponentIndex(componentType, out _))
+        if (!archetype.TryGetComponentIndex(componentType, out var removedColumn))
             return;
 
         if (!archetype.TryGetRemoveDestination(componentType, out var destination))
             destination = CreateRemoveDestination(archetype, componentType);
 
-        MoveEntity(entity, info, destination!);
+        MoveEntity(entity, info, destination!, removedColumn, isAdd: false);
     }
 }

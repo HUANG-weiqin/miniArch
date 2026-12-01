@@ -2,7 +2,7 @@
 title: Cache & Memory Optimization Review
 module: MiniArch.Core
 description: Memory layout, cache behavior analysis, applied optimizations, and remaining opportunities for the ECS runtime
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 # Cache & Memory Optimization Review
 
@@ -19,7 +19,7 @@ MiniArch 的迭代热路径已经高度优化（pointer-bump、SoA、自适应 c
 ## 架构
 
 - `World.Create.cs` 的每个泛型组件组合持有一个进程级整数 ID；每个 World 用自己的 `Archetype?[]` 按 ID 缓存原型。预热后两个 World 交替 `Create` 均不分配，静态侧不持有 World 引用。
-- `RestoreState` 保留 archetype 对象和 Create 缓存；Load/Clone 从零容量 World 起步，只扩 snapshot slot 的 records/free list，不按总 slot 数预留批量 destroy scratch（`BUG_snapshot_load_and_clone_keep_destroy_scratch_lazy`）；`Dispose` 清理 World 的缓存数组。`CommandStream` 的 mask cache（`_lastMask*` + `_maskCache`）没有失效标记：archetype 从不移除，缓存的 mask→archetype 映射在 World 生命周期内不会过期（2026-11-30 删除了永不变化的 generation 字段，见 `kb-changelog.md`）。
+- `RestoreState` 保留 archetype 对象和 Create 缓存；Load/Clone 从零容量 World 起步，只扩 snapshot slot 的 records/free list，不按总 slot 数预留批量 destroy scratch（`BUG_snapshot_load_and_clone_keep_destroy_scratch_lazy`）；`Dispose` 清理 World 的缓存数组。`CommandStream` 的 MRU 物化计划（`_materializePlans`）跨 Submit 持有 `Archetype` 引用、没有失效标记：archetype 从不移除，计划在 World 生命周期内不会过期（2026-11-30 删除了永不变化的 generation 字段；2026-12-01 删除了 CommandStream 自己的 mask cache，见 `kb-command-stream.md`）。
 
 ## 决策
 
@@ -58,7 +58,7 @@ ChunkView (public readonly struct view, 直接包裹 Archetype 或其 Segment)
 | chunk transition | 数千次 | ✅ 3-5 次数组查找，可忽略 |
 | Entity Get/Set/Has | 取决于游戏逻辑 | ⚠️ `_records[id]` → 随机访问 |
 | Entity Create/Destroy | 取决于游戏逻辑 | ⚠️ 2 数组 × 2-4 次随机访问 |
-| Add/Remove component | 少见 | ⚠️ `Archetype.CopySharedComponentsFrom` |
+| Add/Remove component | 少见 | ⚠️ `Archetype.CopyRowAcrossEdge`（按“多出的一列”逐列拷贝，不再按类型查列） |
 | Query invalidation check | 每查询每帧 1 次 | ✅ 快路径: archetypeCount int-compare；未变时再逐个已匹配 archetype 比较 `ChunkCount`（flat 是 1）。不是固定两次 int 比较，详见 `kb-query-invalidation.md` |
 
 ## 已应用的优化
@@ -132,14 +132,14 @@ Hero perf 瓶颈继续推进时，保留了 4 个核心库内的低层微优化�
 |------|------|------|
 | 列对齐 SIMD | **暂不做** | 热路径不用 SIMD；有需求时一行改 `_columnByteOffsets` 对齐 |
 | `MoveNext` per-row 值拷贝 | **测量后决定** | C# struct 返回通常优化为寄存器传递 |
-| `CopySharedComponentsFrom` copy 排序 | **方案 A 值得做** | 排序开销极小，copy 时 cache 更友好 |
+| 迁移拷贝顺序 | **已解决（2026-12-01）** | `CopyRowAcrossEdge` 按列号顺序拷贝；两侧列都按签名排序，单组件边上列号只差“跳过一列” |
 | `EntityRecord` 压缩为无引用 metadata | **探索中** | 消除 8B Archetype 引用，但需间接寻址 |
 | NativeMemory + 64B alignment | **高天花板** | 单独替换 `byte[]` 不保证收益 |
-| ~~MigrationPlan 小优化~~ | **不存在** | 迁移拷贝已内联在 `Archetype.CopySharedComponentsFrom`，没有 MigrationPlan class |
+| ~~MigrationPlan 小优化~~ | **不存在** | 迁移拷贝已内联在 `Archetype.CopyRowAcrossEdge`，没有 MigrationPlan class |
 
 ## 坑点
 
-- **mask cache 无失效机制是有意的**：`CommandStream.ResolveArchetype` 只缓存 canonical mask，archetype 永不移除，所以不需要 generation。将来若引入 archetype 回收，必须同时给 `World._createArchetypeCache` 与 `CommandStream` mask cache 加失效（2026-11-30 已删除旧的 `_createArchetypeCacheGeneration`，它从不递增）。
+- **持有 archetype 引用的缓存都没有失效机制，这是有意的**：archetype 永不移除，所以不需要 generation。将来若引入 archetype 回收，必须同时给 `World._createArchetypeCache`、edge cache 与 `CommandStream._materializePlans` 加失效（2026-11-30 已删除旧的 `_createArchetypeCacheGeneration`，它从不递增；CommandStream 的 mask cache 已于 2026-12-01 删除，计划未命中直接走 `World.GetOrCreateArchetype`）。
 - **Edge cache 直索引**：按 componentId 直索引，component ID 稀疏时数组可能膨胀（见 `kb-architecture-review.md` §P2）
 - **公共 API 薄转发必须加 `[AggressiveInlining]`**：遗漏会导致迭代退化 41%
 - **`Archetype.ComputeColumnLayout` 列对齐**：当前每列起点按 `min(elementSize, 8)` 对齐（flat、每个 segment 与 packed backup 共用这份布局）；改为 64 会使每列浪费更多 padding（当前不做）
@@ -149,6 +149,6 @@ Hero perf 瓶颈继续推进时，保留了 4 个核心库内的低层微优化�
 - **看迭代热路径**：`Core/QueryCache.cs` 的 `EnsureRefreshed()` / `RebuildCache()` / `RefreshViewsOnly()`
 - **看实体随机访问**：`World.cs` 的 `TryGetLocation()`、`World.StructuralChange.cs` 的 `MoveEntity()`（唯一的行迁移实现）
 - **看 storage 布局**：`Archetype.Storage.cs` 的 `EnsureCapacity()`、`GetComponentRefAt<T>()`
-- **看迁移拷贝**：`Archetype.Storage.cs` 的 `CopySharedComponentsFrom()`、`CopySmall()`
+- **看迁移拷贝**：`Archetype.Storage.cs` 的 `CopyRowAcrossEdge()`、`CopySmall()`
 - **看 Create cache**：`World.Create.cs` 的 `CreateArchetypeCache<T...>.Id` / `GetCachedCreateArchetype()`；交替 World 零分配回归见 `MultiWorldCreateArchetypeCacheTests`
 - **看 edge cache**：`Archetype.cs` 的 `_addDestinationCache` / `_removeDestinationCache`

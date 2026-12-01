@@ -961,6 +961,70 @@ public sealed class CommandStreamTests
     }
 
     [Fact]
+    public void Pending_creates_cycling_more_shapes_than_plans_keep_their_values()
+    {
+        // Six chain shapes round-robin over two frames: more shapes than the
+        // materialization plans, so plans are evicted and rebuilt. Shapes 1 and 2
+        // hold the same component set in opposite Add order.
+        var world = new World();
+        var stream = new CommandStream(world);
+        for (var frame = 0; frame < 2; frame++)
+        {
+            var entities = new Entity[24];
+            for (var k = 0; k < entities.Length; k++)
+            {
+                var e = entities[k] = stream.Create();
+                switch (k % 6)
+                {
+                    case 0:
+                        stream.Add(e, new Position(k, frame));
+                        break;
+                    case 1:
+                        stream.Add(e, new Position(k, frame));
+                        stream.Add(e, new Velocity(-k, frame));
+                        break;
+                    case 2:
+                        stream.Add(e, new Velocity(-k, frame));
+                        stream.Add(e, new Position(k, frame));
+                        break;
+                    case 3:
+                        stream.Add(e, new Position(k, frame));
+                        stream.Add(e, new Health(k));
+                        break;
+                    case 4:
+                        stream.Add(e, new Health(k));
+                        stream.Add(e, new Velocity(-k, frame));
+                        stream.Add(e, new Position(k, frame));
+                        break;
+                    case 5:
+                        stream.Add(e, new C4(k));
+                        stream.Add(e, new C5(-k));
+                        break;
+                }
+            }
+            Assert.True(stream.Submit());
+
+            for (var k = 0; k < entities.Length; k++)
+            {
+                var e = entities[k];
+                var shape = k % 6;
+                Assert.Equal(shape != 5, world.TryGet(e, out Position p));
+                Assert.Equal(shape is 1 or 2 or 4, world.TryGet(e, out Velocity v));
+                Assert.Equal(shape is 3 or 4, world.TryGet(e, out Health h));
+                Assert.Equal(shape == 5, world.TryGet(e, out C4 c4));
+                Assert.Equal(shape == 5, world.TryGet(e, out C5 c5));
+                if (shape != 5) Assert.Equal(new Position(k, frame), p);
+                if (shape is 1 or 2 or 4) Assert.Equal(new Velocity(-k, frame), v);
+                if (shape is 3 or 4) Assert.Equal(new Health(k), h);
+                if (shape == 5) Assert.Equal((new C4(k), new C5(-k)), (c4, c5));
+            }
+        }
+
+        // {P}, {P,V}, {P,H}, {P,V,H}, {C4,C5}: both Add orders share {P,V}.
+        Assert.Equal(5, world.ArchetypeCount);
+    }
+
+    [Fact]
     public void Batch_create_N_entities_with_varied_components()
     {
         const int N = 128;
