@@ -29,19 +29,19 @@
 
 每节注明产生数据的 harness（均在 `tools/perf/` 下），所有引擎执行相同的工作量，使用 Release 编译。15 场景跨库对比的版本化记录（日期、库版本、环境、原始结果）只保存在 [`.knowledge/kb-ecs-comparison.md`](../.knowledge/kb-ecs-comparison.md)，这里不复制其数字。
 
-> **测试环境：** 11th Gen Intel Core i5-1135G7 @ 2.40GHz, 4 cores / 8 threads, Windows 11, .NET 8.0
-
 ### 1. CommandStream 游戏稳态场景（MiniArch vs Friflo）
 
-三种拟真游戏负载（`tools/perf/CommandBufferGame.Perf`）：
+三种拟真游戏负载（`tools/perf/CommandBufferGame.Perf`，`--warmup 3 --measure 10`）：
+
+> **测试环境：** AMD Ryzen 7 5700X3D (8C/16T), Windows 11, .NET 8.0, Friflo.Engine.ECS 3.6.0；2026-12-02，MiniArch main `7eab8f5`。MiniArch 取 3 轮均值，Friflo 取 5 轮均值（波动 ±2%）。
 
 | 场景 | **MiniArch CommandStream** | Friflo | Stream vs Friflo |
 |---|---|---|---|
-| SteadyCombat（20K 角色 + 8K 弹幕） | **3,486** t/s | 3,254 | **+7%** |
-| ParticleStorm（4K/帧 粒子创建销毁） | **1,502** t/s | 1,517 | -1%（持平） |
-| HeroLight（1K 角色，轻量请求） | **343,918** t/s | 342,476 | **+0.4%** |
+| SteadyCombat（20K 角色 + 8K 弹幕） | **5,196** t/s | 3,929 | **+32%** |
+| ParticleStorm（4K/帧 粒子创建销毁） | **3,516** t/s | 1,798 | **+96%** |
+| HeroLight（1K 角色，轻量请求） | **596,424** t/s | 362,205 | **+65%** |
 
-MiniArch CommandStream 在这三个场景中与 Friflo 持平或略快。
+MiniArch CommandStream 在这三个场景中都快于 Friflo，建实体和销毁越多（ParticleStorm）差距越大。
 
 ### 2. 15 游戏场景全面对比（MiniArch vs Friflo vs Arch）
 
