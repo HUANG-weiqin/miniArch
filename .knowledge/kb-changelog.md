@@ -34,6 +34,11 @@ updated: 2026-12-02
 
 - 旧条目里的符号、测试数和性能数字是当时的快照，可能已改名、删除或被后来的测量推翻；引用前先到模块页或代码里确认。
 
+## 2026-12-02 发布 MiniArch 8.1.0
+
+- `CHANGELOG.md` 的 Unreleased（`perf/framedelta-decoder` 合并 `7cf8910` 与 `perf/submit-hotspots` 合并 `cdfd058`）全部作为 **8.1.0** 发布：性能改进和 3 个修复，公共 API 与 wire 格式不变，所以升次版本。下面几条里的“未推送、未发版 / Unreleased”状态到此为止。
+- 流程同 8.0.0：`release: prepare` 提交、annotated tag `v8.1.0`、`tools/scripts/pack.ps1` 打包到本地源 `artifacts/nuget`，不推 nuget.org。
+
 ## 2026-12-02 第三轮：全库调研后的候选（分支 `perf/submit-hotspots`）
 
 - 范围与状态：所有者给出新目标“持续优化 miniarch，直到没有什么可以继续优化，过大复杂度换较少收益的方案要拒绝”，并要求机器被占用时派只读子 agent（最多 3 个）调研、回来后由主线程亲自挑点实测。第二轮已提交为 `7b9964b`；本轮接着落在同一分支（`c724719`、`bed6990`）。所有者说“合并”后以 `--no-ff` 合入 main 为 `cdfd058`（分支头 `bed6990`），未推送、未发版（CHANGELOG 仍记在 Unreleased）。
