@@ -1,15 +1,15 @@
 ---
 title: CommandStream Game Steady-State Perf
 module: CommandBufferGame.Perf
-description: Independent MiniArch CommandStream vs Friflo vs Arch command-buffer + reused-world steady game benchmark
-updated: 2026-11-30
+description: Independent MiniArch CommandStream vs Friflo command-buffer + reused-world steady game benchmark (three scenarios)
+updated: 2026-12-02
 ---
 # CommandStream Game Steady-State Perf
 
 ## 这个模块是干什么的
 
 - 这个模块负责：
-  - 用独立 perf 项目对比 MiniArch CommandStream、Friflo、Arch 的 command buffer + World/Store 全链路。
+  - 用独立 perf 项目对比 MiniArch CommandStream 与 Friflo 的 command buffer + World/Store 全链路，三个场景：SteadyCombat、ParticleStorm、HeroLight。`Main` 只跑这两方；`ArchSteadyCombatWorld` / `ArchParticleStormWorld` 类还在文件里，但没有接进 `Main`。
   - 模拟长期稳定游戏 tick：query 读取、record 命令、submit/playback 应用到复用 world。
   - 输出吞吐、checksum、live count、GC、heap delta，以及 query/record/apply 阶段占比。
 - 这个模块不负责：
@@ -67,6 +67,20 @@ updated: 2026-11-30
 - 容易误判的地方：
   - Debug 运行的结果无意义，必须使用 `-c Release`。
   - heap delta 受包内部缓存和运行时行为影响，要结合 GC counts 与长时间趋势看。
+  - HeroLight 的 MiniArch 分配（约 15 次 gen0/10 s，heap Δ 在 24 KB～41 MB 之间跳）来自测试代码每 tick 现场 `new QueryDescription().With<T>()`：每次 `With` 分配一个 `Type[]`。不是 CommandStream 分配；SteadyCombat / ParticleStorm 两方都是 0 GC。
 - 改这里时要特别小心：
   - 改 spawn/destroy 数量时，三方都必须同步改。
   - 改 query 条件时，确保 actor query 不误扫 projectile，projectile query 不误扫 actor。
+
+## 最新读数（2026-12-02）
+
+- 结论：当前 main（`7eab8f5`）三个场景都领先 Friflo：SteadyCombat +32%，ParticleStorm 约 1.96×，HeroLight +65%。相对 12-01 之前的 main（`d2cb715`，即 8.0.0），ParticleStorm +48%，HeroLight +16%，SteadyCombat +11%。
+- 环境：AMD Ryzen 7 5700X3D，Release，`--warmup 3 --measure 10`；Friflo 3.6.0。旧 main 与新 main 交替跑（新 3 轮、旧 2 轮取均值），Friflo 5 次读数波动 ±2%，机器安静。
+
+| 场景 | 新 main ticks/s | 旧 main（d2cb715） | Friflo | 新 vs Friflo | 新 vs 旧 |
+|---|---|---|---|---|---|
+| SteadyCombat（20K 角色 + 8K 弹幕） | 5,196 | 4,685 | 3,929 | +32% | +11% |
+| ParticleStorm（4K/帧 创建销毁） | 3,516 | 2,378 | 1,798 | +96% | +48% |
+| HeroLight（1K 角色，两次 Submit/帧） | 596,424 | 513,915 | 362,205 | +65% | +16% |
+
+- `docs/comparison.md` §1 的旧表（+7% / -1% / +0.4%）是另一台机器（i5-1135G7）上更早代码的数字，不能和这里直接比。
