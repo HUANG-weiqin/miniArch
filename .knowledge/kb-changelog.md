@@ -2,7 +2,7 @@
 title: Knowledge Base Changelog
 module: Meta
 description: Chronological log of significant changes to the miniArch knowledge base and architecture
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 # Knowledge Base Changelog
 
@@ -33,6 +33,21 @@ updated: 2026-12-01
 ## 坑点
 
 - 旧条目里的符号、测试数和性能数字是当时的快照，可能已改名、删除或被后来的测量推翻；引用前先到模块页或代码里确认。
+
+## 2026-12-02 第三轮：全库调研后的候选（分支 `perf/submit-hotspots`）
+
+- 范围与状态：所有者给出新目标“持续优化 miniarch，直到没有什么可以继续优化，过大复杂度换较少收益的方案要拒绝”，并要求机器被占用时派只读子 agent（最多 3 个）调研、回来后由主线程亲自挑点实测。第二轮已提交为 `7b9964b`；本轮接着落在同一分支，未合入、未推送。
+- 改了什么（数字见 `kb-command-stream.md`“第三轮”）：`CopyRowAcrossEdge` 每行解析一次 chunk 并强制内联、`KillEntityRecords` 局部变量化、Replay Create 4 槽原型缓存、`Validate` 热路径局部状态 + (type, size) 去重、`Validate` 四个集合合成一张状态表。
+- 明确否决（实测，已还原）：物化按行解析、手写 `Entity.Equals`、`EnsureRefreshed` 移出内联、Add 跳过已有检查、`ComponentBucketQuery` 循环上界；另有 7 项评估后不做，理由同页。
+- 验证：见模块页。
+
+## 2026-12-02 Submit 热点第二轮（分支 `perf/submit-hotspots`）
+
+- 范围与状态：所有者说“Merge into main”后，`perf/framedelta-decoder` 合入 main（`7cf8910`），目标“整理到不再有收益为止”仍未达成：剩余热点当时没量过。从 main 拉出 `perf/submit-hotspots` 继续，未合入、未推送。
+- 为什么：重新采样当前 main 的 Hero Attack，Submit 约 39%，前几项是 `ApplyMixed`、物化、没内联的 `Add`、`FindBatchComponent`、`RemoveAt`。
+- 改了什么（数字见 `kb-command-stream.md`“Submit 热点第二轮”）：pending batch 类型位图（Add 跳过链查找）、计划内联扫描不重排、`CopyRowAcrossEdge` 单循环、Submit 的 Destroy 推迟行拷贝（`World.DestroyEachIfAlive`，结果与逐个删除相同）、5 个 batch 并行数组合成 `Batch` 结构体数组。Hero Attack-only 约 1469 → 1646 rounds/s。
+- 明确否决（实测，已还原）：Submit 直接用 `World.Destroy(span)`（改变存活行布局）、物化合成一遍、全 Add store 推迟补洞、`AddEntity` 内联快路径。
+- 验证：见模块页。
 
 ## 2026-12-01 FrameDelta 解码器 / Validate 重写 + ReplayCore 重排（Unreleased）
 

@@ -29,11 +29,12 @@ public sealed partial class CommandStream
         public Archetype Archetype = null!;
     }
 
-    // Most recently used first. A frame usually creates a few entity shapes, in
-    // runs or interleaved; each batch whose chain matches a recent plan skips
-    // the mask build, archetype lookup and column lookups.
+    // A frame usually creates a few entity shapes, in runs or interleaved; each
+    // batch whose chain matches a plan skips the mask build, archetype lookup
+    // and column lookups. A miss rebuilds the plans in turn.
     private const int MaterializePlanCount = 4;
     private readonly MaterializePlan[] _materializePlans = CreateMaterializePlans();
+    private int _nextMaterializePlan;
 
     private static MaterializePlan[] CreateMaterializePlans()
     {
@@ -53,11 +54,11 @@ public sealed partial class CommandStream
         {
             for (var batchIdx = 0; batchIdx < _pendingBatchCount; batchIdx++)
             {
-                if (_batchCanceled[batchIdx])
+                if (_batches[batchIdx].Canceled)
                     continue;
 
-                var entity = _batchEntities[batchIdx];
-                var count = _batchCompCounts[batchIdx];
+                var entity = _batches[batchIdx].Entity;
+                var count = _batches[batchIdx].Count;
                 if (count == 0)
                 {
                     _world.MaterializeEmptyReservedEntity(entity);
@@ -68,7 +69,7 @@ public sealed partial class CommandStream
                 var archetype = plan.Archetype;
                 var row = _world.PlaceEntityInArchetype(entity, archetype);
                 var columns = plan.Columns;
-                var current = _batchHeads[batchIdx];
+                var current = _batches[batchIdx].Head;
                 for (var i = 0; i < count; i++)
                 {
                     ref var component = ref _batchComps[current];
@@ -79,39 +80,27 @@ public sealed partial class CommandStream
         }
     }
 
-    // Returns the plan for this batch's chain shape. Only the hit on the most
-    // recent plan stays inline; inlining the search and the rebuild (which
-    // reaches World.GetOrCreateArchetype) used up the loop's inline budget and
-    // turned the column writes into calls.
+    // Returns the plan for this batch's chain shape. The search stays inline
+    // and never reorders, so alternating shapes hit without a call; the rebuild
+    // is out of line because inlining it (it reaches World.GetOrCreateArchetype)
+    // used up the loop's inline budget and turned the column writes into calls.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private MaterializePlan GetMaterializePlan(int batchIdx, int count)
     {
-        var first = _materializePlans[0];
-        return PlanMatches(first, batchIdx, count)
-            ? first
-            : FindOrBuildMaterializePlan(batchIdx, count);
+        foreach (var plan in _materializePlans)
+        {
+            if (PlanMatches(plan, batchIdx, count))
+                return plan;
+        }
+        return RebuildMaterializePlan(batchIdx, count);
     }
 
-    // Moves a matching older plan to the front, or rebuilds the least recently
-    // used one for this shape.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private MaterializePlan FindOrBuildMaterializePlan(int batchIdx, int count)
+    private MaterializePlan RebuildMaterializePlan(int batchIdx, int count)
     {
-        var plans = _materializePlans;
-        var index = 1;
-        while (index < plans.Length && !PlanMatches(plans[index], batchIdx, count))
-            index++;
-
-        if (index == plans.Length)
-        {
-            index--;
-            BuildMaterializePlan(plans[index], batchIdx, count);
-        }
-
-        var plan = plans[index];
-        for (var i = index; i > 0; i--)
-            plans[i] = plans[i - 1];
-        plans[0] = plan;
+        var plan = _materializePlans[_nextMaterializePlan];
+        _nextMaterializePlan = (_nextMaterializePlan + 1) % MaterializePlanCount;
+        BuildMaterializePlan(plan, batchIdx, count);
         return plan;
     }
 
@@ -121,7 +110,7 @@ public sealed partial class CommandStream
             return false;
 
         var types = plan.Types;
-        var current = _batchHeads[batchIdx];
+        var current = _batches[batchIdx].Head;
         for (var i = 0; i < count; i++)
         {
             ref var component = ref _batchComps[current];
@@ -145,7 +134,7 @@ public sealed partial class CommandStream
 
         var types = plan.Types.AsSpan(0, count);
         var builder = new MaskBuilder();
-        var current = _batchHeads[batchIdx];
+        var current = _batches[batchIdx].Head;
         for (var i = 0; i < count; i++)
         {
             ref var component = ref _batchComps[current];
@@ -187,13 +176,13 @@ public sealed partial class CommandStream
             // placeholder never touched an allocator and emits nothing.
             for (var i = 0; i < _pendingBatchCount; i++)
             {
-                if (!_batchCanceled[i])
-                    delta.AddReserve(_batchEntities[i]);
+                if (!_batches[i].Canceled)
+                    delta.AddReserve(_batches[i].Entity);
             }
 
             for (var i = 0; i < _pendingBatchCount; i++)
             {
-                if (!_batchCanceled[i])
+                if (!_batches[i].Canceled)
                     EmitCreate(delta, i);
             }
             return;
@@ -204,10 +193,10 @@ public sealed partial class CommandStream
         // mirrors both, so a later Create of the frame can reuse it.
         for (var i = 0; i < _pendingBatchCount; i++)
         {
-            var entity = _batchEntities[i];
+            var entity = _batches[i].Entity;
             delta.AddReserve(entity);
 
-            if (_batchCanceled[i])
+            if (_batches[i].Canceled)
                 delta.AddRelease(entity);
             else
                 EmitCreate(delta, i);
@@ -219,10 +208,10 @@ public sealed partial class CommandStream
         // The wire lists a Create's components in ascending type id. The chain
         // is newest first, so filling from the back restores insertion order,
         // which is already sorted when components were added in type-id order.
-        var count = _batchCompCounts[index];
+        var count = _batches[index].Count;
         ArrayGrowth.EnsureLength(ref _createScratch, count, 16);
         var components = _createScratch.AsSpan(0, count);
-        var current = _batchHeads[index];
+        var current = _batches[index].Head;
         for (var i = count - 1; i >= 0; i--)
         {
             ref var component = ref _batchComps[current];
@@ -231,7 +220,7 @@ public sealed partial class CommandStream
         }
 
         SortByComponentType(components);
-        delta.AddCreate(_batchEntities[index], components, _batchBuf);
+        delta.AddCreate(_batches[index].Entity, components, _batchBuf);
     }
 
     private static void SortByComponentType(Span<ComponentSlice> components)
@@ -282,7 +271,7 @@ public sealed partial class CommandStream
             // Guard against a stale mapping: the batch must still hold this exact entity.
             batchIdx = _pendingBatch[id];
             if ((uint)batchIdx < (uint)_pendingBatchCount &&
-                !_batchCanceled[batchIdx] && _batchEntities[batchIdx] == entity)
+                !_batches[batchIdx].Canceled && _batches[batchIdx].Entity == entity)
                 return true;
         }
         batchIdx = -1;
@@ -307,7 +296,7 @@ public sealed partial class CommandStream
         if ((uint)seq < (uint)_deferredSeq)
         {
             batchIdx = _pendingBatchDeferredArr[seq];
-            Debug.Assert(batchIdx < 0 || !_batchCanceled[batchIdx], "A mapped placeholder seq points at a cancelled batch.");
+            Debug.Assert(batchIdx < 0 || !_batches[batchIdx].Canceled, "A mapped placeholder seq points at a cancelled batch.");
             return batchIdx >= 0;
         }
         batchIdx = -1;
@@ -335,9 +324,9 @@ public sealed partial class CommandStream
                     var epochInSync = _submitEpoch == _world.ReservedReleaseEpoch;
                     _world.ReleaseReservedEntity(entity);
                     _pendingBatch[id] = -1;
-                    _batchHeads[batchIdx] = -1;
-                    _batchCompCounts[batchIdx] = 0;
-                    _batchCanceled[batchIdx] = true;
+                    _batches[batchIdx].Head = -1;
+                    _batches[batchIdx].Count = 0;
+                    _batches[batchIdx].Canceled = true;
                     _cancelledBatchCount++;
                     if (epochInSync)
                         _submitEpoch = _world.ReservedReleaseEpoch;
@@ -353,9 +342,9 @@ public sealed partial class CommandStream
                 if (batchIdx >= 0)
                 {
                     _pendingBatchDeferredArr[seq] = -1;
-                    _batchHeads[batchIdx] = -1;
-                    _batchCompCounts[batchIdx] = 0;
-                    _batchCanceled[batchIdx] = true;
+                    _batches[batchIdx].Head = -1;
+                    _batches[batchIdx].Count = 0;
+                    _batches[batchIdx].Canceled = true;
                     _cancelledBatchCount++;
                 }
             }
@@ -382,12 +371,15 @@ public sealed partial class CommandStream
     private void WriteBatchComponent<T>(int batchIdx, in T component) where T : unmanaged
     {
         var type = Component<T>.ComponentType;
-        var node = FindBatchComponent(batchIdx, type);
-        if (node >= 0)
+        if ((_batches[batchIdx].TypeBits & (1UL << type.Value)) != 0)
         {
-            // Last write wins: overwrite the type's value in place.
-            Unsafe.WriteUnaligned(ref _batchBuf[_batchComps[node].Offset], component);
-            return;
+            var node = FindBatchComponent(batchIdx, type);
+            if (node >= 0)
+            {
+                // Last write wins: overwrite the type's value in place.
+                Unsafe.WriteUnaligned(ref _batchBuf[_batchComps[node].Offset], component);
+                return;
+            }
         }
 
         var size = Unsafe.SizeOf<T>();
@@ -398,7 +390,7 @@ public sealed partial class CommandStream
 
     private int FindBatchComponent(int batchIdx, ComponentType type)
     {
-        var current = _batchHeads[batchIdx];
+        var current = _batches[batchIdx].Head;
         while (current >= 0)
         {
             ref var component = ref _batchComps[current];
@@ -424,32 +416,34 @@ public sealed partial class CommandStream
     private void CommitBatchComponent(int batchIdx, ComponentType type, int offset, int size)
     {
         ArrayGrowth.EnsureLength(ref _batchComps, _batchCompTotal + 1, 256);
+        ref var chain = ref _batches[batchIdx];
         _batchComps[_batchCompTotal] = new BatchedComponent
         {
             Type = type,
             Offset = offset,
             Size = size,
-            Next = _batchHeads[batchIdx],
+            Next = chain.Head,
         };
-        _batchHeads[batchIdx] = _batchCompTotal;
+        chain.Head = _batchCompTotal;
+        chain.Count++;
+        chain.TypeBits |= 1UL << type.Value;
         _batchCompTotal++;
-        _batchCompCounts[batchIdx]++;
     }
 
     private void RemoveBatchComponent(int batchIdx, ComponentType type)
     {
         var previous = -1;
-        var current = _batchHeads[batchIdx];
+        var current = _batches[batchIdx].Head;
         while (current >= 0)
         {
             ref var component = ref _batchComps[current];
             if (component.Type == type)
             {
                 if (previous < 0)
-                    _batchHeads[batchIdx] = component.Next;
+                    _batches[batchIdx].Head = component.Next;
                 else
                     _batchComps[previous].Next = component.Next;
-                _batchCompCounts[batchIdx]--;
+                _batches[batchIdx].Count--;
                 return;
             }
             previous = current;

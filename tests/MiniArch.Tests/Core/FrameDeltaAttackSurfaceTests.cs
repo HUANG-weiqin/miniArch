@@ -157,6 +157,36 @@ public sealed class FrameDeltaAttackSurfaceTests
         Assert.Contains("but delta declares", ex.Message);
     }
 
+    // Validate checks each (type, size) once per run of equal pairs; a pair that
+    // differs in either part after a valid run is still checked.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Validate_rejects_a_size_mismatch_after_valid_ops_of_another_pair(bool sameType)
+    {
+        var posType = Component<Position>.ComponentType.Value;
+        var hpType = Component<Health>.ComponentType.Value;
+        var buf = new System.Collections.Generic.List<byte>();
+        for (var i = 0; i < 2; i++)
+        {
+            buf.Add((byte)DeltaOpKind.Set);
+            buf.AddRange(Enc(new Entity(i, 1)));
+            buf.AddRange(V(posType));
+            buf.AddRange(V(8));
+            buf.AddRange(new byte[8]);
+        }
+        buf.Add((byte)DeltaOpKind.Set);
+        buf.AddRange(Enc(new Entity(2, 1)));
+        buf.AddRange(V(sameType ? posType : hpType));
+        buf.AddRange(V(sameType ? 4 : 8)); // Position is 8 bytes, Health 4
+        buf.AddRange(new byte[sameType ? 4 : 8]);
+
+        var delta = new FrameDelta { _buffer = buf.ToArray(), _length = buf.Count, _opCount = 3 };
+
+        var ex = Assert.Throws<InvalidOperationException>(() => delta.Validate());
+        Assert.Contains("but delta declares", ex.Message);
+    }
+
     [Fact]
     public void Replay_without_validate_accepts_size_mismatch_and_corrupts_data()
     {

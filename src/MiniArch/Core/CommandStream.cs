@@ -33,10 +33,7 @@ public sealed partial class CommandStream
     // live in _batchBuf.
     private int _pendingBatchCount;
     private int _cancelledBatchCount;
-    private Entity[] _batchEntities = [];
-    private bool[] _batchCanceled = [];
-    private int[] _batchHeads = [];
-    private int[] _batchCompCounts = [];
+    private Batch[] _batches = [];
     private BatchedComponent[] _batchComps = [];
     private int _batchCompTotal;
     private byte[] _batchBuf = [];
@@ -200,17 +197,9 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int AllocBatchSlot(Entity entity)
     {
-        ArrayGrowth.EnsureLength(ref _batchHeads, _pendingBatchCount + 1, 16);
-        ArrayGrowth.EnsureLength(ref _batchCompCounts, _pendingBatchCount + 1, 16);
-        if (_pendingBatchCount >= _batchEntities.Length)
-            Array.Resize(ref _batchEntities, _batchHeads.Length);
-        if (_pendingBatchCount >= _batchCanceled.Length)
-            Array.Resize(ref _batchCanceled, _batchHeads.Length);
+        ArrayGrowth.EnsureLength(ref _batches, _pendingBatchCount + 1, 16);
         var batchIdx = _pendingBatchCount++;
-        _batchHeads[batchIdx] = -1;
-        _batchCompCounts[batchIdx] = 0;
-        _batchEntities[batchIdx] = entity;
-        _batchCanceled[batchIdx] = false;
+        _batches[batchIdx] = new Batch { Entity = entity, Head = -1 };
         return batchIdx;
     }
 
@@ -248,7 +237,7 @@ public sealed partial class CommandStream
 
         // Probe only the final values: archetype bytes that an overlay
         // superseded or removed must not flag the frame.
-        for (var node = _batchHeads[batchIdx]; node >= 0; node = _batchComps[node].Next)
+        for (var node = _batches[batchIdx].Head; node >= 0; node = _batchComps[node].Next)
         {
             var component = _batchComps[node];
             FlagFrameIfMayContainPlaceholder(component.Type,
@@ -261,7 +250,7 @@ public sealed partial class CommandStream
         // Copy each value of the source chain into the clone's own buffer space.
         // ReserveBatchBufSpace may replace _batchBuf and CommitBatchComponent may
         // replace _batchComps, so the source node is read by value first.
-        var current = _batchHeads[srcBatchIdx];
+        var current = _batches[srcBatchIdx].Head;
         while (current >= 0)
         {
             var source = _batchComps[current];
@@ -369,7 +358,7 @@ public sealed partial class CommandStream
         // Either way Clear does not rely on the caller having materialized anything.
         for (var i = 0; i < _pendingBatchCount; i++)
         {
-            var entity = _batchEntities[i];
+            var entity = _batches[i].Entity;
             if (entity.Id < 0) continue;
             _pendingBatch[entity.Id] = -1;
             // A cancelled immediate batch was already released by
@@ -518,7 +507,7 @@ public sealed partial class CommandStream
             var real = _world.ReserveEntity();
             resolveMap[seq] = real;
 
-            _batchEntities[batchIdx] = real;
+            _batches[batchIdx].Entity = real;
 
             GrowPendingBatchFor(real.Id);
             _pendingBatch[real.Id] = batchIdx;
@@ -535,10 +524,10 @@ public sealed partial class CommandStream
         // Resolve embedded Entity refs in each live pending entity's final values.
         for (var i = 0; i < _pendingBatchCount; i++)
         {
-            if (_batchCanceled[i])
+            if (_batches[i].Canceled)
                 continue;
 
-            var current = _batchHeads[i];
+            var current = _batches[i].Head;
             while (current >= 0)
             {
                 ref var component = ref _batchComps[current];
@@ -561,5 +550,18 @@ public sealed partial class CommandStream
         public int Offset;
         public int Size;
         public int Next;
+    }
+
+    // One pending entity: its handle, its component chain (newest node, -1
+    // when empty, and node count), whether it was cancelled, and bit (type id
+    // % 64) of every type ever linked into the chain. A clear bit proves the
+    // type is absent, so most Adds skip the chain walk.
+    private struct Batch
+    {
+        public Entity Entity;
+        public int Head;
+        public int Count;
+        public ulong TypeBits;
+        public bool Canceled;
     }
 }

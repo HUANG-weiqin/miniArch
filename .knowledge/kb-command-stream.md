@@ -2,7 +2,7 @@
 title: Command Stream Runtime
 module: MiniArch.Core CommandStream
 description: CommandStream 的三段帧状态（pending 链录制时折叠 / typed store / destroy）、consume-time 校验、Submit/Snapshot/Replay 确定性、写出期预算与回滚时间线契约
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 # Command Stream Runtime
 
@@ -22,7 +22,7 @@ updated: 2026-12-01
 |---|---|
 | `CommandStream.cs` | 帧状态字段（三段：pending batch 链、typed store、destroy 列表）、构造时固定的 `_deferredEntities`、record helper、Clone、Clear、`ResetFrame`、deferred 解析 |
 | `CommandStream.Record.cs` | public mutator；existing component command 的无锁 append |
-| `CommandStream.Pending.cs` | pending batch 链（录制时折叠）、materialize（4 个 MRU 物化计划）、`EmitPendingEntities` 写出 |
+| `CommandStream.Pending.cs` | pending batch 链（录制时折叠）、materialize（4 个物化计划）、`EmitPendingEntities` 写出 |
 | `CommandStream.ComponentStore.cs` | typed entries、stale prune、preflight、apply/emit |
 | `EntityFieldResolver.cs` | Entity-bearing component graph validation、actual CLR offsets、InlineArray stride、in-place resolution |
 | `CommandStream.Submit.cs` | Validate/Submit/Snapshot/Replay、consume preparation |
@@ -185,7 +185,7 @@ CPU 频率与后台进程会让独立进程结果明显波动。候选 A/B 应�
 
 ### 2026-09-01 homogeneous pending Create run
 
-> 2026-12-01 起被 MRU 物化计划取代（见“同日续四”）：run 探测、`blockedRawCount`、`MaterializePending` 与 World 的 raw / raw-at-columns 入口都已删除。以下为历史记录；逐实体 `PlaceEntityInArchetype` + `AllocateRows(1)` 的约束仍然成立。
+> 2026-12-01 起被物化计划取代（见“同日续四”；2026-12-02 起计划不再按 MRU 排序，见“Submit 热点第二轮”）：run 探测、`blockedRawCount`、`MaterializePending` 与 World 的 raw / raw-at-columns 入口都已删除。以下为历史记录；逐实体 `PlaceEntityInArchetype` + `AllocateRows(1)` 的约束仍然成立。
 
 普通 pending Create 现在只在 consume 期识别连续至少两个相同 simple schema 的 run，并复用一次 types、mask、archetype 与 column lookup。simple schema 要求组件数为 1..512、无 high-id，且链上 type 顺序一致（2026-11-30 起链在录制时折叠，天然精确、无 Remove/duplicate）；cancel 是边界（当时的 CreateMany group 也是，已随 API 删除）。不满足时仍走原 per-entity dedup/materialize。`Homogeneous_pending_run_skips_cancelled_entity_in_the_middle` 覆盖中间取消。
 
@@ -325,7 +325,7 @@ Submit 的创建帧也略快（Create×4 62.6 → 55.1，Create×6 82.7 → 78.1
 - **热循环**：只有 Set、Add 在循环里解码，Create 拿 decoder 的拷贝去不内联的 `ReplayCreateOpResolved`，Reserve/Release/Remove/Destroy 进不内联的 `ReplayEntityOp(kind, entity, comp, mapLen)`，返回新的 `mapLen`。placeholder 解析对 Reserve 以外的所有 kind 提到循环顶部（原来每个分支也是先解析）。placeholder map 数组在 replay 期间就放在 `_replayPlaceholderMap` 字段里，`_replayMapCount` 仍只在成功结束时发布。原来的 `ReplayCore` 在 Tier1 内联了 117 个方法（约 10 KB、936 字节栈帧），把 decoder 以 `ref` 传给 Create helper 又让 decoder 全部字段留在栈上，每个 op 都在存储转发链上等待。
 - **Set**：整次 replay 缓存 `(原型, 组件类型) → 列、元素大小、是否含 Entity 字段`，原地写入；`ApplyRawSet` 删除。
 - **Add**：`ApplyRawAdd` 标 `NoInlining`（原因见坑点）。
-- **Create**：`OpDecoder.ReadCreateComponents` 用局部游标一次解完组件头；wire 类型列表等于上一个 Create 原型的 signature 时直接复用该原型，列号就是序号（`_lastReplayCreateArchetype`）。
+- **Create**：`OpDecoder.ReadCreateComponents` 用局部游标一次解完组件头；wire 类型列表等于上一个 Create 原型的 signature 时直接复用该原型，列号就是序号（当时为单槽 `_lastReplayCreateArchetype`，2026-12-02 改为 4 槽 `_replayCreateArchetypes`，见“第三轮”）。
 - **共用**：`Archetype.WriteComponentRaw` 改用已有的 `CopySmall`（1/2/4/8/12/16 字节一两条 mov，其余 `CopyBlock`），去掉每个组件一次的 memcpy helper 调用；`TryRemoveFromFreeList` 先查尾部（real-id Reserve 几乎总在尾部）。
 
 试过但没收益、已还原的：
@@ -405,6 +405,75 @@ Set Replay 与 Submit 的差距因此可以分解：解码 ~45 µs（wire 决定
 行为不变：行分配与写入仍按 batch 顺序、每实体一次 `AllocateRows(1)`，原型创建顺序不变，所以 Submit 与 Replay 的行布局一致（byte oracle、soak/lockstep determinism）。
 
 验证：byte oracle 4800 帧 0 差异；Release 1070、Debug 1083 测试通过，0 警告；soak（seed 111 2 万帧、sweep 20、determinism）、lockstep soak（seed 111 1 万帧、sweep 10、determinism）、BulletLockstep slice 2–9 通过；官方 Hero 门禁与 `1348072` 交错 4 轮，Attack 中位数 1502 vs 1376、Movement 2596 vs 2431 rounds/s，均远高于阈值。
+
+### 2026-12-02 Submit 热点第二轮（分支 `perf/submit-hotspots`）
+
+结论：重新对当前 main 做 Hero Attack 采样（Submit 约 39%），逐个处理排在前面的热点。保留五项，Hero Attack-only 交错中位数从 1469（main）累计到约 1646 rounds/s（每项单独 A/B 见下）。剩下的 Submit 成本主要是 archetype 存储按行拷贝的数据量：结构迁移拷两行、物化写一行，试过的绕开办法都持平或更慢。
+
+起点采样（独占时间）：`ApplyMixed`（`Validated` 标记 Add）13.8%、`MaterializePendingBatches` 10.7%、`CommandStream.Add` 9.3%（没有内联进 Hero 调用方）、`FindBatchComponent` 5.4%、`Archetype.RemoveAt` 5.2%、`ApplyPrepared` 2.8%、计划未命中路径 2.5%。
+
+保留的改动：
+
+| 改动 | 测量 | 说明 |
+|---|---|---|
+| 每个 batch 一个 64 位类型位图（type id % 64），位为 0 时 Add 不走链 | Hero 1469 → 1548（10/10 轮更高）；`Add` 独占 9.3% → 1.3%，`FindBatchComponent` 消失 | Hero 的攻击请求一次连 Add 10 个和 7 个组件，旧代码每次 Add 都从链头走到尾（约 45 + 21 次比较），而几乎都是新类型。位图只在节点追加时置位、Remove 不清（只会误判为“可能存在”，退回走链） |
+| 计划查找内联扫描 4 个槽、命中不重排，未命中轮转重建 | createmix Submit 57.3 → 48.3 µs，其余持平 | 两种形状交替时，MRU 版本每个 batch 都要调一次不内联的查找并把计划挪到最前（采样里的 2.5%） |
+| `CopyRowAcrossEdge` 合成一个循环，删掉 `CopyComponent` | addtag8 Submit 506 → 459 µs（Replay 同路径也快）；`ApplyMixed` Tier1 5987 → 5400 字节 | 三个循环各有一个 `CopyComponent` 内联点，其中一个变成了 call |
+| Submit 的 Destroy 改用 `World.DestroyEachIfAlive`：逐个 swap-remove 只动 entity 列和 record，被搬动行的组件字节最后从它最初所在的行拷一次，后来也被删的不拷 | Hero 1542 → 1572（8/10）；`RemoveAt` 7.1% → 4.2% | 结果与逐个 `DestroyIfAlive` 完全相同（存活行布局、空闲列表顺序）：字节只会从末行往下搬，所以源行一直在 archetype 最终计数之上、调用中不会被写。只有死区字节不同，checksum 与快照只读计数以内的行。8 个及以下仍逐个删，不分配按槽位的标记数组 |
+| pending batch 的 5 个并行数组（实体、取消、链头、计数、类型位）合成一个 `Batch` 结构体数组 | 录制 create6 118.7 → 104.5、createmix 120 → 107、create2 46 → 40 µs；Hero 1618 → 1646（11/12） | 一个 batch 一个表示：一次增长、一次边界检查、一条缓存行 |
+
+测过但否决的（都已还原）：
+
+- **Submit 直接用 `World.Destroy(span)`**：一轮 +3.6%，但部分清空时存活行顺序与逐个删除不同，Replay 必须同步改，坏 wire 上已施加的范围也会变。推迟拷贝拿到同样的收益而布局不变。
+- **物化合成一遍**（计划 archetype 有空闲行时边核对边写，全部匹配才认领）：createmix 50.8 → 53.8、create2 44.6 → 47.9、createrr 100 → 110 µs，Hero −1.4%。诊断上限：直接跳过核对能省建实体帧 Submit 的 10–20%，但交错的写入和判断抵掉了。
+- **全 Add store 推迟补洞**（结构迁移版的推迟拷贝，带读重定向与 `finally` 补拷）：Hero 1489 vs 1484，addremove +6%、addtag8 −2%。省下的补洞拷贝被每个实体的标记查找与登记抵消。按调用者拆分，迁移路径的 `RemoveAt` 占 gate trace 4.55%，这是它的上限。
+- **`Archetype.AddEntity` 内联 flat 快路径**（跳过 `AllocateRows` 调用）：Hero 1643 vs 1640，seglab 在噪声内。
+
+收尾采样：`ApplyMixed` 15.7%、`MaterializePendingBatches` 14.2%、迁移的 `RemoveAt` 4.8%、`DestroyEachIfAlive` 2.8%，录制 `Add` 约 1–2%。gate trace 里的 `Buffer._ZeroMemory`（2.1%）全部来自 Hero 自己的 `ModifierApplySystem`。
+
+验证：byte oracle 0 差异；Release 1074、Debug 1087 测试通过；soak（seed 111、sweep 20、determinism）、lockstep soak（seed 111、sweep 10、determinism）、BulletLockstep slice 2–9 通过；官方 Hero 门禁与 main 交错 7 轮，Attack 中位数 1716 vs 1519、Movement 2757 vs 2628 rounds/s，内存稳定。
+
+### 2026-12-02 第三轮：全库调研后的候选（分支 `perf/submit-hotspots`）
+
+结论：机器跑测试时派 3 个只读子 agent 分别调研读路径、回滚/Replay、World 结构操作，各给出 ≤6 个候选；回来后逐个实测。保留 5 项，其余持平或收益太小于复杂度，已还原。之后剩下的热点都是行数据拷贝本身或 Hero 自己的系统代码（见上一节收尾采样），再往下没有找到值得的改动。
+
+测量说明：本机有后台进程间歇抢 CPU，单轮会出现 1000 以下的 Hero 数或 seglab 某段突然 +50%。判读时把同一进程里不受改动影响的段（seglab 的 record 列）当噪声对照，对照段偏离就整轮重跑。
+
+保留的改动：
+
+| 改动 | 测量 | 说明 |
+|---|---|---|
+| `CopyRowAcrossEdge` 每行只解析一次 chunk 基址（`GetRowChunkData`），并标 `AggressiveInlining` | seglab addtag8 Submit 488 → 424 µs（−13%）、addremove 244 → 237（−3%），Replay 持平；Hero Attack 1697 → 1738（12/12 轮更高）、Movement 2726 → 2760（8/8） | 原来每列两次 `GetColumnRef`，各自判断 flat/chunked 并重读字段。不加 `AggressiveInlining` 时方法变大、不再内联进 `ApplyMixed`，3 列的 addremove 反而慢 7%（坑点见 `kb-core-ecs.md`） |
+| `KillEntityRecords` 把 records / free ids / free count 读进局部变量；`Destroy(span)` 的 ≤8 小批量直接 `DestroyIfAlive` | `DestroyMany.Perf` batch：`Destroy(query)` 1 原型 59.5 → 53.8 µs、16 原型 64.2 → 57.5（3/3 轮），full dense 583 → 572；小批量在噪声内 | record 写经 byref，JIT 每个实体都重读字段并把 `_freeIdCount` 存回内存。小批量那项是简化：原来 `IsAlive` + `Destroy` 查两次 |
+| Replay Create 的原型缓存从单槽改为 4 槽按序内联扫描、未命中轮转替换（未命中路径 `NoInlining`） | createmix Replay 155 → 109 µs（−30%），create2 −5%；createrr（6 种形状多于 4 槽）持平；单形状 create6/create 0 到 +3%（噪声边缘，换成 `SequenceEqual` 比较也一样） | 和 Submit 物化计划同一思路。命中只省 mask 构建与字典查找，原型创建顺序与行分配不变；列写入仍内联（JitDisasm 确认只剩未命中路径一个 call） |
+| `FrameDelta.Validate` 的 Add/Set 热路径：`hasEntityState` 用局部变量，连续相同 (type, size) 只查一次大小表和 Entity 字段偏移 | set 86 → 58 µs、setmix 104 → 67、addremove 101 → 63（−31..37%） | 原来每个 op 读 3 个 HashSet 的 Count、查一次大小表和 `GetOffsets`。第一版在 Create 后用 `sets.HasEntityState` 刷新，建实体帧慢 5%；改为直接置 true（这些 op 一旦通过必然留下一项）后持平 |
+| `Validate` 的 4 个 `HashSet<Entity>`（Reserved/Terminal/Created/Destroyed）合成一张 `Dictionary<Entity, byte>` 状态表 + `ReservedCount` | create6 Validate 214 → 166 µs（−22%）、create2 136 → 96（−29%）、createmix 183 → 137（−25%）；Set 帧持平；稳态仍 0 B | 每个新建实体从 5 次哈希操作降到 2 次。Created ⊂ Terminal 的重复表示一并删掉；报错先后与消息不变（非 bug 论证见 `kb-code-review-findings.md`） |
+
+测过但否决的（都已还原）：
+
+- **物化写入按行解析一次 chunk**（同 `CopyRowAcrossEdge` 的做法）：create6 Submit −5%、createmix −4%，create/create2 持平，Hero 1717 vs 1718。只对建实体帧有小收益，还要把单元寻址搬进 CommandStream。
+- **`Entity` 手写 `Equals` 并强制内联**：Hero 的大系统方法（7–8 KB 机器码）里 `Entity.Equals` 是 call，`TryGetPendingBatch` 的 `entity == _lastCreated` 每条录制命令都走一次；但手写版加 `AggressiveInlining` 后仍是 call（内联预算或局部变量上限已耗尽），它也不在采样前列。
+- **`QueryCache.EnsureRefreshed` 移出内联**（为 Hero 系统腾预算）：Hero 1730 vs 1725。
+- **Add 命中边缓存时跳过“已有该组件”检查 + 目标列用 `GetComponentIndexFast`**：addremove 224 vs 225、addtag8 385 vs 384 µs。
+- **`ComponentBucketQuery` 扫描循环以 span 长度为上界**：`ComponentBucketIndex.Perf` 持平。
+
+评估后没做的（理由）：
+
+- `World.TryGet` 标 `AggressiveInlining`：disasm 确认它在 Hero `FrameView.Get` 里是 call，但 `TryGet` 独占只有 0.24%，上限约 0.5%，低于 Hero 噪声。
+- Replay 的 placeholder Reserve 去掉 1 元素 `Fill`：只有 deferred 流走这条路，64 个 create 的帧约省 150 ns，没有 harness 测得出来。
+- Replay 的 Destroy 段改走 `DestroyEachIfAlive`：要在坏 wire 上保持“已施加到哪一步”与现在一致（try/finally flush、收集循环另放 `NoInlining` 方法），约 40 行；只有密集 Destroy 的镜像帧受益，Hero 不走 Replay。
+- `Deserialize` 去掉结构预扫描：省 mirror 路径约 18%，但改变公开合同（坏结构在 `Deserialize` 就抛、`OperationCount` 语义），需要所有者裁决。
+- 回滚快照 records 去掉 Archetype 引用或按结构版本跳过：Restore 时逐实体写引用（带写屏障）比现在一次 1.6 MB 拷贝贵；结构版本要在每条结构热路径加计数。
+- `World.Create<T…>` 按行解析一次：与已否决的物化版本同形，收益会更小。
+- `GetRecordFast` 的插值 throw 移出内联：disasm 显示 `ApplyMixed` 里已没有热的 call，预算不是瓶颈。
+
+收敛证据（提交 `c724719` 之后）：
+
+- Hero Attack 采样里库的前几项：`MaterializePendingBatches` 14.9%、`ApplyMixed<Validated>` 12.6%、迁移的 `RemoveAt` 4.9%、`DestroyEachIfAlive` 3.1%；其余前列是 Hero 自己的系统代码（`TranslateAttackPayload` 10.3%、请求生成 6.9% 等）。
+- 临时计数（已还原）：Hero 每轮物化约 3000 个实体、20.5k 个组件，计划未命中每轮约 6 次。物化约占每轮 100 µs，折合每组件约 4.9 ns（含实体落位），与 seglab create6 整个 Submit 每组件约 4.6 ns 相当，所以没有 Hero 特有的额外开销，成本就是写入量。`ApplyMixed<Validated>` 同理：每轮约 3000 次给请求实体加 `Validated` 标记的迁移，每次拷两行。再降只能改设计（例如非结构性的标记），不属于库内微优化。
+- seglab create6 采样：编码（`EmitPendingEntities` 15.9% + `AddCreate` 9.5%）与 Replay Create（`ReplayCreateOpResolved` 16.9%）各约四分之一。编码剩下的是每组件一次 12 字节 scratch 填充加已排序输入上的 n−1 次比较；要省掉填充得把 batch 链改成 oldest-first（加尾指针、计划匹配与物化顺序跟着变），再给 `AddCreate` 加一个直接走链的版本，估计编码 −10% 左右，复杂度不值，不做。
+
+验证：byte oracle 0 差异；Release 1074 + 新增 2、Debug 1089 测试通过（一次整套 Debug 运行碰到已知间歇失败 `ParallelQueryAllocationTests` route 2，单类循环 15 次失败 1 次，`FreeListAndDestroyScratchTests` 30/30 通过）；新增 `Validate_rejects_a_size_mismatch_after_valid_ops_of_another_pair` 能杀掉“只按 type”或“只按 size”去重的变体；soak（seed 111、sweep 20、determinism）、lockstep soak（seed 111、sweep 10、determinism）、BulletLockstep slice 2–9 通过；官方 Hero 门禁与 main 交错 4 轮，Attack 中位数约 1788 vs 1567（new 第 1 轮 1403 为噪声）、Movement 2843 vs 2675 rounds/s，内存稳定。
 
 ## 认知模型
 

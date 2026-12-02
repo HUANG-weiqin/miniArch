@@ -96,8 +96,11 @@ public sealed partial class World : IDisposable
 
     /// <summary>The last successful replay's seq -> real map (sentinel = unmapped).</summary>
     internal ReadOnlySpan<Entity> ReplayPlaceholderMap => new(_replayPlaceholderMap, 0, _replayMapCount);
-    // Archetype of the last replayed Create; see ReplayCreateOpCore.
-    private Archetype? _lastReplayCreateArchetype;
+    // Archetypes of recent replayed Creates, scanned in slot order and
+    // replaced round-robin; see ReplayCreateOpCore.
+    private const int ReplayCreateCacheSize = 4;
+    private readonly Archetype?[] _replayCreateArchetypes = new Archetype?[ReplayCreateCacheSize];
+    private int _nextReplayCreateSlot;
 
     private EntityRecord[] _records;
     private int _entitySlotCount;
@@ -110,6 +113,9 @@ public sealed partial class World : IDisposable
     private readonly List<Entity> _destroyOrderScratch;
     private int[] _destroyVisitedGen = [];
     private int _destroyCurrentGen;
+    // DestroyEachIfAlive: entities moved into a hole and the row each held first.
+    private Entity[] _destroyMovedEntities = [];
+    private int[] _destroyMovedFromRows = [];
 
     private bool _disposed;
 
@@ -180,9 +186,11 @@ public sealed partial class World : IDisposable
         _reservedCount = 0;
         _destroyVisitedGen = [];
         _destroyCurrentGen = 0;
+        _destroyMovedEntities = [];
+        _destroyMovedFromRows = [];
         _replayPlaceholderMap = [];
         _replayMapCount = 0;
-        _lastReplayCreateArchetype = null;
+        Array.Clear(_replayCreateArchetypes);
         _stateSnapshotPool.Clear();
         ClearCreateArchetypeCache();
     }
@@ -893,29 +901,15 @@ public sealed partial class World : IDisposable
         // data is written below once the archetype (and so the row) is known.
         decoder.ReadCreateComponents(types, sizes, offsets);
 
-        // A spawn wave repeats one component list. EmitCreate writes the list in
-        // ascending type order, which is the archetype's signature, so a list
-        // equal to the last Create's signature reuses that archetype with
+        // A spawn wave repeats a few component lists. EmitCreate writes the list
+        // in ascending type order, which is the archetype's signature, so a list
+        // equal to a recent Create's signature reuses that archetype with
         // column i = entry i. Other lists (unsorted or duplicated, from old or
         // malformed deltas) never match and take the mask lookup. Archetypes
-        // live until Dispose, so the cached one stays valid.
-        var cached = _lastReplayCreateArchetype;
-        var inSignatureOrder = cached is not null &&
-            MemoryMarshal.Cast<ComponentType, int>(types[..compCount]).SequenceEqual(
-                MemoryMarshal.Cast<ComponentType, int>(cached.Signature.AsSpan()));
-        Archetype archetype;
-        if (inSignatureOrder)
-        {
-            archetype = cached!;
-        }
-        else
-        {
-            var builder = new MaskBuilder();
-            for (var i = 0; i < compCount; i++)
-                builder.SetBit(types[i].Value);
-            archetype = GetOrCreateArchetype(builder.ToMask(), types[..compCount]);
-            _lastReplayCreateArchetype = archetype;
-        }
+        // live until Dispose, so cached ones stay valid.
+        var archetype = FindReplayCreateArchetype(types[..compCount]);
+        var inSignatureOrder = archetype is not null;
+        archetype ??= LookUpReplayCreateArchetype(types[..compCount]);
 
         // Copy each component into its column, then resolve its Entity fields
         // in the cell (the delta buffer is shared and must not be mutated).
@@ -939,6 +933,43 @@ public sealed partial class World : IDisposable
                     archetype.GetWritableComponentBytes(colIdx, rowIndex), types[i], placeholderMap);
             }
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Archetype? FindReplayCreateArchetype(ReadOnlySpan<ComponentType> types)
+    {
+        foreach (var archetype in _replayCreateArchetypes)
+        {
+            if (archetype is not null && SignatureIs(archetype.Signature.AsSpan(), types))
+                return archetype;
+        }
+        return null;
+    }
+
+    private static bool SignatureIs(ReadOnlySpan<ComponentType> signature, ReadOnlySpan<ComponentType> types)
+    {
+        if (signature.Length != types.Length)
+            return false;
+        for (var i = 0; i < types.Length; i++)
+        {
+            if (signature[i].Value != types[i].Value)
+                return false;
+        }
+        return true;
+    }
+
+    // Out of line: inlining the mask lookup would crowd the column writes of
+    // ReplayCreateOpCore out of its inline budget.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private Archetype LookUpReplayCreateArchetype(ReadOnlySpan<ComponentType> types)
+    {
+        var builder = new MaskBuilder();
+        foreach (var type in types)
+            builder.SetBit(type.Value);
+        var archetype = GetOrCreateArchetype(builder.ToMask(), types);
+        _replayCreateArchetypes[_nextReplayCreateSlot] = archetype;
+        _nextReplayCreateSlot = (_nextReplayCreateSlot + 1) % ReplayCreateCacheSize;
+        return archetype;
     }
 
     /// <summary>

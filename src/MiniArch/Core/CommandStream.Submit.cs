@@ -141,10 +141,10 @@ public sealed partial class CommandStream
         // Walk cancelled batches in creation (batch) order.
         for (var i = 0; i < _pendingBatchCount; i++)
         {
-            if (!_batchCanceled[i])
+            if (!_batches[i].Canceled)
                 continue;
 
-            var entity = _batchEntities[i];
+            var entity = _batches[i].Entity;
             if (entity.Id < 0)
                 continue; // deferred placeholder —no free-list push during record
 
@@ -189,8 +189,8 @@ public sealed partial class CommandStream
 
         for (var i = 0; i < _pendingBatchCount; i++)
         {
-            if (_batchCanceled[i]) continue;
-            var entity = _batchEntities[i];
+            if (_batches[i].Canceled) continue;
+            var entity = _batches[i].Entity;
             if (entity.Id < 0) continue; // deferred placeholder, not yet resolved
             if (!_world.IsSlotReserved(entity))
             {
@@ -412,10 +412,10 @@ public sealed partial class CommandStream
     {
         for (var i = 0; i < _pendingBatchCount; i++)
         {
-            if (_batchCanceled[i])
+            if (_batches[i].Canceled)
                 continue;
 
-            var current = _batchHeads[i];
+            var current = _batches[i].Head;
             while (current >= 0)
             {
                 ref var component = ref _batchComps[current];
@@ -426,7 +426,7 @@ public sealed partial class CommandStream
                 {
                     RejectEmbeddedPlaceholders(
                         new ReadOnlySpan<byte>(_batchBuf, component.Offset, component.Size),
-                        component.Type, offsets, _batchEntities[i]);
+                        component.Type, offsets, _batches[i].Entity);
                 }
                 current = component.Next;
             }
@@ -633,7 +633,6 @@ public sealed partial class CommandStream
                 store.ApplyToWorld(_world);
         }
 
-        for (var i = 0; i < _destroyCount; i++)
-            _world.DestroyIfAlive(_destroyEntities[i]);
+        _world.DestroyEachIfAlive(new ReadOnlySpan<Entity>(_destroyEntities, 0, _destroyCount));
     }
 }

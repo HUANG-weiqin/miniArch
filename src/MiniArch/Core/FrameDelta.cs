@@ -244,10 +244,15 @@ public sealed class FrameDelta
             throw new InvalidOperationException(FrameBytesViolation(_length));
 
         var decoder = GetDecoder();
-        // Per-entity state machine: state is implied by which set the entity
-        // belongs to. "reserved" = reserved but not yet created/released.
-        // "terminal" = created or released (can no longer be reserved again).
-        var sets = ValidationSets.Rent();
+        // Per-entity state machine; see StateReserved.
+        var state = ValidationState.Rent();
+        // Locals for the hot Add/Set path. The state changes only in the
+        // Create and lifecycle branches, and each of those ops that passes
+        // leaves an entry. Registered sizes and Entity-field offsets never
+        // change, so a run of one type and size is checked once.
+        var hasEntityState = false;
+        int lastTypeId = -1, lastSize = -1;
+        var lastHasEntityFields = false;
 
         while (decoder.MoveNext())
         {
@@ -263,21 +268,26 @@ public sealed class FrameDelta
                     // and a real target the state-machine checks cannot fail,
                     // and a type without Entity fields has no embedded
                     // placeholders to check.
-                    if (sets.HasEntityState || entity.IsPlaceholder)
-                        ValidateTargetState(entity, sets);
+                    if (hasEntityState || entity.IsPlaceholder)
+                        ValidateTargetState(entity, state);
                     var typeId = decoder.ReadVarint();
                     var dataSize = decoder.ReadVarint();
-                    ValidateComponentSize(typeId, dataSize);
+                    if (typeId != lastTypeId || dataSize != lastSize)
+                    {
+                        ValidateComponentSize(typeId, dataSize);
+                        lastTypeId = typeId;
+                        lastSize = dataSize;
+                        lastHasEntityFields = !EntityFieldResolver.GetOffsets(new ComponentType(typeId)).IsEmpty;
+                    }
                     var data = decoder.ReadBytes(dataSize);
-                    var componentType = new ComponentType(typeId);
-                    if (!EntityFieldResolver.GetOffsets(componentType).IsEmpty)
-                        ValidateEmbeddedPlaceholders(componentType, data, sets.Reserved, sets.Terminal);
+                    if (lastHasEntityFields)
+                        ValidateEmbeddedPlaceholders(new ComponentType(typeId), data, state);
                     break;
                 }
 
                 case DeltaOpKind.Remove:
-                    if (sets.HasEntityState || entity.IsPlaceholder)
-                        ValidateTargetState(entity, sets);
+                    if (hasEntityState || entity.IsPlaceholder)
+                        ValidateTargetState(entity, state);
                     ValidateComponentType(decoder.ReadComponentType().Value);
                     break;
 
@@ -285,127 +295,143 @@ public sealed class FrameDelta
                 {
                     // A copy keeps the loop's decoder from being address-taken.
                     var payload = decoder;
-                    ValidateCreate(ref payload, entity, sets);
+                    ValidateCreate(ref payload, entity, state);
                     decoder = payload;
+                    hasEntityState = true;
                     break;
                 }
 
                 default:
-                    ValidateLifecycleOperation(kind, entity, sets);
+                    ValidateLifecycleOperation(kind, entity, state);
+                    hasEntityState = true;
                     break;
             }
         }
 
-        var reserved = sets.Reserved;
-        if (reserved.Count != 0)
+        if (state.ReservedCount != 0)
         {
             throw new InvalidOperationException(
-                $"FrameDelta contains {reserved.Count} Reserve operation(s) without a terminal Create or Release.");
+                $"FrameDelta contains {state.ReservedCount} Reserve operation(s) without a terminal Create or Release.");
         }
 
-        ValidationSets.Return(sets);
+        ValidationState.Return(state);
     }
 
+    // Lifecycle of an entity within one delta: Reserve, then Create or Release.
+    // Destroyed is a flag on top: it can follow Create, or mark an entity that
+    // existed before the frame (no lifecycle state).
+    private const byte StateReserved = 1;
+    private const byte StateCreated = 2;
+    private const byte StateReleased = 3;
+    private const byte LifecycleMask = 3;
+    private const byte FlagDestroyed = 4;
+
     /// <summary>
-    /// The state-machine sets of <see cref="Validate"/>, reused per thread so a
-    /// steady stream of validated frames does not allocate. A call that throws
-    /// never returns its sets, and sets that grew past
-    /// <see cref="MaxRetainedEntries"/> are dropped, so one huge frame does not
-    /// pin its tables on the thread.
+    /// The state machine of <see cref="Validate"/>: one entry per entity the
+    /// delta has touched. Reused per thread so a steady stream of validated
+    /// frames does not allocate. A call that throws never returns its state,
+    /// and a table that grew past <see cref="MaxRetainedEntries"/> is dropped,
+    /// so one huge frame does not pin it on the thread.
     /// </summary>
-    private sealed class ValidationSets
+    private sealed class ValidationState
     {
         private const int MaxRetainedEntries = 1 << 14;
 
         [ThreadStatic]
-        private static ValidationSets? t_cached;
+        private static ValidationState? t_cached;
 
-        public readonly HashSet<Entity> Reserved = new();
-        public readonly HashSet<Entity> Terminal = new();
-        public readonly HashSet<Entity> Created = new();
-        public readonly HashSet<Entity> Destroyed = new();
+        public readonly Dictionary<Entity, byte> Entities = new();
 
-        // Created is a subset of Terminal.
-        public bool HasEntityState =>
-            Reserved.Count != 0 || Terminal.Count != 0 || Destroyed.Count != 0;
+        // Entities in StateReserved.
+        public int ReservedCount;
 
-        public static ValidationSets Rent()
+        // 0 when the delta has not touched the entity.
+        public byte Of(Entity entity)
         {
-            var sets = t_cached ?? new ValidationSets();
-            t_cached = null;
-            return sets;
+            ref var state = ref CollectionsMarshal.GetValueRefOrNullRef(Entities, entity);
+            return Unsafe.IsNullRef(ref state) ? (byte)0 : state;
         }
 
-        public static void Return(ValidationSets sets)
+        public static ValidationState Rent()
         {
-            if (sets.Reserved.Count + sets.Terminal.Count + sets.Created.Count + sets.Destroyed.Count
-                > MaxRetainedEntries)
+            var state = t_cached ?? new ValidationState();
+            t_cached = null;
+            return state;
+        }
+
+        public static void Return(ValidationState state)
+        {
+            if (state.Entities.Count > MaxRetainedEntries)
                 return;
 
-            sets.Reserved.Clear();
-            sets.Terminal.Clear();
-            sets.Created.Clear();
-            sets.Destroyed.Clear();
-            t_cached = sets;
+            state.Entities.Clear();
+            state.ReservedCount = 0;
+            t_cached = state;
         }
     }
 
     // Add/Set/Remove target checks: not destroyed, then the state machine.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ValidateTargetState(Entity entity, ValidationSets sets)
+    private static void ValidateTargetState(Entity entity, ValidationState state)
     {
-        if (sets.Destroyed.Count != 0 && sets.Destroyed.Contains(entity))
+        var current = state.Of(entity);
+        if ((current & FlagDestroyed) != 0)
             throw new InvalidOperationException(
                 $"Operation targets destroyed entity {entity}.");
-        ValidateOperationTargetState(entity, sets.Reserved, sets.Terminal, sets.Created);
+        ValidateOperationTargetState(entity, current);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ValidateCreate(ref OpDecoder decoder, Entity entity, ValidationSets sets)
+    private static void ValidateCreate(ref OpDecoder decoder, Entity entity, ValidationState state)
     {
-        if (sets.Destroyed.Count != 0 && sets.Destroyed.Contains(entity))
+        ref var current = ref CollectionsMarshal.GetValueRefOrNullRef(state.Entities, entity);
+        var value = Unsafe.IsNullRef(ref current) ? (byte)0 : current;
+        if ((value & FlagDestroyed) != 0)
             throw new InvalidOperationException(
                 $"Operation targets destroyed entity {entity}.");
-        if (!sets.Reserved.Remove(entity))
+        if (value != StateReserved)
             throw new InvalidOperationException(
                 $"Create for entity {entity} without preceding Reserve.");
-        sets.Terminal.Add(entity);
-        sets.Created.Add(entity);
-        ValidateCreatePayload(ref decoder, sets.Reserved, sets.Terminal);
+        current = StateCreated;
+        state.ReservedCount--;
+        ValidateCreatePayload(ref decoder, state);
     }
 
-    // Reserve, Release and Destroy.
+    // Reserve, Release and Destroy. On a throw the added entry is never read:
+    // the state is not returned.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ValidateLifecycleOperation(DeltaOpKind kind, Entity entity, ValidationSets sets)
+    private static void ValidateLifecycleOperation(DeltaOpKind kind, Entity entity, ValidationState state)
     {
-        var reserved = sets.Reserved;
-        var terminal = sets.Terminal;
-        var destroyed = sets.Destroyed;
-        if (kind != DeltaOpKind.Destroy && destroyed.Count != 0 && destroyed.Contains(entity))
+        ref var current = ref CollectionsMarshal.GetValueRefOrAddDefault(state.Entities, entity, out _);
+        var value = current;
+        if (kind != DeltaOpKind.Destroy && (value & FlagDestroyed) != 0)
             throw new InvalidOperationException(
                 $"Operation targets destroyed entity {entity}.");
 
         switch (kind)
         {
             case DeltaOpKind.Reserve:
-                if (terminal.Count != 0 && terminal.Contains(entity))
+                if (value is StateCreated or StateReleased)
                     throw new InvalidOperationException(
                         $"Reserve for entity {entity} after its terminal operation.");
-                if (!reserved.Add(entity))
+                if (value == StateReserved)
                     throw new InvalidOperationException(
                         $"Duplicate Reserve for entity {entity}.");
+                current = StateReserved;
+                state.ReservedCount++;
                 break;
 
             case DeltaOpKind.Release:
-                if (!reserved.Remove(entity))
+                if (value != StateReserved)
                     throw new InvalidOperationException(
                         $"Release for entity {entity} without preceding Reserve.");
-                terminal.Add(entity);
+                current = StateReleased;
+                state.ReservedCount--;
                 break;
 
             case DeltaOpKind.Destroy:
-                ValidateOperationTargetState(entity, reserved, terminal, sets.Created);
-                destroyed.Add(entity);
+                ValidateOperationTargetState(entity, value);
+                current = (byte)(value | FlagDestroyed);
                 break;
 
             default:
@@ -414,25 +440,22 @@ public sealed class FrameDelta
         }
     }
 
-    private static void ValidateOperationTargetState(
-        Entity entity,
-        HashSet<Entity> reserved,
-        HashSet<Entity> terminal,
-        HashSet<Entity> created)
+    private static void ValidateOperationTargetState(Entity entity, byte state)
     {
-        if (reserved.Count != 0 && reserved.Contains(entity))
+        var lifecycle = state & LifecycleMask;
+        if (lifecycle == StateReserved)
         {
             throw new InvalidOperationException(
                 $"Operation targets reserved entity {entity} before Create.");
         }
 
-        if (terminal.Count != 0 && terminal.Contains(entity) && !created.Contains(entity))
+        if (lifecycle == StateReleased)
         {
             throw new InvalidOperationException(
                 $"Operation targets released entity {entity}.");
         }
 
-        if (entity.IsPlaceholder && !created.Contains(entity))
+        if (entity.IsPlaceholder && lifecycle != StateCreated)
         {
             throw new InvalidOperationException(
                 $"Operation targets placeholder {entity} without preceding Reserve and Create.");
@@ -470,10 +493,7 @@ public sealed class FrameDelta
             $"Invalid real entity version {entity.Version}: versions must be positive.");
     }
 
-    private static void ValidateCreatePayload(
-        ref OpDecoder decoder,
-        HashSet<Entity> reserved,
-        HashSet<Entity> terminal)
+    private static void ValidateCreatePayload(ref OpDecoder decoder, ValidationState state)
     {
         var compCount = decoder.ReadVarint();
         if (compCount == 0) return;
@@ -505,15 +525,14 @@ public sealed class FrameDelta
             var dataSize = decoder.ReadVarint();
             ValidateComponentSize(typeId, dataSize);
             var data = decoder.ReadBytes(dataSize);
-            ValidateEmbeddedPlaceholders(new ComponentType(typeId), data, reserved, terminal);
+            ValidateEmbeddedPlaceholders(new ComponentType(typeId), data, state);
         }
     }
 
     private static void ValidateEmbeddedPlaceholders(
         ComponentType componentType,
         ReadOnlySpan<byte> data,
-        HashSet<Entity> reserved,
-        HashSet<Entity> terminal)
+        ValidationState state)
     {
         foreach (var offset in EntityFieldResolver.GetOffsets(componentType))
         {
@@ -522,7 +541,7 @@ public sealed class FrameDelta
                 continue;
 
             ValidateEntityShape(entity);
-            if (!reserved.Contains(entity) && !terminal.Contains(entity))
+            if ((state.Of(entity) & LifecycleMask) == 0)
             {
                 throw new InvalidOperationException(
                     $"Component type id {componentType.Value} references embedded placeholder " +
