@@ -36,7 +36,7 @@ updated: 2026-12-02
 
 ## 2026-12-02 第三轮：全库调研后的候选（分支 `perf/submit-hotspots`）
 
-- 范围与状态：所有者给出新目标“持续优化 miniarch，直到没有什么可以继续优化，过大复杂度换较少收益的方案要拒绝”，并要求机器被占用时派只读子 agent（最多 3 个）调研、回来后由主线程亲自挑点实测。第二轮已提交为 `7b9964b`；本轮接着落在同一分支，未合入、未推送。
+- 范围与状态：所有者给出新目标“持续优化 miniarch，直到没有什么可以继续优化，过大复杂度换较少收益的方案要拒绝”，并要求机器被占用时派只读子 agent（最多 3 个）调研、回来后由主线程亲自挑点实测。第二轮已提交为 `7b9964b`；本轮接着落在同一分支（`c724719`、`bed6990`）。所有者说“合并”后以 `--no-ff` 合入 main 为 `cdfd058`（分支头 `bed6990`），未推送、未发版（CHANGELOG 仍记在 Unreleased）。
 - 改了什么（数字见 `kb-command-stream.md`“第三轮”）：`CopyRowAcrossEdge` 每行解析一次 chunk 并强制内联、`KillEntityRecords` 局部变量化、Replay Create 4 槽原型缓存、`Validate` 热路径局部状态 + (type, size) 去重、`Validate` 四个集合合成一张状态表。
 - 明确否决（实测，已还原）：物化按行解析、手写 `Entity.Equals`、`EnsureRefreshed` 移出内联、Add 跳过已有检查、`ComponentBucketQuery` 循环上界；另有 7 项评估后不做，理由同页。
 - 验证：见模块页。
