@@ -2,7 +2,7 @@
 title: 代码审阅发现
 module: Meta
 description: 审阅前必读的当前风险、已修复真 bug 回归索引与已排除非 bug 猜想；只保留结论和验证入口
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 # 代码审阅发现
 
@@ -425,7 +425,9 @@ B7-B16 属于旧 `ChangeQuery` / `Track().Capture().Previous()` / shared tracker
 | `World.ReplayCore` 的 Set 基址缓存（`setBase`：flat 原型的列基址，`setArch` 命中时复用） | 缓存的基址在 `GrowFlat` 换掉 `_data` 之后会悬空，Set 会写到旧数组 | 非 bug。非 Set op（Add、Create、Reserve/Release、Remove、Destroy）每次都先清空 `setArch`，所以命中时基址一定仍有效；Set 之间不发生存储重分配。回归测试 `Replay_set_after_archetype_growth_writes_to_current_storage` 在去掉清空时得到 X=128 而不是 2001 | 2026-12-01 去掉清空行的对照实验；`GrowFlat`/`AddEntity`/`MoveEntity` 路径走读 |
 | `FrameDelta.OpDecoder.ReadVarintAt` 快路径去掉数组边界检查 | 能省 varint 读取的边界检查 | 不做，且不是成本。decode-only 45 → 45 µs，Replay 68 → 69 µs。边界检查依赖 `_end ≤ _buffer.Length` 这一 wire 输入的安全前提，保留 | 2026-12-01 实验（临时改快路径，测完还原） |
 | `World.TryRemoveFromFreeList` 尾部快路径 | 先查尾部会改变 free-list 顺序 | 非 bug。移除尾元素后没有需要左移的元素，结果与原循环在 `i = last` 时完全相同 | 2026-12-01 走读；byte oracle、lockstep soak |
-| `CommandStream._materializePlans`（2026-12-01，4 个 MRU 计划：链上类型序列 → 原型与每个节点的列号，跨 Submit 保留） | 跨 Submit 持有的原型引用会过期；同一组件集合以不同 Add 顺序出现会共用错列；轮换淘汰或重建中途抛异常会留下类型与列不配套的计划 | 非 bug。原型只增不删（只在 `World.Dispose` 清空），`_world` 只读；计划按链上类型**精确序列**匹配（先比 Count），顺序不同就是另一个计划，列号各自按类型查，指向同一原型；重建开头先置 `Count = -1`，完成后才写回；数组只增不减，只比较前 Count 项。行分配与写入顺序仍是 batch 顺序，原型创建顺序不变 | `Pending_creates_cycling_more_shapes_than_plans_keep_their_values`（去掉类型比较的变体会失败）；byte oracle、soak/lockstep determinism |
+| `CommandStream._materializePlans`（2026-12-01，4 个计划：链上类型序列 → 原型与每个节点的列号，跨 Submit 保留；2026-12-02 起不再按 MRU 排序，未命中轮转重建） | 跨 Submit 持有的原型引用会过期；同一组件集合以不同 Add 顺序出现会共用错列；轮换淘汰或重建中途抛异常会留下类型与列不配套的计划 | 非 bug。原型只增不删（只在 `World.Dispose` 清空），`_world` 只读；计划按链上类型**精确序列**匹配（先比 Count），顺序不同就是另一个计划，列号各自按类型查，指向同一原型；重建开头先置 `Count = -1`，完成后才写回；数组只增不减，只比较前 Count 项。行分配与写入顺序仍是 batch 顺序，原型创建顺序不变 | `Pending_creates_cycling_more_shapes_than_plans_keep_their_values`（去掉类型比较的变体会失败）；byte oracle、soak/lockstep determinism |
+| `CommandStream.Batch.TypeBits`（2026-12-02，每个 pending batch 链上出现过的类型 id % 64） | Remove 不清位、id ≥ 64 会撞位，Add 可能跳过已存在的节点，追加出重复类型 | 非 bug。位只用来证明“不存在”：位为 0 时类型一定不在链上（每个追加都经 `CommitBatchComponent` 置位，batch 只由 `AllocBatchSlot` 清零）；位为 1 时照旧走链查找。陈旧位与撞位只会多走一次链 | 全量 Release/Debug；`Pending_entity_duplicate_Add_does_not_create_corrupted_archetype` 等链折叠测试 |
+| `World.DestroyEachIfAlive`（2026-12-02，Submit 的 Destroy 阶段：swap-remove 只动 entity 列，被搬动行的组件字节最后才从它最初的行拷一次） | 推迟的拷贝源会在调用中被覆盖；同一实体被搬两次会记错源行；存活行布局或空闲列表顺序与逐个删除不同 | 非 bug。字节只从末行往下搬，计数只减不增，所以源行始终在 archetype 最终计数之上，调用中不写任何行；只记第一次搬动（按 `_destroyVisitedGen` 标记），那时实体还在原行；被搬动后又被删的实体最后不拷。所有容量在动行之前预留，中途不会抛。死区字节与逐个删除不同，但 checksum、快照只读计数以内的行。8 个及以下逐个删，不分配按槽位的标记 | `Submit_destroys_leave_the_same_world_as_destroying_one_by_one`（flat 部分清空、三段 chunked 跨段搬动、整清、乱序、重复与已死句柄；去掉补拷或每次搬动都记录的变体都会失败）；byte oracle、soak/lockstep determinism |
 | `CommandStream` 的 mask cache（`_maskCache`/`_lastMask*`/`ResolveArchetype`，2026-12-01 删除） | 计划未命中直接调 `World.GetOrCreateArchetype` 会变慢，或改变非 canonical（id ≥ 512）原型的解析 | 非 bug。旧缓存对非 canonical mask 本来就直通 World；canonical 路径 World 的 `_archetypeByMask` 字典比 8 槽线性比较 64 字节 mask 更快（createrr 计划全未命中：Submit 127 → 101 µs） | seglab createrr A/B；全量 Release/Debug 回归 |
 
 ### 读模型（ComponentBucketQuery / FrameLookup）

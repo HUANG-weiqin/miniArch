@@ -267,17 +267,84 @@ public sealed partial class World
         KillEntityRecord(entity);
     }
 
+    /// <summary>
+    /// Destroys each live entity of <paramref name="entities"/> in order, with the
+    /// same result as <see cref="DestroyIfAlive"/> on each: the same free-list
+    /// order and the same live rows in every archetype.
+    /// </summary>
+    /// <remarks>
+    /// Each swap-remove moves only the entity column and records. A row moved
+    /// into a hole gets its component bytes once at the end, from the row its
+    /// entity held before this call, and not at all when that entity is
+    /// destroyed later in the call, so emptying an archetype copies nothing.
+    /// The source rows stay intact until then: bytes only ever move down from
+    /// the last row, so a source row is at or past its archetype's final count,
+    /// and nothing below that count is written before the copies. Up to
+    /// <see cref="SmallDestroyThreshold"/> handles are destroyed one by one,
+    /// without the slot-sized marks.
+    /// </remarks>
+    internal void DestroyEachIfAlive(ReadOnlySpan<Entity> entities)
+    {
+        if (entities.Length <= SmallDestroyThreshold)
+        {
+            foreach (var entity in entities)
+                DestroyIfAlive(entity);
+            return;
+        }
+
+        // Reserve everything first: nothing may throw once rows start moving.
+        EnsureFreeIdCapacity(_freeIdCount + entities.Length);
+        ArrayGrowth.EnsureLength(ref _destroyMovedEntities, entities.Length, 0);
+        ArrayGrowth.EnsureLength(ref _destroyMovedFromRows, entities.Length, 0);
+        var movedGen = NextDestroyGeneration();
+        var movedCount = 0;
+
+        BeginStructChange();
+        for (var i = 0; i < entities.Length; i++)
+        {
+            var entity = entities[i];
+            if (!TryGetLocation(entity, out var info))
+                continue;
+
+            var archetype = info.Archetype!;
+            var lastRow = archetype.EntityCount - 1;
+            var moved = archetype.RemoveAt(info.RowIndex, _records, moveData: false);
+            if (moved != default && _destroyVisitedGen[moved.Id] != movedGen)
+            {
+                // First move of this entity: lastRow is still where its bytes are.
+                _destroyVisitedGen[moved.Id] = movedGen;
+                _destroyMovedEntities[movedCount] = moved;
+                _destroyMovedFromRows[movedCount] = lastRow;
+                movedCount++;
+            }
+            KillEntityRecord(entity);
+        }
+
+        for (var i = 0; i < movedCount; i++)
+        {
+            if (TryGetLocation(_destroyMovedEntities[i], out var info))
+                info.Archetype!.CopyRow(_destroyMovedFromRows[i], info.RowIndex);
+        }
+        EndStructChange();
+    }
+
     private void BeginDestroyCollection(int candidateCapacity)
     {
         _destroyOrderScratch.Clear();
         _destroyOrderScratch.EnsureCapacity(candidateCapacity);
-        ArrayGrowth.EnsureLength(ref _destroyVisitedGen, _entitySlotCount, 0);
+        NextDestroyGeneration();
+    }
 
+    // Starts a new marking pass over _destroyVisitedGen (one per destroy call).
+    private int NextDestroyGeneration()
+    {
+        ArrayGrowth.EnsureLength(ref _destroyVisitedGen, _entitySlotCount, 0);
         if (++_destroyCurrentGen == 0)
         {
             Array.Clear(_destroyVisitedGen);
             _destroyCurrentGen = 1;
         }
+        return _destroyCurrentGen;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

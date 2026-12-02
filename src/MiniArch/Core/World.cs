@@ -110,6 +110,9 @@ public sealed partial class World : IDisposable
     private readonly List<Entity> _destroyOrderScratch;
     private int[] _destroyVisitedGen = [];
     private int _destroyCurrentGen;
+    // DestroyEachIfAlive: entities moved into a hole and the row each held first.
+    private Entity[] _destroyMovedEntities = [];
+    private int[] _destroyMovedFromRows = [];
 
     private bool _disposed;
 
@@ -180,6 +183,8 @@ public sealed partial class World : IDisposable
         _reservedCount = 0;
         _destroyVisitedGen = [];
         _destroyCurrentGen = 0;
+        _destroyMovedEntities = [];
+        _destroyMovedFromRows = [];
         _replayPlaceholderMap = [];
         _replayMapCount = 0;
         _lastReplayCreateArchetype = null;

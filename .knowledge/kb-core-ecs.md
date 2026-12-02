@@ -2,7 +2,7 @@
 title: MiniArch Core ECS
 module: MiniArch.Core
 description: Target ECS architecture for entities, archetypes, flat byte chunk storage, direct-index writes, signatures, and queries
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 # MiniArch Core ECS
 
@@ -203,6 +203,7 @@ world.Destroy(e);
 
 - 迁移由唯一的 `MoveEntity(entity, sourceInfo, destination, extraColumn, isAdd)`（`World.StructuralChange.cs`，AggressiveInlining，返回目标行）完成：分配目标行、按边拷贝共享列（`extraColumn` 是多出那一列在较宽一侧的列号）、源行 swap-remove、更新 record。没有 try/catch 回滚——列号在移动前已解析，剩下的只是新行上的算术与 memcpy；异常区还会阻止内联（2026-11-30 删除，原 `MoveEntityCore`/`FinishMoveEntity`/`MoveEntityFromBytes` 合并）
 - swap-remove 必须同时移动 entity 和每个组件列的对应 byte block（`Archetype.Storage.cs: RemoveAt(row, records)`，它自己修正被移动实体的 `RowIndex`）
+- `RemoveAt(row, records, moveData: false)` 只移动 entity 列和 record，组件字节由调用方补：目前只有 `World.DestroyEachIfAlive`（CommandStream Submit 的 Destroy 阶段）这样用，它在最后从被搬动实体最初的行拷一次。别的调用方不要传 false，除非也能证明源行在补拷前不会被写（见 `kb-command-stream.md`“Submit 热点第二轮”）
 - Archetype 扩容后 `_columnByteOffsets` 重新计算，`CopyRowAcrossEdge` 中每次拷贝都动态解析 offset，因此安全
 - `Create<T...>` 如果复用 `Add` 迁移路径，会留下中间态 archetype
 - Edge cache 用 `Archetype?[]` 按 componentId 直索引，当组件 ID 稀疏时数组可能膨胀

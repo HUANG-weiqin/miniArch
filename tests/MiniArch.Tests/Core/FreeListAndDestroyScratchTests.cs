@@ -110,6 +110,28 @@ public sealed class FreeListAndDestroyScratchTests
     }
 
     [Fact]
+    public void Submit_allocates_slot_marks_only_for_destroy_batches_above_the_small_threshold()
+    {
+        using var world = new World(entityCapacity: 64);
+        var entities = new Entity[64];
+        for (var i = 0; i < entities.Length; i++)
+            entities[i] = world.Create(new MemoryToken(i));
+        var stream = new CommandStream(world);
+
+        for (var i = 0; i < World.SmallDestroyThreshold; i++)
+            stream.Destroy(entities[i]);
+        Assert.True(stream.Submit());
+        Assert.Equal(0, ScratchLength(world, "_destroyVisitedGen"));
+
+        for (var i = 0; i <= World.SmallDestroyThreshold; i++)
+            stream.Destroy(entities[32 + i]);
+        Assert.True(stream.Submit());
+        Assert.True(ScratchLength(world, "_destroyVisitedGen") >= world.EntitySlotCount);
+        Assert.Equal(64 - 2 * World.SmallDestroyThreshold - 1, world.EntityCount);
+        Assert.True(WorldValidator.Validate(world).IsValid);
+    }
+
+    [Fact]
     public void Destroy_scratch_is_lazy_and_tracks_slots_separately_from_candidates()
     {
         using var world = new World(entityCapacity: 16_384);

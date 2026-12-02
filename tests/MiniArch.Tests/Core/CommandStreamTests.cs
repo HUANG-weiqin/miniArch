@@ -1024,6 +1024,75 @@ public sealed class CommandStreamTests
         Assert.Equal(5, world.ArchetypeCount);
     }
 
+    [StructLayout(LayoutKind.Sequential, Size = 32 * 1024)]
+    private struct Bulky
+    {
+        public int Value;
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void Submit_destroys_leave_the_same_world_as_destroying_one_by_one(int seed)
+    {
+        // Submit copies a moved row's bytes once, after all destroys, so compare
+        // it with plain World.Destroy calls in the same order: a flat archetype
+        // partly emptied, a three-segment chunked one partly emptied (moves
+        // cross segments), one emptied, in random order with duplicates and a
+        // handle that is already dead.
+        var viaStream = BuildDestroyWorld(out var entities);
+        var direct = BuildDestroyWorld(out _);
+        Assert.True(viaStream.TryGetLocation(entities[40], out var bulky));
+        Assert.True(bulky.Archetype!.IsChunked);
+        Assert.True(bulky.Archetype.ChunkCount >= 3);
+
+        var rng = new Random(seed);
+        var order = new List<int>();
+        for (var i = 0; i < entities.Length; i++)
+        {
+            var keep = i < 40 ? rng.Next(2) == 0 : i < 190 ? rng.Next(5) < 2 : false;
+            if (!keep) order.Add(i);
+        }
+        order = order.OrderBy(_ => rng.Next()).ToList();
+        for (var i = 0; i < 10; i++)
+            order.Insert(rng.Next(order.Count + 1), order[rng.Next(order.Count)]);
+        order.Insert(rng.Next(order.Count + 1), entities.Length); // already dead
+
+        var stream = new CommandStream(viaStream);
+        foreach (var index in order)
+            stream.Destroy(index < entities.Length ? entities[index] : DeadEntity(viaStream));
+        Assert.True(stream.Submit());
+
+        foreach (var index in order)
+        {
+            var entity = index < entities.Length ? entities[index] : DeadEntity(direct);
+            if (direct.IsAlive(entity))
+                direct.Destroy(entity);
+        }
+
+        Assert.Equal(direct.Checksum(), viaStream.Checksum());
+        Assert.Equal(direct.CanonicalChecksum(), viaStream.CanonicalChecksum());
+
+        static World BuildDestroyWorld(out Entity[] entities)
+        {
+            var world = new World();
+            entities = new Entity[220];
+            for (var i = 0; i < 40; i++)
+                entities[i] = world.Create(new Position(i, i * 7), new Velocity(-i, i));
+            for (var i = 40; i < 190; i++)
+                entities[i] = world.Create(new Bulky { Value = i * 13 }, new Health(i));
+            for (var i = 190; i < 220; i++)
+                entities[i] = world.Create(new Health(-i));
+            var dead = world.Create(new Health(0));
+            world.Destroy(dead);
+            return world;
+        }
+
+        // The slot destroyed while building: id 220, one version back.
+        static Entity DeadEntity(World world) => new(220, 1);
+    }
+
     [Fact]
     public void Batch_create_N_entities_with_varied_components()
     {

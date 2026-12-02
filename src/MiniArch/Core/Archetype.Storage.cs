@@ -19,7 +19,7 @@ internal sealed partial class Archetype
 
     /// <summary>
     /// Returns a managed reference to one component cell of a flat or chunked
-    /// archetype. Used by CopyComponent (archetype migration hot path, so it
+    /// archetype. Used by CopyRowAcrossEdge (archetype migration hot path, so it
     /// must inline), the typed accessors and the raw byte accessors.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -232,10 +232,13 @@ internal sealed partial class Archetype
     /// Swap-removes <paramref name="row"/>: the last row moves into it and the
     /// moved entity's record in <paramref name="records"/> follows. The moved
     /// entity stays in this archetype, so only its <c>RowIndex</c> changes.
+    /// With <paramref name="moveData"/> false only the entity column moves; the
+    /// caller copies the moved row's component bytes itself (see
+    /// <see cref="World.DestroyEachIfAlive"/>).
     /// </summary>
     /// <returns>The entity moved into <paramref name="row"/>, or <c>default</c>
     /// when <paramref name="row"/> was the last row.</returns>
-    internal Entity RemoveAt(int row, EntityRecord[] records)
+    internal Entity RemoveAt(int row, EntityRecord[] records, bool moveData = true)
     {
         AssertValidRow(row);
         var last = _count - 1;
@@ -246,7 +249,8 @@ internal sealed partial class Archetype
             {
                 moved = _entities[last];
                 _entities[row] = moved;
-                CopyRowData(_data, last, _data, row);
+                if (moveData)
+                    CopyRowData(_data, last, _data, row);
                 records[moved.Id].RowIndex = row;
             }
             _entities[last] = default;
@@ -262,7 +266,8 @@ internal sealed partial class Archetype
                 ref var segment = ref _segments[chunk];
                 moved = lastSegment.Entities[lastLocalRow];
                 segment.Entities[localRow] = moved;
-                CopyRowData(lastSegment.Data, lastLocalRow, segment.Data, localRow);
+                if (moveData)
+                    CopyRowData(lastSegment.Data, lastLocalRow, segment.Data, localRow);
                 records[moved.Id].RowIndex = row;
             }
             lastSegment.Entities[lastLocalRow] = default;
@@ -474,34 +479,23 @@ internal sealed partial class Archetype
                 : _elementSizes.Length + 1 == source._elementSizes.Length,
             "CopyRowAcrossEdge needs signatures that differ by one component.");
 
-        var columns = _elementSizes.Length;
-        for (var column = 0; column < extraColumn && column < columns; column++)
-            CopyComponent(source, column, sourceRow, column, destinationRow);
-
-        if (extraInDestination)
+        // Columns before the extra one line up; after it, the source column is
+        // one lower for an Add and one higher for a Remove. Copies stay in
+        // managed-ref space: chunk arrays are not pinned, so a raw pointer would
+        // dangle across a compacting GC.
+        var shift = extraInDestination ? -1 : 1;
+        var sizes = _elementSizes;
+        for (var column = 0; column < sizes.Length; column++)
         {
-            for (var column = extraColumn + 1; column < columns; column++)
-                CopyComponent(source, column - 1, sourceRow, column, destinationRow);
+            if (column == extraColumn && extraInDestination)
+                continue;
+            var size = sizes[column];
+            var sourceColumn = column < extraColumn ? column : column + shift;
+            CopySmall(
+                ref GetColumnRef(this, column, destinationRow, size),
+                ref GetColumnRef(source, sourceColumn, sourceRow, size),
+                size);
         }
-        else
-        {
-            for (var column = extraColumn; column < columns; column++)
-                CopyComponent(source, column + 1, sourceRow, column, destinationRow);
-        }
-    }
-
-    // NOTE: stays in managed-ref space on purpose. The backing byte[] of a
-    // chunk is not pinned, so a raw pointer from Unsafe.AsPointer would dangle
-    // across a compacting GC. Managed refs are tracked by the GC and remain
-    // valid across compaction.
-    [SkipLocalsInit]
-    private void CopyComponent(Archetype source, int sourceColumnIndex, int sourceRow,
-        int destinationColumnIndex, int destinationRow)
-    {
-        var size = _elementSizes[destinationColumnIndex];
-        ref var srcRef = ref GetColumnRef(source, sourceColumnIndex, sourceRow, size);
-        ref var dstRef = ref GetColumnRef(this, destinationColumnIndex, destinationRow, size);
-        CopySmall(ref dstRef, ref srcRef, size);
     }
 
     /// <summary>

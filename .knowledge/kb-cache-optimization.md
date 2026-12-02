@@ -2,7 +2,7 @@
 title: Cache & Memory Optimization Review
 module: MiniArch.Core
 description: Memory layout, cache behavior analysis, applied optimizations, and remaining opportunities for the ECS runtime
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 # Cache & Memory Optimization Review
 
@@ -19,7 +19,7 @@ MiniArch 的迭代热路径已经高度优化（pointer-bump、SoA、自适应 c
 ## 架构
 
 - `World.Create.cs` 的每个泛型组件组合持有一个进程级整数 ID；每个 World 用自己的 `Archetype?[]` 按 ID 缓存原型。预热后两个 World 交替 `Create` 均不分配，静态侧不持有 World 引用。
-- `RestoreState` 保留 archetype 对象和 Create 缓存；Load/Clone 从零容量 World 起步，只扩 snapshot slot 的 records/free list，不按总 slot 数预留批量 destroy scratch（`BUG_snapshot_load_and_clone_keep_destroy_scratch_lazy`）；`Dispose` 清理 World 的缓存数组。`CommandStream` 的 MRU 物化计划（`_materializePlans`）跨 Submit 持有 `Archetype` 引用、没有失效标记：archetype 从不移除，计划在 World 生命周期内不会过期（2026-11-30 删除了永不变化的 generation 字段；2026-12-01 删除了 CommandStream 自己的 mask cache，见 `kb-command-stream.md`）。
+- `RestoreState` 保留 archetype 对象和 Create 缓存；Load/Clone 从零容量 World 起步，只扩 snapshot slot 的 records/free list，不按总 slot 数预留批量 destroy scratch（`BUG_snapshot_load_and_clone_keep_destroy_scratch_lazy`）；`Dispose` 清理 World 的缓存数组。`CommandStream` 的物化计划（`_materializePlans`）跨 Submit 持有 `Archetype` 引用、没有失效标记：archetype 从不移除，计划在 World 生命周期内不会过期（2026-11-30 删除了永不变化的 generation 字段；2026-12-01 删除了 CommandStream 自己的 mask cache，见 `kb-command-stream.md`）。
 
 ## 决策
 
