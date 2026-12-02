@@ -467,6 +467,12 @@ Set Replay 与 Submit 的差距因此可以分解：解码 ~45 µs（wire 决定
 - `World.Create<T…>` 按行解析一次：与已否决的物化版本同形，收益会更小。
 - `GetRecordFast` 的插值 throw 移出内联：disasm 显示 `ApplyMixed` 里已没有热的 call，预算不是瓶颈。
 
+收敛证据（提交 `c724719` 之后）：
+
+- Hero Attack 采样里库的前几项：`MaterializePendingBatches` 14.9%、`ApplyMixed<Validated>` 12.6%、迁移的 `RemoveAt` 4.9%、`DestroyEachIfAlive` 3.1%；其余前列是 Hero 自己的系统代码（`TranslateAttackPayload` 10.3%、请求生成 6.9% 等）。
+- 临时计数（已还原）：Hero 每轮物化约 3000 个实体、20.5k 个组件，计划未命中每轮约 6 次。物化约占每轮 100 µs，折合每组件约 4.9 ns（含实体落位），与 seglab create6 整个 Submit 每组件约 4.6 ns 相当，所以没有 Hero 特有的额外开销，成本就是写入量。`ApplyMixed<Validated>` 同理：每轮约 3000 次给请求实体加 `Validated` 标记的迁移，每次拷两行。再降只能改设计（例如非结构性的标记），不属于库内微优化。
+- seglab create6 采样：编码（`EmitPendingEntities` 15.9% + `AddCreate` 9.5%）与 Replay Create（`ReplayCreateOpResolved` 16.9%）各约四分之一。编码剩下的是每组件一次 12 字节 scratch 填充加已排序输入上的 n−1 次比较；要省掉填充得把 batch 链改成 oldest-first（加尾指针、计划匹配与物化顺序跟着变），再给 `AddCreate` 加一个直接走链的版本，估计编码 −10% 左右，复杂度不值，不做。
+
 验证：byte oracle 0 差异；Release 1074 + 新增 2、Debug 1089 测试通过（一次整套 Debug 运行碰到已知间歇失败 `ParallelQueryAllocationTests` route 2，单类循环 15 次失败 1 次，`FreeListAndDestroyScratchTests` 30/30 通过）；新增 `Validate_rejects_a_size_mismatch_after_valid_ops_of_another_pair` 能杀掉“只按 type”或“只按 size”去重的变体；soak（seed 111、sweep 20、determinism）、lockstep soak（seed 111、sweep 10、determinism）、BulletLockstep slice 2–9 通过；官方 Hero 门禁与 main 交错 4 轮，Attack 中位数约 1788 vs 1567（new 第 1 轮 1403 为噪声）、Movement 2843 vs 2675 rounds/s，内存稳定。
 
 ## 认知模型
