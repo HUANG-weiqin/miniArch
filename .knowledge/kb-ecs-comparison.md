@@ -2,20 +2,50 @@
 title: 跨 ECS 性能对比
 module: MiniArch.Benchmarks
 description: 版本化记录 MiniArch 与 Friflo、Arch、DefaultEcs 的场景测量；区分当前结果、历史数据与可比性限制
-updated: 2026-11-30
+updated: 2026-12-02
 ---
 # 跨 ECS 性能对比
 
 ## 这个模块是干什么的
 
 - 记录同一 harness、同一场景内的跨库测量，不把不同工具或日期的数据混算。
-- 各库各有强项，不能概括 MiniArch 全面领先。先列并行零分配修复后的 S14，再保留修复前完整一轮；这些单轮数据不是稳定收益保证，也不是受控 A/B。
+- 各库各有强项，不能概括 MiniArch 全面领先。先列 2026-12-02 的完整一轮（当前结果），再保留 2026-10-10 的 S14 与完整一轮作为历史；这些单轮数据不是稳定收益保证，也不是受控 A/B。
 - `HeroComing.Perf` 是单库架构门禁，不是跨库比较；其结果见 `kb-hero-pipeline-regression.md`、`kb-safety-proof.md`。
 - **本页是 15 场景（`FrifloGameScenarios.Perf`）跨库数字唯一的版本化来源**（2026-11-30）：`README.md` 与 `docs/comparison.md` §2 不再复制这些数字，只链接这里（无仓库 harness 能复现的 +27-65% Set-heavy、12-48%、PhaseProfile 表等已删除）。`docs/comparison.md` 另有两组跨库数字不在本页：§1 `CommandBufferGame.Perf` 稳态 tick（MiniArch CommandStream vs Friflo，背景见 `kb-commandstream-game-perf.md`）与 §4 `S10Simd.Perf` BDN 矩阵（MiniArch/Friflo 标量+SIMD 与 Arch 标量，1/4/8/16 原型）。新增一轮记录时必须同时写日期、各库版本、机器/SDK 环境与 harness（项目路径 + 参数）。
 
 ## 架构
 
-### 并行零分配修复后的 S14（2026-10-10）
+### 完整 FrifloGameScenarios 复测（2026-12-02，当前结果）
+
+- 结论：S1–S14 里 MiniArch 对 Friflo 有 6 项领先超过 10%（S3 +44%、S7 +47%、S11 +43%、S10 +23%、S4 +20%、S8 +11%），7 项在 ±5% 内，只有 S12 跨实体跟随仍明显落后（-15%）；对 Arch 只有 S5 落后（约 -5%），S6 复测那次 Arch 也领先。S8 从 10-10 那轮的 -7.9% 变成 +11%，不再是弱项。
+- 入口：`tools/perf/FrifloGameScenarios.Perf`，默认参数（每库每场景预热 10 s、测量 10 s，固定 MiniArch → Friflo → Arch 顺序）。MiniArch main `9b45a74`（运行时源码同合并提交 `cdfd058`），Friflo **3.6.0**、Arch **2.1.0**。
+- 环境：AMD Ryzen 7 5700X3D（8 核 / 16 逻辑 CPU）、.NET SDK 8.0.428，Release build 0 warnings / 0 errors，45 项 + S16 齐全，exit 0。没有做全程 CPU 采样。
+- 单轮数据；S6、S7 各复测一次：S7 复现（MiniArch 89664.8 / Friflo 60979.0 / Arch 69951.8），S6 两次之间约 ±10%（复测为 25104.6 / 24941.1 / 30055.8），S6 只能读作和 Friflo 持平。
+
+| 场景 | MiniArch | Friflo | Arch | Mini vs Friflo | Mini vs Arch |
+|---|---:|---:|---:|---:|---:|
+| S1 BulletHell | 20139.2 | 20159.2 | 18490.7 | -0.1% | +8.9% |
+| S2 MMOZone | 66998.0 | 66098.6 | 60144.2 | +1.4% | +11.4% |
+| S3 WaveSpawner | 12603.4 | 8775.4 | 8495.1 | +43.6% | +48.4% |
+| S4 BuffSystem | 8317.5 | 6930.7 | 5241.6 | +20.0% | +58.7% |
+| S5 FullGameLoop | 25755.5 | 25904.6 | 27058.6 | -0.6% | -4.8% |
+| S6 RPGStats | 28767.0 | 27658.5 | 28489.8 | +4.0% | +1.0% |
+| S7 ConditionalEffects | 89336.5 | 60725.6 | 73201.1 | +47.1% | +22.0% |
+| S8 AIStateMachine | 1496.7 | 1348.9 | 961.3 | +11.0% | +55.7% |
+| S9 TeamAlternation | 63557.8 | 65200.6 | 59598.1 | -2.5% | +6.6% |
+| S10 MixedLoad | 39168.3 | 31868.5 | 28459.2 | +22.9% | +37.6% |
+| S11 RandomEntityAccess | 13967.7 | 9752.7 | 10285.4 | +43.2% | +35.8% |
+| S12 FollowTheLeader | 12092.9 | 14265.4 | 9303.1 | -15.2% | +30.0% |
+| S13 FragmentedQueries | 32575.9 | 31151.6 | 25846.2 | +4.6% | +26.0% |
+| S14 ParallelBulletHell | 48884.5 | 48573.9 | 36269.2 | +0.6% | +34.8% |
+| S15 SeqBeatPar（MiniArch 顺序 vs 他方并行） | 9239.0 | 49636.9 | 36216.7 | -81.4% | -74.5% |
+| S16 ParallelSkew（只有 MiniArch 行是倾斜负载） | 46515.4 | 47979.1 | 36544.1 | 不可比 | 不可比 |
+
+**读数**：和 10-10 那轮比，同版本 Friflo 自己也在动（S7 -16%，S14/S15 约翻倍，S6 +28%），所以跨轮只看同轮内的比值。MiniArch 绝对值涨得比 Friflo 漂移多的是有结构切换或随机访问的场景：S3 +28%、S4 +27%、S7 +23%、S12 +23%、S11 +20%、S8 +16%。直接 `World.Add/Remove` 走 `MoveEntity` → `CopyRowAcrossEdge`，12-01/12-02 的迁移拷贝优化对这些场景也有效。S16 的 MiniArch 倾斜负载只比自己的 S14 慢约 5%。
+
+**GC / 分配**：S1–S13 三库都是 `0/0/0`、0 B。S14 MiniArch 测量窗分配 1128 B、S15 64 B（10 秒窗口内的总量，来源未查；10-10 修复后那轮 S14 是 0 B），Friflo 0；Arch 在 S14/S15/S16 各约 34 次 gen0、1.7 GB。
+
+### 并行零分配修复后的 S14（2026-10-10，历史）
 
 - MiniArch 实现提交 `eed7b02`；实际运行原 `MiniParallelBulletHell` / Friflo / Arch 场景，不是相似探针。保持每库构造在外、10 秒预热、10 秒计时、MiniArch → Friflo → Arch 顺序及既有包版本。
 - harness 新增 `GC.GetTotalAllocatedBytes(true)` 计时窗前后差值；计时停止后取计数，输出/结果字符串在度量外。下面是原始全线程总字节，没有减控制组或四舍五入成 0。
@@ -32,7 +62,7 @@ updated: 2026-11-30
 
 **证据**：23:50:28–23:53:13 Europe/Paris，`artifacts/parallel-zeroalloc-20261010/final/` 的 `s14.log`、`tests*.log`、`hero.log`、`exits.log`、环境及前后 CPU 日志。实际 S14 的 build/run 与 Hero 均显式 `-c Release`，完整运行 exit 0。
 
-### 修复前完整 FrifloGameScenarios 复测（2026-10-10）
+### 修复前完整 FrifloGameScenarios 复测（2026-10-10，历史）
 
 - 入口：`tools/perf/FrifloGameScenarios.Perf`；MiniArch runtime `393ca72`（测量 HEAD `2e342c8`，本组数据记录提交 `c37adb0`），Friflo **3.6.0**、Arch **2.1.0**，不是对竞品最新版本的声明。
 - AMD Ryzen 7 5700X3D（8 核 / 16 逻辑 CPU）、.NET SDK 8.0.425。Release build 0 warnings / 0 errors；默认完整一轮 **15 场景 × 3 库**，45 项齐全，结束标记存在、exit 0，无运行异常。

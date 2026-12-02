@@ -45,7 +45,7 @@ MiniArch CommandStream 在这三个场景中都快于 Friflo，建实体和销�
 
 ### 2. 15 游戏场景全面对比（MiniArch vs Friflo vs Arch）
 
-即时 API 调用（非延迟路径）的 15 个场景由 `tools/perf/FrifloGameScenarios.Perf` 测量，最新完整一轮（含库版本、硬件与读数边界）见 [`kb-ecs-comparison.md`](../.knowledge/kb-ecs-comparison.md)。各库各有强项，MiniArch 不是全面领先；最明显的弱项是 S12（跨实体跟随）与 S8（Archetype 切换）。
+即时 API 调用（非延迟路径）的 15 个场景由 `tools/perf/FrifloGameScenarios.Perf` 测量，最新完整一轮（含库版本、硬件与读数边界）见 [`kb-ecs-comparison.md`](../.knowledge/kb-ecs-comparison.md)。各库各有强项，MiniArch 不是全面领先；2026-12-02 那轮里最明显的弱项是 S12（跨实体跟随）；S15 是 MiniArch 顺序版本对他方并行版本，不是同策略比较。
 
 ### 3. 内存稳定性（Hero 管道回归门禁）
 
