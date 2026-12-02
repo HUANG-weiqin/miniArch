@@ -204,7 +204,9 @@ world.Destroy(e);
 - 迁移由唯一的 `MoveEntity(entity, sourceInfo, destination, extraColumn, isAdd)`（`World.StructuralChange.cs`，AggressiveInlining，返回目标行）完成：分配目标行、按边拷贝共享列（`extraColumn` 是多出那一列在较宽一侧的列号）、源行 swap-remove、更新 record。没有 try/catch 回滚——列号在移动前已解析，剩下的只是新行上的算术与 memcpy；异常区还会阻止内联（2026-11-30 删除，原 `MoveEntityCore`/`FinishMoveEntity`/`MoveEntityFromBytes` 合并）
 - swap-remove 必须同时移动 entity 和每个组件列的对应 byte block（`Archetype.Storage.cs: RemoveAt(row, records)`，它自己修正被移动实体的 `RowIndex`）
 - `RemoveAt(row, records, moveData: false)` 只移动 entity 列和 record，组件字节由调用方补：目前只有 `World.DestroyEachIfAlive`（CommandStream Submit 的 Destroy 阶段）这样用，它在最后从被搬动实体最初的行拷一次。别的调用方不要传 false，除非也能证明源行在补拷前不会被写（见 `kb-command-stream.md`“Submit 热点第二轮”）
-- Archetype 扩容后 `_columnByteOffsets` 重新计算，`CopyRowAcrossEdge` 中每次拷贝都动态解析 offset，因此安全
+- Archetype 扩容后 `_columnByteOffsets` 重新计算；`CopyRowAcrossEdge` 在调用方 `AddEntity` 之后才解析两行各自的 chunk 数据基址与列偏移（每行一次），拷贝期间两侧都不会再分配，因此安全
+- `CopyRowAcrossEdge` 必须保持 `AggressiveInlining`（2026-12-02）：每行解析一次 chunk 基址后 IL 变大，不加标记时 JIT 不再把它内联进 `ApplyMixed`/`ApplyTypedAdd`，3 列的 addremove Submit 反而慢 7%；加上后 addtag8 −13%、addremove −3%。数字见 `kb-command-stream.md`“第三轮”
+- `KillEntityRecords`（`Destroy(query)` 与 `Destroy(span)` 的批量记录回收）把 `_records`/`_freeIds`/`_freeIdCount` 读进局部变量再循环：record 写经过 byref，JIT 之后会重读所有字段。`Destroy(query)` 快约 10%；逐个路径 `KillEntityRecord` 共用同一个 `KillRecord` 体
 - `Create<T...>` 如果复用 `Add` 迁移路径，会留下中间态 archetype
 - Edge cache 用 `Archetype?[]` 按 componentId 直索引，当组件 ID 稀疏时数组可能膨胀
 - Add/Set/Remove 的当前语义：`Add<T>` 组件已存在时抛异常，`Set<T>` 组件不存在时抛异常，`Remove<T>` 组件不存在时 no-op（详见 `kb-design-rationale.md` §2.9）

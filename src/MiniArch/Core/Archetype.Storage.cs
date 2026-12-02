@@ -19,8 +19,7 @@ internal sealed partial class Archetype
 
     /// <summary>
     /// Returns a managed reference to one component cell of a flat or chunked
-    /// archetype. Used by CopyRowAcrossEdge (archetype migration hot path, so it
-    /// must inline), the typed accessors and the raw byte accessors.
+    /// archetype. Used by the typed accessors and the raw byte accessors.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ref byte GetColumnRef(Archetype arch, int columnIndex, int row, int elementSize)
@@ -470,6 +469,7 @@ internal sealed partial class Archetype
     /// (<paramref name="extraInDestination"/>) and in the source for a Remove.
     /// The caller already looked that column up, so no column is searched here.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void CopyRowAcrossEdge(
         Archetype source, int sourceRow, int destinationRow, int extraColumn, bool extraInDestination)
     {
@@ -480,9 +480,13 @@ internal sealed partial class Archetype
             "CopyRowAcrossEdge needs signatures that differ by one component.");
 
         // Columns before the extra one line up; after it, the source column is
-        // one lower for an Add and one higher for a Remove. Copies stay in
-        // managed-ref space: chunk arrays are not pinned, so a raw pointer would
-        // dangle across a compacting GC.
+        // one lower for an Add and one higher for a Remove. Each row's chunk is
+        // resolved once. Copies stay in managed-ref space: chunk arrays are not
+        // pinned, so a raw pointer would dangle across a compacting GC.
+        ref var destinationData = ref GetRowChunkData(destinationRow, out var destinationLocalRow);
+        ref var sourceData = ref source.GetRowChunkData(sourceRow, out var sourceLocalRow);
+        var destinationOffsets = _columnByteOffsets;
+        var sourceOffsets = source._columnByteOffsets;
         var shift = extraInDestination ? -1 : 1;
         var sizes = _elementSizes;
         for (var column = 0; column < sizes.Length; column++)
@@ -492,10 +496,20 @@ internal sealed partial class Archetype
             var size = sizes[column];
             var sourceColumn = column < extraColumn ? column : column + shift;
             CopySmall(
-                ref GetColumnRef(this, column, destinationRow, size),
-                ref GetColumnRef(source, sourceColumn, sourceRow, size),
+                ref Unsafe.Add(ref destinationData, destinationOffsets[column] + destinationLocalRow * size),
+                ref Unsafe.Add(ref sourceData, sourceOffsets[sourceColumn] + sourceLocalRow * size),
                 size);
         }
+    }
+
+    // Start of the data array of the chunk holding `row`, and the row's index
+    // in that chunk. Valid until the archetype's storage is next reallocated.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref byte GetRowChunkData(int row, out int localRow)
+    {
+        var (chunk, local) = GetChunkAndLocal(row);
+        localRow = local;
+        return ref MemoryMarshal.GetArrayDataReference(IsChunked ? _segments[chunk].Data : _data);
     }
 
     /// <summary>

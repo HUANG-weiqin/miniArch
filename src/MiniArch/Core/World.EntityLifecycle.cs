@@ -119,11 +119,8 @@ public sealed partial class World
             // handles before the first structural mutation.
             Span<Entity> stableEntities = stackalloc Entity[length];
             entities.CopyTo(stableEntities);
-            for (var i = 0; i < length; i++)
-            {
-                if (IsAlive(stableEntities[i]))
-                    Destroy(stableEntities[i]);
-            }
+            foreach (var entity in stableEntities)
+                DestroyIfAlive(entity);
             return;
         }
 
@@ -552,18 +549,29 @@ public sealed partial class World
     // free-list capacity (EnsureFreeIdCapacity) before they mutate storage, so
     // nothing allocates after the first mutation.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void KillEntityRecord(Entity entity)
-    {
-        ref var record = ref _records[entity.Id];
-        record = default;
-        record.Version = NextEntityVersion(entity);
-        _freeIds[_freeIdCount++] = entity.Id;
-    }
+    private void KillEntityRecord(Entity entity) =>
+        KillRecord(_records, _freeIds, ref _freeIdCount, entity);
 
+    // The free count stays in a local across the loop: the record write goes
+    // through a byref, after which the JIT would reload every field.
     private void KillEntityRecords(ReadOnlySpan<Entity> entities)
     {
-        for (var i = 0; i < entities.Length; i++)
-            KillEntityRecord(entities[i]);
+        var records = _records;
+        var freeIds = _freeIds;
+        var freeCount = _freeIdCount;
+        foreach (var entity in entities)
+            KillRecord(records, freeIds, ref freeCount, entity);
+        _freeIdCount = freeCount;
+    }
+
+    // Free-id capacity is reserved by the caller.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void KillRecord(EntityRecord[] records, int[] freeIds, ref int freeCount, Entity entity)
+    {
+        ref var record = ref records[entity.Id];
+        record = default;
+        record.Version = NextEntityVersion(entity);
+        freeIds[freeCount++] = entity.Id;
     }
 
     private Entity CreateInArchetype(Archetype archetype, out int rowIndex)
