@@ -153,14 +153,8 @@ public sealed partial class CommandStream
         }
     }
 
-    private bool HasAnyCommands()
-    {
-        if (_pendingBatchCount > 0 || _destroyCount > 0)
-            return true;
-        if (_hasStoreCommands)
-            return true;
-        return false;
-    }
+    private bool HasAnyCommands() =>
+        _pendingBatchCount > 0 || _destroyCount > 0 || _hasStoreCommands;
 
     /// <summary>
     /// Pre-validates that all non-cancelled pending batches still have their slots
@@ -273,15 +267,11 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void FlagFrameIfMayContainPlaceholder<T>(in T data) where T : unmanaged
     {
-        // A single readonly static field read per written value. Types without
-        // Entity fields (the common case) pay one load + one perfectly predicted
-        // branch. Types with Entity fields probe each field for a placeholder and
-        // set the frame flag (monotonic, so probing stops after the first hit).
-        // Unresolvable layouts set HasEntityFields conservatively, so the consume-
-        // time scan runs and throws the layout error at its original timing.
         if (!FieldKinds<T>.HasEntityFields || _mayNeedEntityReferencePreflight)
             return;
 
+        // HasEntityFields without offsets is an unresolvable layout: force the
+        // consume-time scan, which throws the layout error.
         var offsets = FieldKinds<T>.Offsets;
         if (offsets.Length == 0)
         {
@@ -317,7 +307,6 @@ public sealed partial class CommandStream
     /// </summary>
     private void FlagFrameIfMayContainPlaceholder(ComponentType type, ReadOnlySpan<byte> data)
     {
-        // Monotonic flag: once set, later probes have nothing to add.
         if (_mayNeedEntityReferencePreflight)
             return;
 
@@ -328,9 +317,6 @@ public sealed partial class CommandStream
         }
         catch (InvalidOperationException)
         {
-            // Genuine layout failure: conservative —force the frame scan, which
-            // throws the layout error at its original timing (before any
-            // world/allocator mutation), mirroring FieldKinds<T>.
             _mayNeedEntityReferencePreflight = true;
             return;
         }
@@ -363,21 +349,12 @@ public sealed partial class CommandStream
     //
     // Runs in the consume path (Submit / Snapshot / SnapshotInto) before any id
     // reservation, free-list realignment, materialization or delta emission.
-    // Rejects: (a) invalid explicit Destroy
-    // endpoints, (b) component values
+    // Rejects: (a) invalid explicit Destroy endpoints, (b) component values
     // referencing a cancelled/unknown placeholder, and (c) component types whose
     // layout cannot be resolved (for example Entity-bearing LayoutKind.Auto) —
     // the same contract and message text as Validate(). Because it runs before
     // ResolveDeferredCreates, a rejection consumes no allocator id/version
     // and prevents source/replica divergence.
-
-    /// <summary>
-    /// True when <paramref name="embedded"/> is a placeholder created by this
-    /// frame's deferred Create (same stream, not cancelled) —still legal at
-    /// consume-entry time; it is replaced with a real id by
-    /// <see cref="ResolveDeferredCreates"/> before materialization/emission.
-    /// </summary>
-    private bool IsValidDeferredPlaceholder(Entity embedded) => TryGetDeferredBatch(embedded, out _);
 
     /// <summary>
     /// Rejects a component value whose effective <see cref="Entity"/> fields
@@ -391,9 +368,10 @@ public sealed partial class CommandStream
         foreach (var offset in offsets)
         {
             var embedded = MemoryMarshal.Read<Entity>(data[offset..]);
-            if (!embedded.IsPlaceholder)
-                continue;
-            if (IsValidDeferredPlaceholder(embedded))
+            // A placeholder created by this frame's deferred Create and not
+            // cancelled is still legal here: ResolveDeferredCreates replaces it
+            // with a real id before materialization or emission.
+            if (!embedded.IsPlaceholder || TryGetDeferredBatch(embedded, out _))
                 continue;
 
             throw new InvalidOperationException(
@@ -581,19 +559,6 @@ public sealed partial class CommandStream
         return (int)estimate;
     }
 
-    private void PrepareComponentStoresForConsume(bool buildSetLocationCache)
-    {
-        var hasStoreCommands = false;
-        foreach (var store in _stores)
-        {
-            if (store is null)
-                continue;
-
-            hasStoreCommands |= store.PrepareForConsume(_world, buildSetLocationCache);
-        }
-        _hasStoreCommands = hasStoreCommands;
-    }
-
     /// <summary>
     /// Prunes stale component commands before consumption. Every consume entry
     /// (Validate, Submit, Snapshot, SnapshotInto) calls it first; Replay does not
@@ -601,9 +566,15 @@ public sealed partial class CommandStream
     /// </summary>
     private void PrepareStores(bool buildSetLocationCache = false)
     {
-        if (buildSetLocationCache)
-            buildSetLocationCache = CanReuseSetLocationCache();
-        PrepareComponentStoresForConsume(buildSetLocationCache);
+        buildSetLocationCache = buildSetLocationCache && CanReuseSetLocationCache();
+        var hasStoreCommands = false;
+        foreach (var store in _stores)
+        {
+            if (store is not null)
+                hasStoreCommands |= store.PrepareForConsume(_world, buildSetLocationCache);
+        }
+        _hasStoreCommands = hasStoreCommands;
+
         if (!HasAnyCommands())
             _frameTimeline = 0;
     }

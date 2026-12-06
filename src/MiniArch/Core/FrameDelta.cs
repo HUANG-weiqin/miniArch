@@ -67,6 +67,10 @@ public sealed class FrameDelta
             FrameBytesViolation(bytes) + " Split commands across frames or reduce component payload.");
 
     [DoesNotReturn]
+    private static void ThrowOpsViolation() =>
+        throw new InvalidOperationException(OpsViolation());
+
+    [DoesNotReturn]
     private static void ThrowProducerOpsExceeded() =>
         throw new InvalidOperationException(
             OpsViolation() + " Split commands across frames.");
@@ -78,7 +82,7 @@ public sealed class FrameDelta
     internal void EnsureCapacity(int capacityHint)
     {
         if (capacityHint > _buffer.Length)
-            Reallocate(Math.Min(capacityHint, MaxFrameBytes));
+            Reallocate(capacityHint); // Reallocate caps at MaxFrameBytes
     }
 
     /// <summary>
@@ -153,13 +157,10 @@ public sealed class FrameDelta
         wire.CopyTo(_buffer);
         _length = wire.Length;
 
-        // Compute _opCount during the validation scan; only commit on success.
-        // If the scan throws (malformed wire), reset state so the instance
-        // remains in a well-defined empty state.
-        int computedOpCount;
+        // A malformed wire throws from the scan; leave the instance empty then.
         try
         {
-            computedOpCount = CountOperations();
+            _opCount = CountOperations();
         }
         catch
         {
@@ -167,7 +168,6 @@ public sealed class FrameDelta
             _opCount = 0;
             throw;
         }
-        _opCount = computedOpCount;
     }
 
     // Kept out of Deserialize so the decode loop is not inside a try region,
@@ -179,7 +179,8 @@ public sealed class FrameDelta
         var decoder = GetDecoder();
         while (decoder.MoveNext())
         {
-            count++;
+            if (++count > MaxOpsPerFrame)
+                ThrowOpsViolation();
             switch (decoder.Kind)
             {
                 case DeltaOpKind.Add:
@@ -376,8 +377,7 @@ public sealed class FrameDelta
     {
         var current = state.Of(entity);
         if ((current & FlagDestroyed) != 0)
-            throw new InvalidOperationException(
-                $"Operation targets destroyed entity {entity}.");
+            ThrowTargetsDestroyed(entity);
         ValidateOperationTargetState(entity, current);
     }
 
@@ -387,8 +387,7 @@ public sealed class FrameDelta
         ref var current = ref CollectionsMarshal.GetValueRefOrNullRef(state.Entities, entity);
         var value = Unsafe.IsNullRef(ref current) ? (byte)0 : current;
         if ((value & FlagDestroyed) != 0)
-            throw new InvalidOperationException(
-                $"Operation targets destroyed entity {entity}.");
+            ThrowTargetsDestroyed(entity);
         if (value != StateReserved)
             throw new InvalidOperationException(
                 $"Create for entity {entity} without preceding Reserve.");
@@ -405,8 +404,7 @@ public sealed class FrameDelta
         ref var current = ref CollectionsMarshal.GetValueRefOrAddDefault(state.Entities, entity, out _);
         var value = current;
         if (kind != DeltaOpKind.Destroy && (value & FlagDestroyed) != 0)
-            throw new InvalidOperationException(
-                $"Operation targets destroyed entity {entity}.");
+            ThrowTargetsDestroyed(entity);
 
         switch (kind)
         {
@@ -439,6 +437,11 @@ public sealed class FrameDelta
                 break;
         }
     }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void ThrowTargetsDestroyed(Entity entity) =>
+        throw new InvalidOperationException($"Operation targets destroyed entity {entity}.");
 
     private static void ValidateOperationTargetState(Entity entity, byte state)
     {
@@ -579,6 +582,7 @@ public sealed class FrameDelta
 
     // ── Writer API (used by CommandStream) ─────────────────────────────
 
+    // Slow path of BeginOperation: throws on a budget violation, else grows.
     private void EnsureOperationCapacity(long operationBytes)
     {
         if (_opCount >= MaxOpsPerFrame)
@@ -588,15 +592,7 @@ public sealed class FrameDelta
             operationBytes > MaxFrameBytes - _length)
             ThrowProducerFrameBytesExceeded(_length + operationBytes);
 
-        Grow((int)operationBytes);
-    }
-
-    private void Grow(int additionalBytes)
-    {
-        if (additionalBytes < 0 || _length < 0 || _length > MaxFrameBytes - additionalBytes)
-            ThrowProducerFrameBytesExceeded((long)_length + additionalBytes);
-
-        var needed = _length + additionalBytes;
+        var needed = _length + (int)operationBytes;
         if (needed > _buffer.Length)
             Reallocate(Math.Max(needed, 256));
     }
@@ -797,11 +793,11 @@ public sealed class FrameDelta
         // input, goes through ReadVarintSlow, which re-reads from the start
         // with the full checks. Throws live in helpers so the hot methods stay
         // small enough to inline. Indexing stays bounds-checked: _end never
-        // exceeds _buffer.Length.
+        // exceeds _buffer.Length. Ops are not counted here: Deserialize counts
+        // them once and the writer refuses more than MaxOpsPerFrame.
         private readonly byte[] _buffer;
         private readonly int _end;
         private int _pos;
-        private int _opCount;
 
         public DeltaOpKind Kind { get; private set; }
         public Entity Entity { get; private set; }
@@ -811,7 +807,6 @@ public sealed class FrameDelta
             _buffer = buffer;
             _end = length;
             _pos = 0;
-            _opCount = 0;
             Kind = default;
             Entity = default;
         }
@@ -821,8 +816,6 @@ public sealed class FrameDelta
         {
             var pos = _pos;
             if (pos >= _end) return false;
-            if (++_opCount > MaxOpsPerFrame)
-                ThrowOpsViolation();
             var opByte = _buffer[pos];
             // Reject unknown op kinds loudly. For lockstep/multiplayer, a peer
             // that silently skips an op it does not understand will desync.
@@ -926,7 +919,6 @@ public sealed class FrameDelta
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public ReadOnlySpan<byte> ReadBytes(int length)
         {
-            if (length == 0) return ReadOnlySpan<byte>.Empty;
             var pos = _pos;
             if ((uint)length > (uint)(_end - pos))
                 ThrowTruncatedData(pos, length, _end - pos);
@@ -960,22 +952,19 @@ public sealed class FrameDelta
                 ReadVarintAt(ref pos); // type
                 var size = ReadVarintAt(ref pos);
                 if ((uint)size > (uint)(_end - pos))
-                {
-                    _pos = pos;
                     ThrowTruncatedSkip("SkipCreatePayload", pos, size, _end - pos);
-                }
                 pos += size;
             }
             _pos = pos;
         }
 
         /// <summary>
-        /// Reads a Create op's component entries in one pass: each type, data
-        /// size and data offset, leaving the cursor after the payload. Same
-        /// checks and messages as <see cref="ReadComponentType"/>,
-        /// <see cref="ReadVarint"/> and <see cref="ReadBytes"/> in sequence.
+        /// Reads a Create op's component entries in one pass: each type and data
+        /// offset, leaving the cursor after the payload. Same checks and
+        /// messages as <see cref="ReadComponentType"/>, <see cref="ReadVarint"/>
+        /// and <see cref="ReadBytes"/> in sequence.
         /// </summary>
-        public void ReadCreateComponents(Span<ComponentType> types, Span<int> sizes, Span<int> offsets)
+        public void ReadCreateComponents(Span<ComponentType> types, Span<int> offsets)
         {
             var pos = _pos;
             for (var i = 0; i < types.Length; i++)
@@ -984,7 +973,6 @@ public sealed class FrameDelta
                 var size = ReadVarintAt(ref pos);
                 if ((uint)size > (uint)(_end - pos))
                     ThrowTruncatedData(pos, size, _end - pos);
-                sizes[i] = size;
                 offsets[i] = pos;
                 pos += size;
             }
@@ -995,10 +983,6 @@ public sealed class FrameDelta
 
         /// <summary>End of the delta's bytes (exclusive).</summary>
         public readonly int End => _end;
-
-        [DoesNotReturn]
-        private static void ThrowOpsViolation() =>
-            throw new InvalidOperationException(OpsViolation());
 
         [DoesNotReturn]
         private static void ThrowInvalidOpKind(byte opByte, int offset)

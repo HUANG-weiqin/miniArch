@@ -14,21 +14,7 @@ public sealed partial class World
     public void Add<T>(Entity entity, T component) where T : unmanaged
     {
         AssertNotDisposed();
-        BeginStructChange();
-#if DEBUG
-        try
-        {
-#endif
         ApplyTypedAdd(entity, GetComponentType<T>(), in component);
-#if DEBUG
-        }
-        finally
-        {
-            EndStructChange();
-        }
-#else
-        EndStructChange();
-#endif
     }
 
     /// <summary>
@@ -63,22 +49,7 @@ public sealed partial class World
     public void Remove<T>(Entity entity) where T : unmanaged
     {
         AssertNotDisposed();
-        BeginStructChange();
-#if DEBUG
-        try
-        {
-#endif
-        var componentType = GetComponentType<T>();
-        RemoveComponent(entity, componentType);
-#if DEBUG
-        }
-        finally
-        {
-            EndStructChange();
-        }
-#else
-        EndStructChange();
-#endif
+        RemoveComponent(entity, GetComponentType<T>());
     }
 
     /// <summary>
@@ -88,13 +59,15 @@ public sealed partial class World
     /// is the added component's column in the destination, or the removed one's in
     /// the source (see <see cref="Archetype.CopyRowAcrossEdge"/>). The caller writes
     /// any column the destination adds. Nothing here can fail once the destination
-    /// row exists, so there is no rollback path.
+    /// row exists, so there is no rollback path, and the DEBUG structural-change
+    /// scope needs no try/finally.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int MoveEntity(Entity entity, EntityRecord sourceInfo, Archetype destination, int extraColumn, bool isAdd)
     {
         var source = sourceInfo.Archetype!;
         var row = destination.AddEntity(entity);
+        BeginStructChange();
         destination.CopyRowAcrossEdge(source, sourceInfo.RowIndex, row, extraColumn, isAdd);
 
         source.RemoveAt(sourceInfo.RowIndex, _records);
@@ -102,6 +75,7 @@ public sealed partial class World
         ref var record = ref _records[entity.Id];
         record.Archetype = destination;
         record.RowIndex = row;
+        EndStructChange();
         return row;
     }
 

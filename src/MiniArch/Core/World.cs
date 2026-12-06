@@ -853,35 +853,31 @@ public sealed partial class World : IDisposable
             return;
         }
 
-        // Three 32-entry spans of 4-byte elements cost 3 x 128 bytes of stack,
-        // well within limits. Entities with more components spill to ArrayPool,
-        // which is amortized zero-allocation.
+        // Two 32-entry spans of 4-byte elements cost 2 x 128 bytes of stack.
+        // Entities with more components spill to ArrayPool, which is amortized
+        // zero-allocation.
         const int MaxStackComponents = 32;
 
         if (compCount <= MaxStackComponents)
         {
             Span<ComponentType> types = stackalloc ComponentType[compCount];
             Span<int> offsets = stackalloc int[compCount];
-            Span<int> sizes = stackalloc int[compCount];
-            ReplayCreateOpCore(ref decoder, bufPtr, entity, compCount, types, offsets, sizes, placeholderMap);
+            ReplayCreateOpCore(ref decoder, bufPtr, entity, types, offsets, placeholderMap);
         }
         else
         {
             var poolTypes = ArrayPool<ComponentType>.Shared.Rent(compCount);
             var poolOffsets = ArrayPool<int>.Shared.Rent(compCount);
-            var poolSizes = ArrayPool<int>.Shared.Rent(compCount);
             try
             {
                 ReplayCreateOpCore(
-                    ref decoder, bufPtr, entity, compCount,
-                    poolTypes.AsSpan(0, compCount), poolOffsets.AsSpan(0, compCount),
-                    poolSizes.AsSpan(0, compCount), placeholderMap);
+                    ref decoder, bufPtr, entity,
+                    poolTypes.AsSpan(0, compCount), poolOffsets.AsSpan(0, compCount), placeholderMap);
             }
             finally
             {
                 ArrayPool<ComponentType>.Shared.Return(poolTypes);
                 ArrayPool<int>.Shared.Return(poolOffsets);
-                ArrayPool<int>.Shared.Return(poolSizes);
             }
         }
     }
@@ -893,13 +889,15 @@ public sealed partial class World : IDisposable
     /// </summary>
     private unsafe void ReplayCreateOpCore(
         ref FrameDelta.OpDecoder decoder, byte* bufPtr,
-        Entity entity, int compCount,
-        scoped Span<ComponentType> types, scoped Span<int> offsets, scoped Span<int> sizes,
+        Entity entity, scoped Span<ComponentType> types, scoped Span<int> offsets,
         scoped ReadOnlySpan<Entity> placeholderMap)
     {
         // One pass over the Create payload records each type and data offset;
         // data is written below once the archetype (and so the row) is known.
-        decoder.ReadCreateComponents(types, sizes, offsets);
+        // The declared sizes are not kept: the archetype's element size is what
+        // gets copied, bounded by the end of the delta (Validate checks that the
+        // two agree).
+        decoder.ReadCreateComponents(types, offsets);
 
         // A spawn wave repeats a few component lists. EmitCreate writes the list
         // in ascending type order, which is the archetype's signature, so a list
@@ -907,25 +905,20 @@ public sealed partial class World : IDisposable
         // column i = entry i. Other lists (unsorted or duplicated, from old or
         // malformed deltas) never match and take the mask lookup. Archetypes
         // live until Dispose, so cached ones stay valid.
-        var archetype = FindReplayCreateArchetype(types[..compCount]);
+        var archetype = FindReplayCreateArchetype(types);
         var inSignatureOrder = archetype is not null;
-        archetype ??= LookUpReplayCreateArchetype(types[..compCount]);
+        archetype ??= LookUpReplayCreateArchetype(types);
 
         // Copy each component into its column, then resolve its Entity fields
         // in the cell (the delta buffer is shared and must not be mutated).
         var rowIndex = PlaceEntityInArchetype(entity, archetype);
         var end = decoder.End;
-        for (var i = 0; i < compCount; i++)
+        for (var i = 0; i < types.Length; i++)
         {
             var colIdx = inSignatureOrder ? i : archetype.GetComponentIndexFast(types[i]);
             var size = archetype._elementSizes[colIdx];
             if (size > end - offsets[i])
                 ThrowReplayDataPastEnd(types[i], size, end - offsets[i]);
-            Debug.Assert(archetype._elementSizes[colIdx] == sizes[i],
-                $"Replay component data size mismatch: delta declares {sizes[i]} bytes " +
-                $"but archetype expects {archetype._elementSizes[colIdx]} bytes for " +
-                $"component {types[i].Value}. FrameDelta.Validate() must be called " +
-                $"before Replay() to prevent silent data corruption.");
             archetype.WriteComponentRaw(colIdx, rowIndex, bufPtr + offsets[i]);
             if (!EntityFieldResolver.GetOffsets(types[i]).IsEmpty)
             {

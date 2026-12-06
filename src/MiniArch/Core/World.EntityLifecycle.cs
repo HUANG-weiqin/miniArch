@@ -56,7 +56,7 @@ public sealed partial class World
     {
         AssertNotDisposed();
 
-        DestroyAliveEntity(entity, RequireLocation(entity));
+        DestroySingle(entity, RequireLocation(entity));
     }
 
     internal void DestroyIfAlive(Entity entity)
@@ -64,26 +64,7 @@ public sealed partial class World
         if (!TryGetLocation(entity, out var info))
             return;
 
-        DestroyAliveEntity(entity, info);
-    }
-
-    private void DestroyAliveEntity(Entity entity, EntityRecord info)
-    {
-        BeginStructChange();
-#if DEBUG
-        try
-        {
-#endif
         DestroySingle(entity, info);
-#if DEBUG
-        }
-        finally
-        {
-            EndStructChange();
-        }
-#else
-        EndStructChange();
-#endif
     }
 
     /// <summary>
@@ -260,8 +241,10 @@ public sealed partial class World
     {
         // Reserve the free-list slot before touching storage, like the batch paths.
         EnsureFreeIdCapacity(_freeIdCount + 1);
+        BeginStructChange();
         info.Archetype!.RemoveAt(info.RowIndex, _records);
         KillEntityRecord(entity);
+        EndStructChange();
     }
 
     /// <summary>
@@ -579,27 +562,14 @@ public sealed partial class World
         // Storage growth can allocate and copy. Complete it before consuming an
         // entity id so a preparation failure cannot expose a half-created record.
         archetype.EnsureCapacity(archetype.EntityCount + 1);
-        Entity entity;
-        BeginStructChange();
-#if DEBUG
-        try
-        {
-#endif
         var id = AcquireEntityId(out var version);
-        entity = new Entity(id, version);
+        var entity = new Entity(id, version);
+        BeginStructChange();
         rowIndex = archetype.AddEntity(entity);
         ref var record = ref _records[id];
         record.Archetype = archetype;
         record.RowIndex = rowIndex;
-#if DEBUG
-        }
-        finally
-        {
-            EndStructChange();
-        }
-#else
         EndStructChange();
-#endif
         return entity;
     }
 

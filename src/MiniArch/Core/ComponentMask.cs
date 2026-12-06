@@ -118,17 +118,14 @@ internal readonly struct ComponentMask : IEquatable<ComponentMask>
 }
 
 /// <summary>
-/// Mutable 512-bit set over component ids: builds a <see cref="ComponentMask"/>
-/// incrementally (<see cref="SetBit"/>) and doubles as the per-chain "seen"
-/// set for last-wins deduplication (<see cref="TrySet"/>). Both are marked
-/// <see cref="MethodImplOptions.AggressiveInlining"/> so a local builder costs
-/// the same as a hand-written if/else chain at the call site.
+/// Builds a <see cref="ComponentMask"/> incrementally (<see cref="SetBit"/>).
+/// Marked <see cref="MethodImplOptions.AggressiveInlining"/> so a local
+/// builder costs the same as a hand-written if/else chain at the call site.
 /// </summary>
 /// <remarks>
-/// Ids &gt;= 512 have no bit: <see cref="SetBit"/> drops them and
-/// <see cref="TrySet"/> returns false. A mask built from such ids is not
-/// canonical; callers check <see cref="World.IsMaskCanonical"/> or handle
-/// those ids separately.
+/// Ids &gt;= 512 have no bit: <see cref="SetBit"/> drops them. A mask built
+/// from such ids is not canonical; callers check
+/// <see cref="World.IsMaskCanonical"/> or handle those ids separately.
 /// </remarks>
 internal struct MaskBuilder
 {
@@ -149,35 +146,6 @@ internal struct MaskBuilder
         else if (cid < 384)  B5 |= 1UL << (int)(cid - 320);
         else if (cid < 448)  B6 |= 1UL << (int)(cid - 384);
         else if (cid < 512)  B7 |= 1UL << (int)(cid - 448);
-    }
-
-    /// <summary>
-    /// Sets the bit for <paramref name="id"/> and returns true when it was not
-    /// set before. Returns false, without touching any lane, when the bit was
-    /// already set or <paramref name="id"/> is outside 0..511.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool TrySet(int id)
-    {
-        var cid = (uint)id;
-        if (cid < 64)        return TrySetInLane(ref B0, (int)cid);
-        else if (cid < 128)  return TrySetInLane(ref B1, (int)(cid - 64));
-        else if (cid < 192)  return TrySetInLane(ref B2, (int)(cid - 128));
-        else if (cid < 256)  return TrySetInLane(ref B3, (int)(cid - 192));
-        else if (cid < 320)  return TrySetInLane(ref B4, (int)(cid - 256));
-        else if (cid < 384)  return TrySetInLane(ref B5, (int)(cid - 320));
-        else if (cid < 448)  return TrySetInLane(ref B6, (int)(cid - 384));
-        else if (cid < 512)  return TrySetInLane(ref B7, (int)(cid - 448));
-        return false;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool TrySetInLane(ref ulong lane, int bitIndex)
-    {
-        var bit = 1UL << bitIndex;
-        if ((lane & bit) != 0) return false;
-        lane |= bit;
-        return true;
     }
 
     /// <summary>

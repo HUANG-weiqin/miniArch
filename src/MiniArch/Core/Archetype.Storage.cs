@@ -70,7 +70,6 @@ internal sealed partial class Archetype
             ? _segments[chunk].Entities.AsSpan(0, GetChunkRowCount(chunk))
             : _entities.AsSpan(0, _count);
 
-    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal Span<T> GetChunkComponentSpan<T>(int chunk, int columnIndex) where T : unmanaged
     {
@@ -353,7 +352,6 @@ internal sealed partial class Archetype
         return _segments[chunk].Entities[localRow];
     }
 
-    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ref T GetFlatComponentRef<T>(int columnIndex) where T : unmanaged
     {
@@ -363,12 +361,10 @@ internal sealed partial class Archetype
             _columnByteOffsets[columnIndex]));
     }
 
-    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal ref T GetComponentRefAt<T>(int columnIndex, int row) where T : unmanaged =>
         ref Unsafe.As<byte, T>(ref GetColumnRef(this, columnIndex, row, Unsafe.SizeOf<T>()));
 
-    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void SetComponentAtTyped<T>(int columnIndex, int row, in T value) where T : unmanaged
     {
@@ -388,7 +384,6 @@ internal sealed partial class Archetype
     /// Flat-storage write at a caller-cached column byte offset
     /// (<see cref="GetColumnByteOffset"/>). Flat archetypes only.
     /// </summary>
-    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void SetComponentAtFlat<T>(int byteOffset, int row, in T value) where T : unmanaged
     {
@@ -398,7 +393,6 @@ internal sealed partial class Archetype
             byteOffset + row * Unsafe.SizeOf<T>())) = value;
     }
 
-    [SkipLocalsInit]
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal T GetComponentAt<T>(int columnIndex, int row) where T : unmanaged
     {

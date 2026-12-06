@@ -100,29 +100,7 @@ public sealed partial class CommandStream
     {
         var plan = _materializePlans[_nextMaterializePlan];
         _nextMaterializePlan = (_nextMaterializePlan + 1) % MaterializePlanCount;
-        BuildMaterializePlan(plan, batchIdx, count);
-        return plan;
-    }
 
-    private bool PlanMatches(MaterializePlan plan, int batchIdx, int count)
-    {
-        if (plan.Count != count)
-            return false;
-
-        var types = plan.Types;
-        var current = _batches[batchIdx].Head;
-        for (var i = 0; i < count; i++)
-        {
-            ref var component = ref _batchComps[current];
-            if (component.Type != types[i])
-                return false;
-            current = component.Next;
-        }
-        return true;
-    }
-
-    private void BuildMaterializePlan(MaterializePlan plan, int batchIdx, int count)
-    {
         // Invalid until complete: a throwing archetype lookup must not leave
         // new types paired with the old archetype and columns.
         plan.Count = -1;
@@ -148,6 +126,24 @@ public sealed partial class CommandStream
             plan.Columns[i] = archetype.GetComponentIndexFast(types[i]);
         plan.Archetype = archetype;
         plan.Count = count;
+        return plan;
+    }
+
+    private bool PlanMatches(MaterializePlan plan, int batchIdx, int count)
+    {
+        if (plan.Count != count)
+            return false;
+
+        var types = plan.Types;
+        var current = _batches[batchIdx].Head;
+        for (var i = 0; i < count; i++)
+        {
+            ref var component = ref _batchComps[current];
+            if (component.Type != types[i])
+                return false;
+            current = component.Next;
+        }
+        return true;
     }
 
     [DoesNotReturn]
@@ -240,18 +236,6 @@ public sealed partial class CommandStream
 
     // ── Pending entity helpers ────────────────────────────────────────
 
-    private void GrowPendingBatchFor(int entityId)
-    {
-        if (entityId < _pendingBatch.Length) return;
-
-        // New slots start unmapped (-1), so grow by hand instead of Array.Resize.
-        var next = new int[ArrayGrowth.NextLength(_pendingBatch.Length, entityId + 1, 64)];
-        Array.Fill(next, -1);
-        if (_pendingBatch.Length > 0)
-            Array.Copy(_pendingBatch, next, _pendingBatch.Length);
-        _pendingBatch = next;
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool TryGetPendingBatch(Entity entity, out int batchIdx)
     {
@@ -268,7 +252,8 @@ public sealed partial class CommandStream
         if ((uint)(id - _pendingBatchMin) < (uint)(_pendingBatchMax - _pendingBatchMin) &&
             id < _pendingBatch.Length)
         {
-            // Guard against a stale mapping: the batch must still hold this exact entity.
+            // Entries are never reset: trust one only while its batch is this
+            // frame's, live, and still holds this exact entity.
             batchIdx = _pendingBatch[id];
             if ((uint)batchIdx < (uint)_pendingBatchCount &&
                 !_batches[batchIdx].Canceled && _batches[batchIdx].Entity == entity)
@@ -285,9 +270,9 @@ public sealed partial class CommandStream
     /// <remarks>
     /// Out of line on purpose: <see cref="TryGetPendingBatch"/> is inlined into
     /// every Add/Set/Remove/Destroy call site, and inlining this too used up the
-    /// caller's budget, so later Adds in a create sequence became calls (Hero
-    /// Attack about 4% slower). Real-id streams never reach it, and a placeholder
-    /// just created takes the _lastCreated fast path first.
+    /// caller's budget, so later Adds in a create sequence became calls.
+    /// Real-id streams never reach it, and a placeholder just created takes the
+    /// _lastCreated fast path first.
     /// </remarks>
     [MethodImpl(MethodImplOptions.NoInlining)]
     private bool TryGetDeferredBatch(Entity placeholder, out int batchIdx)
@@ -303,52 +288,37 @@ public sealed partial class CommandStream
         return false;
     }
 
+    /// <summary>
+    /// Cancels the live pending batch <paramref name="batchIdx"/> that
+    /// <see cref="TryGetPendingBatch"/> found for <paramref name="entity"/>.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void CancelPendingEntity(Entity entity)
+    private void CancelPendingEntity(Entity entity, int batchIdx)
     {
         if (entity == _lastCreated)
             _lastCreatedBatch = -1;
 
         if (entity.Id >= 0)
         {
-            var id = entity.Id;
-            if (id < _pendingBatch.Length)
-            {
-                var batchIdx = _pendingBatch[id];
-                if (batchIdx >= 0)
-                {
-                    // Resync the release epoch only when it was in sync before
-                    // this release: then this cancel (excluded from the slot
-                    // check) is the only release since. Otherwise an earlier
-                    // foreign release must stay visible to PreValidatePendingSlots.
-                    var epochInSync = _submitEpoch == _world.ReservedReleaseEpoch;
-                    _world.ReleaseReservedEntity(entity);
-                    _pendingBatch[id] = -1;
-                    _batches[batchIdx].Head = -1;
-                    _batches[batchIdx].Count = 0;
-                    _batches[batchIdx].Canceled = true;
-                    _cancelledBatchCount++;
-                    if (epochInSync)
-                        _submitEpoch = _world.ReservedReleaseEpoch;
-                }
-            }
+            // Resync the release epoch only when it was in sync before this
+            // release: then this cancel (excluded from the slot check) is the
+            // only release since. Otherwise an earlier foreign release must
+            // stay visible to PreValidatePendingSlots.
+            var epochInSync = _submitEpoch == _world.ReservedReleaseEpoch;
+            _world.ReleaseReservedEntity(entity);
+            if (epochInSync)
+                _submitEpoch = _world.ReservedReleaseEpoch;
         }
         else
         {
-            var seq = entity.Version;
-            if ((uint)seq < (uint)_deferredSeq)
-            {
-                var batchIdx = _pendingBatchDeferredArr[seq];
-                if (batchIdx >= 0)
-                {
-                    _pendingBatchDeferredArr[seq] = -1;
-                    _batches[batchIdx].Head = -1;
-                    _batches[batchIdx].Count = 0;
-                    _batches[batchIdx].Canceled = true;
-                    _cancelledBatchCount++;
-                }
-            }
+            // TryGetDeferredBatch trusts a mapped seq, so unmap it.
+            _pendingBatchDeferredArr[entity.Version] = -1;
         }
+
+        _batches[batchIdx].Head = -1;
+        _batches[batchIdx].Count = 0;
+        _batches[batchIdx].Canceled = true;
+        _cancelledBatchCount++;
     }
 
     // ── Batch buffer helpers ──────────────────────────────────────────

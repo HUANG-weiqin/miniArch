@@ -11,7 +11,7 @@ public sealed class PlaceholderMapReuseTests
     private const int Peak = 4096;
 
     private static readonly FieldInfo ResolveMapPoolField =
-        typeof(CommandStream).GetField("_resolveMapPool", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        typeof(CommandStream).GetField("_resolveMap", BindingFlags.NonPublic | BindingFlags.Instance)!;
     private static readonly FieldInfo ReplayMapCountField =
         typeof(World).GetField("_replayMapCount", BindingFlags.NonPublic | BindingFlags.Instance)!;
 

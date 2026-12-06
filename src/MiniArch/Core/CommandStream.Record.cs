@@ -124,10 +124,10 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Destroy(Entity entity)
     {
-        if (_pendingBatchCount > 0 && TryGetPendingBatch(entity, out _))
+        if (_pendingBatchCount > 0 && TryGetPendingBatch(entity, out var batchIdx))
         {
             ThrowIfStaleFrame();
-            CancelPendingEntity(entity);
+            CancelPendingEntity(entity, batchIdx);
         }
         else if (!entity.IsPlaceholder)
         {

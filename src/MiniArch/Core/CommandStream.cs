@@ -41,8 +41,9 @@ public sealed partial class CommandStream
     // Reused by EmitCreate to sort one Create's components by type id.
     private ComponentSlice[] _createScratch = [];
 
-    // Real-id lookup for pending creates: entity id -> batch index, -1 when the
-    // id is not pending. Only ids in [_pendingBatchMin, _pendingBatchMax) are set.
+    // Real-id lookup for pending creates: entity id -> batch index. Entries are
+    // never reset; TryGetPendingBatch trusts one only while its batch still
+    // holds that entity. Ids set this frame lie in [_pendingBatchMin, _pendingBatchMax).
     private int[] _pendingBatch = [];
     private int _pendingBatchMin = int.MaxValue;
     private int _pendingBatchMax;
@@ -83,7 +84,7 @@ public sealed partial class CommandStream
     private Entity _lastCreated;
     private int _lastCreatedBatch = -1;
 
-    // 2-slot LRU cache for GetOrCreateStore<T>() — avoids Stores array lookup
+    // 2-slot LRU cache for GetOrCreateStore<T>() — avoids the _stores lookup
     // on repeated/alternating Set<T>/Add<T>/Remove<T> calls.
     private int _lastStoreId0 = -1;
     private ComponentStore? _lastStore0;
@@ -105,12 +106,10 @@ public sealed partial class CommandStream
     // list of Slot objects that want to be notified when this seq is resolved.
     // Cleared after each resolution pass.
     private EntitySlot.Slot?[] _trackedBySeq = [];
-    private int _trackedMaxSeq;
     // Saved by Clear() for the Snapshot+Clear+Replay path. When Clear() is
     // called after Snapshot(), the tracked registrations are preserved here
     // so Replay() can resolve them after the underlying ReplayCore call.
     private EntitySlot.Slot?[]? _replayTrackedBySeq;
-    private int _replayTrackedMaxSeq;
     // Set by Snapshot(), consumed by Clear(). When true, Clear() preserves
     // _trackedBySeq into _replayTrackedBySeq for subsequent Replay().
     // When false (e.g. user abandons a frame), registrations are dropped.
@@ -168,7 +167,7 @@ public sealed partial class CommandStream
     {
         ThrowIfStaleFrame();
         var entity = _world.ReserveEntity();
-        GrowPendingBatchFor(entity.Id);
+        ArrayGrowth.EnsureLength(ref _pendingBatch, entity.Id + 1, 64);
         var batchIdx = AllocBatchSlot(entity);
         _pendingBatch[entity.Id] = batchIdx;
         if (entity.Id < _pendingBatchMin) _pendingBatchMin = entity.Id;
@@ -284,7 +283,7 @@ public sealed partial class CommandStream
         // Conditional write avoids repeated store-buffer / cache-line pressure in the hot path.
         if (!_hasStoreCommands) _hasStoreCommands = true;
 
-        // 2-slot LRU cache: avoids Stores array lookups for repeated/alternating types.
+        // 2-slot LRU cache: avoids _stores lookups for repeated/alternating types.
         if (_lastStoreId0 == id)
             return Unsafe.As<ComponentStore<T>>(_lastStore0!);
         if (_lastStoreId1 == id)
@@ -319,10 +318,11 @@ public sealed partial class CommandStream
 
     private int _deferredSeq;
     private int[] _pendingBatchDeferredArr = [];
-    // Pooled seq -> real map for ResolveDeferredCreates, indexed by
-    // placeholder.Version (== seq). Filled with the Entity(-1, -1) sentinel on
-    // each use; Id < 0 means cancelled/unresolved, real ids are >= 0.
-    private Entity[]? _resolveMapPool;
+    // Scratch seq -> real map for ResolveDeferredCreates, indexed by
+    // placeholder.Version (== seq). It keeps its peak length; each use fills
+    // only the frame's prefix with the Entity(-1, -1) sentinel. Id < 0 means
+    // cancelled/unresolved, real ids are >= 0.
+    private Entity[] _resolveMap = [];
 
     // ── Clear ─────────────────────────────────────────────────────────
 
@@ -352,38 +352,27 @@ public sealed partial class CommandStream
         var stale = _frameTimeline != 0 && _frameTimeline != _world.CommandTimeline;
 
         // A successful Submit materialized every non-cancelled batch entity and
-        // passes releaseReserved: false, so this only drops the pending-batch
-        // index. Clear() and a failed Submit pass true: batch entities may still
-        // be reserved, so their ids go back to the World's free list here.
-        // Either way Clear does not rely on the caller having materialized anything.
-        for (var i = 0; i < _pendingBatchCount; i++)
+        // passes releaseReserved: false. Clear() and a failed Submit pass true:
+        // batch entities may still be reserved, so their ids go back to the
+        // World's free list here. The pending-batch index is not reset (see
+        // _pendingBatch).
+        if (releaseReserved && !stale)
         {
-            var entity = _batches[i].Entity;
-            if (entity.Id < 0) continue;
-            _pendingBatch[entity.Id] = -1;
-            // A cancelled immediate batch was already released by
-            // CancelPendingEntity, which advanced the slot version, so this
-            // handle no longer matches and TryReleaseReserved is a no-op for it.
-            if (releaseReserved && !stale)
-                _world.TryReleaseReserved(entity);
+            for (var i = 0; i < _pendingBatchCount; i++)
+            {
+                // A cancelled immediate batch was already released by
+                // CancelPendingEntity, which advanced the slot version, so this
+                // handle no longer matches and TryReleaseReserved is a no-op for it.
+                var entity = _batches[i].Entity;
+                if (entity.Id >= 0)
+                    _world.TryReleaseReserved(entity);
+            }
         }
-        if (_pendingReplay && !stale)
-        {
-            // Snapshot was called before Clear —preserve tracked registrations
-            // so Replay() can resolve them after the underlying ReplayCore call.
-            _replayTrackedBySeq = _trackedBySeq;
-            _replayTrackedMaxSeq = _trackedMaxSeq;
-        }
-        else
-        {
-            // No pending replay: discard any stale saved registrations and
-            // the active tracked slots. This prevents abandoned-frame slots
-            // from being resolved by a future Replay() call.
-            _replayTrackedBySeq = null;
-            _replayTrackedMaxSeq = 0;
-        }
+        // Snapshot before Clear keeps the tracked registrations for a following
+        // Replay(resolveSlots: true). Otherwise they are dropped, so a later
+        // Replay cannot resolve the slots of an abandoned or stale frame.
+        _replayTrackedBySeq = _pendingReplay && !stale ? _trackedBySeq : null;
         _trackedBySeq = [];
-        _trackedMaxSeq = 0;
         ResetFrame();
         _submitEpoch = _world.ReservedReleaseEpoch;
     }
@@ -423,17 +412,6 @@ public sealed partial class CommandStream
         ArrayGrowth.EnsureLength(ref _trackedBySeq, seq + 1, 16);
         slot.Next = _trackedBySeq[seq];
         _trackedBySeq[seq] = slot;
-        if (seq >= _trackedMaxSeq) _trackedMaxSeq = seq + 1;
-    }
-
-    /// <summary>
-    /// Resolves all tracked slots using a Submit-path resolve map.
-    /// Called at the end of <see cref="ResolveDeferredCreates"/>.
-    /// </summary>
-    private void ResolveTrackedSlots(Entity[] resolveMap, int mapLen)
-    {
-        ResolveSlots(_trackedBySeq, _trackedMaxSeq, resolveMap.AsSpan(0, mapLen));
-        _trackedMaxSeq = 0;
     }
 
     /// <summary>
@@ -444,23 +422,19 @@ public sealed partial class CommandStream
     private void ResolveTrackedSlotsFromReplay()
     {
         var slots = _replayTrackedBySeq;
-        var maxSeq = _replayTrackedMaxSeq;
         _replayTrackedBySeq = null;
-        _replayTrackedMaxSeq = 0;
-
-        if (maxSeq > 0)
-            ResolveSlots(slots!, maxSeq, _world.ReplayPlaceholderMap);
+        if (slots is not null)
+            ResolveSlots(slots, _world.ReplayPlaceholderMap);
     }
 
     /// <summary>
     /// Points each tracked slot at its seq's real entity in <paramref name="map"/>
     /// (an entry with <c>Id &lt; 0</c> is cancelled or unmapped and leaves the slot
-    /// unresolved), then drops the per-seq chains. <paramref name="maxSeq"/> never
-    /// exceeds <paramref name="slots"/>' length: registration grows it first.
+    /// unresolved), then drops the per-seq chains.
     /// </summary>
-    private static void ResolveSlots(EntitySlot.Slot?[] slots, int maxSeq, ReadOnlySpan<Entity> map)
+    private static void ResolveSlots(EntitySlot.Slot?[] slots, ReadOnlySpan<Entity> map)
     {
-        for (var seq = 0; seq < maxSeq; seq++)
+        for (var seq = 0; seq < slots.Length; seq++)
         {
             var s = slots[seq];
             if (s is null) continue;
@@ -479,28 +453,25 @@ public sealed partial class CommandStream
         }
     }
 
+    /// <summary>
+    /// Gives every live placeholder create of the frame a real id and rewrites
+    /// the frame's placeholder references (store values, pending component
+    /// values, tracked slots) to it. Submit only: the frame is reset afterwards.
+    /// </summary>
     private void ResolveDeferredCreates()
     {
-        // Discard any pending-replay registrations —they belong to a
-        // previous Snapshot+Clear cycle that was not followed by Replay.
-        _replayTrackedBySeq = null;
-        _replayTrackedMaxSeq = 0;
-
         if (_deferredSeq == 0)
             return;
 
-        // The pooled map keeps its peak length; only this frame's prefix is
-        // reset and read, so a past spawn wave does not cost every later frame.
-        var mapLength = _deferredSeq;
-        var resolveMap = _resolveMapPool ?? [];
-        _resolveMapPool = null;
-        ArrayGrowth.EnsureLength(ref resolveMap, mapLength, 64);
-        resolveMap.AsSpan(0, mapLength).Fill(new Entity(-1, -1)); // IsUnmappedSentinel
+        // Only this frame's prefix of the scratch map is reset and read, so a
+        // past spawn wave does not cost every later frame.
+        ArrayGrowth.EnsureLength(ref _resolveMap, _deferredSeq, 64);
+        var resolveMap = _resolveMap.AsSpan(0, _deferredSeq);
+        resolveMap.Fill(new Entity(-1, -1)); // IsUnmappedSentinel
 
-        for (var seq = 0; seq < _deferredSeq; seq++)
+        for (var seq = 0; seq < resolveMap.Length; seq++)
         {
             var batchIdx = _pendingBatchDeferredArr[seq];
-            _pendingBatchDeferredArr[seq] = -1;
             if (batchIdx < 0)
                 continue; // cancelled
 
@@ -508,18 +479,10 @@ public sealed partial class CommandStream
             resolveMap[seq] = real;
 
             _batches[batchIdx].Entity = real;
-
-            GrowPendingBatchFor(real.Id);
-            _pendingBatch[real.Id] = batchIdx;
-            if (real.Id < _pendingBatchMin) _pendingBatchMin = real.Id;
-            if (real.Id >= _pendingBatchMax) _pendingBatchMax = real.Id + 1;
         }
 
-        _deferredSeq = 0;
-
-        var resolveSpan = new ReadOnlySpan<Entity>(resolveMap, 0, mapLength);
         foreach (var store in _stores)
-            store?.ReplacePlaceholders(resolveSpan);
+            store?.ReplacePlaceholders(resolveMap);
 
         // Resolve embedded Entity refs in each live pending entity's final values.
         for (var i = 0; i < _pendingBatchCount; i++)
@@ -533,15 +496,12 @@ public sealed partial class CommandStream
                 ref var component = ref _batchComps[current];
                 EntityFieldResolver.ResolveInPlace(
                     new Span<byte>(_batchBuf, component.Offset, component.Size),
-                    component.Type, resolveSpan);
+                    component.Type, resolveMap);
                 current = component.Next;
             }
         }
 
-        _resolveMapPool = resolveMap;
-
-        // Resolve tracked EntitySlots using this frame's prefix of the map.
-        ResolveTrackedSlots(resolveMap, mapLength);
+        ResolveSlots(_trackedBySeq, resolveMap);
     }
 
     private struct BatchedComponent

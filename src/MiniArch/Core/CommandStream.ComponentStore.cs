@@ -89,10 +89,11 @@ public sealed partial class CommandStream
         // Apply can reuse those locations without reading EntityRecord again.
         private int[] _setLocationRows = [];
         private Archetype?[] _setLocationArchetypes = [];
+        // Read only while the cache kind is UniformArchetype.
         private Archetype? _setLocationUniformArchetype;
         private SetLocationCacheKind _setLocationCacheKind;
 
-        // ── Public API ──
+        // ── Recording and consume preparation ──
 
         public override bool HasCommands => _count > 0;
         public override bool HasStructuralCommands => HasCommands && !_allSetKind;
@@ -121,12 +122,13 @@ public sealed partial class CommandStream
         {
             _count = 0;
             _allSetKind = true;
-            ResetSetLocationCache();
         }
 
         public override bool PrepareForConsume(World world, bool buildSetLocationCache)
         {
-            ResetSetLocationCache();
+            // The cache describes one consume pass: every reader runs after this
+            // call, which rebuilds it or leaves it empty.
+            _setLocationCacheKind = SetLocationCacheKind.None;
             return buildSetLocationCache && _allSetKind
                 ? PruneStaleAndBuildSetLocationCache(world)
                 : PruneStaleCommands(world);
@@ -201,7 +203,6 @@ public sealed partial class CommandStream
             if (cachePerEntryArchetype)
             {
                 _setLocationCacheKind = SetLocationCacheKind.PerEntryArchetype;
-                _setLocationUniformArchetype = null;
             }
             else
             {
@@ -212,15 +213,7 @@ public sealed partial class CommandStream
             return true;
         }
 
-        // ── Private helpers ──
-
-        private void ResetSetLocationCache()
-        {
-            _setLocationCacheKind = SetLocationCacheKind.None;
-            _setLocationUniformArchetype = null;
-        }
-
-        // ── Read-only consumers ──
+        // ── Consumers ──
 
         public override void PreflightValidate(World world, int[] generations, byte[] presence, int epoch)
         {
@@ -228,15 +221,14 @@ public sealed partial class CommandStream
             // row reuse; it answers presence from the captured archetypes. Every
             // other store, Set-only ones included, takes the general check, which
             // reports the same first violation with the same message.
-            if (!TryPreflightSetLocationCache(_count, Component<T>.ComponentType))
+            if (!TryPreflightSetLocationCache())
                 PreflightMixed(world, generations, presence, epoch);
         }
 
-        private bool TryPreflightSetLocationCache(int count, ComponentType compType)
+        private bool TryPreflightSetLocationCache()
         {
-            if (count == 0)
-                return true;
-
+            var count = _count;
+            var compType = Component<T>.ComponentType;
             if (_setLocationCacheKind == SetLocationCacheKind.UniformArchetype)
             {
                 var archetype = _setLocationUniformArchetype!;
@@ -330,10 +322,10 @@ public sealed partial class CommandStream
             switch (_setLocationCacheKind)
             {
                 case SetLocationCacheKind.UniformArchetype:
-                    ApplyUniformSetLocationCache(_count, Component<T>.ComponentType);
+                    ApplyUniformSetLocationCache();
                     return;
                 case SetLocationCacheKind.PerEntryArchetype:
-                    ApplyPerEntrySetLocationCache(_count, Component<T>.ComponentType);
+                    ApplyPerEntrySetLocationCache();
                     return;
                 default:
                     ApplyMixed(world);
@@ -341,10 +333,11 @@ public sealed partial class CommandStream
             }
         }
 
-        private void ApplyUniformSetLocationCache(int count, ComponentType compType)
+        private void ApplyUniformSetLocationCache()
         {
+            var count = _count;
             var arch = _setLocationUniformArchetype!;
-            if (!arch.TryGetComponentIndex(compType, out var colIdx))
+            if (!arch.TryGetComponentIndex(Component<T>.ComponentType, out var colIdx))
                 throw new InvalidOperationException(
                     $"Entity {_entries[0].Entity} does not have component {typeof(T).Name}.");
 
@@ -371,8 +364,10 @@ public sealed partial class CommandStream
             }
         }
 
-        private void ApplyPerEntrySetLocationCache(int count, ComponentType compType)
+        private void ApplyPerEntrySetLocationCache()
         {
+            var count = _count;
+            var compType = Component<T>.ComponentType;
             Archetype? cachedArch = null;
             var cachedColIdx = -1;
             var cachedByteOffset = 0;
@@ -409,11 +404,12 @@ public sealed partial class CommandStream
             var compType = Component<T>.ComponentType;
             ref var entriesRef = ref MemoryMarshal.GetArrayDataReference(_entries);
 
-            // Mixed-kind path: full Kind dispatch + archetype cache invalidation.
-            Archetype? lastArchMixed = null;
+            // Consecutive Sets into one archetype reuse its column; an Add or a
+            // Remove moves the entity, so it drops the cached archetype.
+            Archetype? lastArch = null;
             int lastColIdx = -1;
-            int lastByteOffsetMixed = 0;
-            bool lastIsChunkedMixed = false;
+            int lastByteOffset = 0;
+            bool lastIsChunked = false;
 
             for (var i = 0; i < count; i++)
             {
@@ -425,24 +421,24 @@ public sealed partial class CommandStream
                 if (entry.Kind == KindSet)
                 {
                     var arch = record.Archetype!;
-                    if (arch != lastArchMixed)
+                    if (arch != lastArch)
                     {
-                        lastArchMixed = arch;
+                        lastArch = arch;
                         if (!arch.TryGetComponentIndex(compType, out lastColIdx))
                             throw new InvalidOperationException(
                                 $"Entity {entry.Entity} does not have component {typeof(T).Name}.");
-                        lastByteOffsetMixed = arch.GetColumnByteOffset(lastColIdx);
-                        lastIsChunkedMixed = arch.IsChunked;
+                        lastByteOffset = arch.GetColumnByteOffset(lastColIdx);
+                        lastIsChunked = arch.IsChunked;
                     }
 
-                    if (!lastIsChunkedMixed)
-                        arch.SetComponentAtFlat<T>(lastByteOffsetMixed, record.RowIndex, in entry.Value);
+                    if (!lastIsChunked)
+                        arch.SetComponentAtFlat<T>(lastByteOffset, record.RowIndex, in entry.Value);
                     else
                         arch.SetComponentAtTyped(lastColIdx, record.RowIndex, in entry.Value);
                 }
                 else
                 {
-                    lastArchMixed = null;
+                    lastArch = null;
                     if (entry.Kind == KindAdd)
                         world.ApplyTypedAdd(entry.Entity, record, compType, in entry.Value);
                     else
@@ -499,8 +495,6 @@ public sealed partial class CommandStream
             }
         }
 
-
-
         public override void ReplacePlaceholders(ReadOnlySpan<Entity> resolveMap)
         {
             // Entry handles are never placeholders: CommandStream records only
@@ -544,5 +538,4 @@ public sealed partial class CommandStream
             }
         }
     }
-
 }

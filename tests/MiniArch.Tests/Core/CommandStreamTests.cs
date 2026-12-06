@@ -157,6 +157,66 @@ public sealed class CommandStreamTests
         Assert.Equal(new Health(10), health);
     }
 
+    /// <summary>
+    /// An existing entity whose id lies inside this frame's pending id range,
+    /// while an earlier frame mapped that id to a batch index that is live
+    /// again this frame, must still take the existing-entity path for Set and
+    /// Destroy.
+    /// </summary>
+    [Fact]
+    public void Existing_entity_inside_the_pending_id_range_is_not_a_pending_batch()
+    {
+        var world = new World();
+        var stream = new CommandStream(world);
+
+        // Frame 1: ids 0, 1, 2 are batches 0, 1, 2.
+        var first = stream.Create();
+        var middle = stream.Create();
+        var last = stream.Create();
+        stream.Add(first, new Position(0, 0));
+        stream.Add(middle, new Position(1, 1));
+        stream.Add(last, new Position(2, 2));
+        Assert.True(stream.Submit());
+        Assert.Equal(1, middle.Id);
+
+        // Free ids 0 and 2: the next two creates reuse them as batches 0 and 1,
+        // so this frame's pending range [0, 3) covers id 1, whose old index
+        // entry (batch 1) is a live batch again.
+        world.Destroy(first);
+        world.Destroy(last);
+        var a = stream.Create();
+        var b = stream.Create();
+        Assert.Equal(new[] { 0, 2 }, new[] { a.Id, b.Id }.Order());
+        stream.Add(a, new Health(10));
+        stream.Add(b, new Health(20));
+        stream.Set(middle, new Position(5, 5));
+        Assert.True(stream.Submit());
+
+        Assert.True(world.TryGet(middle, out Position position));
+        Assert.Equal(new Position(5, 5), position);
+        Assert.False(world.TryGet<Health>(middle, out _));
+        Assert.True(world.TryGet(a, out Health healthA));
+        Assert.Equal(new Health(10), healthA);
+        Assert.True(world.TryGet(b, out Health healthB));
+        Assert.Equal(new Health(20), healthB);
+
+        // Same layout again, now destroying the existing entity.
+        world.Destroy(a);
+        world.Destroy(b);
+        var c = stream.Create();
+        var d = stream.Create();
+        stream.Add(c, new Health(30));
+        stream.Add(d, new Health(40));
+        stream.Destroy(middle);
+        Assert.True(stream.Submit());
+
+        Assert.False(world.IsAlive(middle));
+        Assert.True(world.TryGet(c, out Health healthC));
+        Assert.Equal(new Health(30), healthC);
+        Assert.True(world.TryGet(d, out Health healthD));
+        Assert.Equal(new Health(40), healthD);
+    }
+
     [Fact]
     public void Submit_destroy_releases_created_entity_or_destroys_existing_entity()
     {
@@ -3412,68 +3472,7 @@ public sealed class DeferredCreateTests
         return Convert.ToHexString(SHA256.HashData(span));
     }
 
-    // ── MaskBuilder.TrySet regression (ids outside 0..511) ────────────
-
-    /// <summary>
-    /// <see cref="MaskBuilder.TrySet"/> (the last-wins "seen" set behind
-    /// DeduplicateBatchChain) must NOT accept <c>id >= 512</c>. C# masks ulong
-    /// shift counts to the lower 6 bits, so an unguarded <c>1UL &lt;&lt; (id - 448)</c>
-    /// would alias ids 512..575 into bits 0..63 of B7, the same range as 448..511.
-    /// </summary>
-    [Fact]
-    public void MaskBuilder_TrySet_rejects_ids_512_and_above()
-    {
-        var seen = new MaskBuilder();
-
-        foreach (var id in new[] { 512, 513, 575, 576, 1024 })
-        {
-            Assert.False(seen.TrySet(id));
-            Assert.Equal(0UL, seen.B7); // must not alias into bits of B7
-        }
-        Assert.Equal(default(ComponentMask), seen.ToMask());
-    }
-
-    /// <summary>
-    /// Valid ids in the 448..511 lane (the one exposed to aliasing) still set
-    /// their bits, and a later id 512 leaves them untouched.
-    /// </summary>
-    [Fact]
-    public void MaskBuilder_TrySet_accepts_ids_448_to_511()
-    {
-        var seen = new MaskBuilder();
-
-        Assert.True(seen.TrySet(448));
-        Assert.Equal(1UL << 0, seen.B7);
-
-        Assert.True(seen.TrySet(511));
-        Assert.Equal((1UL << 0) | (1UL << 63), seen.B7);
-
-        Assert.True(seen.TrySet(480));
-        Assert.Equal((1UL << 0) | (1UL << 32) | (1UL << 63), seen.B7);
-
-        Assert.False(seen.TrySet(512));
-        Assert.Equal((1UL << 0) | (1UL << 32) | (1UL << 63), seen.B7);
-    }
-
-    /// <summary>
-    /// TrySet returns false for an id that is already set, including at the
-    /// lane boundaries.
-    /// </summary>
-    [Fact]
-    public void MaskBuilder_TrySet_detects_already_set_at_boundaries()
-    {
-        var seen = new MaskBuilder();
-
-        foreach (var id in new[] { 0, 63, 447, 511 })
-        {
-            Assert.True(seen.TrySet(id));
-            Assert.False(seen.TrySet(id));
-        }
-
-        Assert.Equal((1UL << 0) | (1UL << 63), seen.B0);
-        Assert.Equal(1UL << 63, seen.B6);
-        Assert.Equal(1UL << 63, seen.B7);
-    }
+    // ── MaskBuilder regression (ids outside 0..511) ────────────
 
     /// <summary>
     /// Regression: mask corruption for ComponentType.Value >= 512 through
