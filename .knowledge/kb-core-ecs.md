@@ -2,7 +2,7 @@
 title: MiniArch Core ECS
 module: MiniArch.Core
 description: Target ECS architecture for entities, archetypes, flat byte chunk storage, direct-index writes, signatures, and queries
-updated: 2026-12-02
+updated: 2026-12-05
 ---
 # MiniArch Core ECS
 
@@ -25,7 +25,7 @@ updated: 2026-12-02
     - `Archetype.TestHooks.cs`：`*ForTesting` 内部方法（ForceChunked、AddSegment），与生产职责分离
   - `ChunkView.cs`：**public** readonly struct，一个 chunk 的视图（flat 原型是 chunk 0；给用户 batch API 用）
   - `Signature.cs`：组件集合键（排序 `ComponentType[]` + `ComponentMask` 512-bit bitmask）；不实现 `IEnumerable`，遍历用 `AsSpan()`
-  - `ComponentMask.cs`：512-bit bitmask（8 × `ulong`），加速 signature 匹配；`MaskBuilder` 是唯一的 512-bit 集合实现（`TrySet` 对 id ≥ 512 返回 false）
+  - `ComponentMask.cs`：512-bit bitmask（8 × `ulong`），加速 signature 匹配；`MaskBuilder` 增量构造 mask（`SetBit` 对 id ≥ 512 不置位）；`World.GetOrCreateArchetype(mask, types)` 的两个调用方（Submit 物化计划重建、Replay Create 原型查找）在填类型的同一循环里建 mask。2026-12-05 试过让它内部用 `Signature.ComputeMask` 推算（调用方只传类型），全未命中的 createrr 场景 Submit +5%、Replay +3%，已还原
    - `QueryFilter.cs`：query filter 的内部执行形状
   - `QueryComponentSet.cs`：排序组件集合（仅 `CreateFrom` 批量入口；不实现相等比较，2026-11-30 删除）
   - `QueryDescription.cs`：可跨 world 复用的 query 描述，保存 world-agnostic 的 `Type` 集合（只经 internal span 访问器读出；公开的 `RequiredTypes`/`ExcludedTypes`/`AnyTypes` 已删除，`IsExact` 改 internal）

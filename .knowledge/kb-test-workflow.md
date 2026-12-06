@@ -2,7 +2,7 @@
 title: Test Workflow
 module: MiniArch.Tests
 description: How the MiniArch.Tests suite is organized (one file per concept, depends only on src/MiniArch), the public API sentinel and its regeneration command, solution membership, and how to run tests and benchmarks
-updated: 2026-11-30
+updated: 2026-12-05
 ---
 # Test Workflow
 
@@ -35,7 +35,7 @@ updated: 2026-11-30
 | `ArchetypeCapacityTests` | flat 容量夹到一段、晋升只分配需要的段、Clone/Load 保持 chunk 布局 |
 | `ChunkLayoutParityTests` | 逐行 Create / Submit / Replay / Clone / Load / RestoreState 的非空 chunk 布局一致，是当前行数的函数（缩小后也成立；空尾段不比较） |
 | `ChunkedRowMoveTests` | chunked 存储的跨 chunk 行移动：dense span 批量删除用末 chunk 的行填 chunk 0 的洞（> 8 个 handle）、`World.Clone(Entity)` 触发晋升时拷全部列 |
-| `PlaceholderMapReuseTests` | 池化的 Submit resolve map / Replay placeholder map 在刷怪波之后只重置、只读本帧前缀（`BUG_*_after_a_spawn_wave_*`，反射读 `_resolveMapPool` / `_replayMapCount`） |
+| `PlaceholderMapReuseTests` | 池化的 Submit resolve map / Replay placeholder map 在刷怪波之后只重置、只读本帧前缀（`BUG_*_after_a_spawn_wave_*`，反射读 `_resolveMap` / `_replayMapCount`） |
 | `ArchetypeTests` | chunk 复用、chunked 模式、`RemoveAt(row, records)` 修正被移动 record、`CacheEdge` 双向、`CopyRowsFrom_*`、并行读者按 chunk 读（`Parallel_readers_see_complete_chunked_entity_storage`） |
 | `ArrayGrowthTests` | 追加缓冲唯一增长策略：最小长度、翻倍、`Array.MaxLength` 上限、保留内容 |
 | `EntityLivenessTests` | `TryGetLocation`/`RequireLocation` 三分诊断消息（从未创建 / slot 空 / 版本已更新） |

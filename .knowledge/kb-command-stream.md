@@ -2,7 +2,7 @@
 title: Command Stream Runtime
 module: MiniArch.Core CommandStream
 description: CommandStream 的三段帧状态（pending 链录制时折叠 / typed store / destroy）、consume-time 校验、Submit/Snapshot/Replay 确定性、写出期预算与回滚时间线契约
-updated: 2026-12-02
+updated: 2026-12-05
 ---
 # Command Stream Runtime
 
@@ -123,7 +123,7 @@ Set-only 且全 store 无结构命令时，`PrepareForConsume` 在 prune stale e
 
 非层级 opcode 的数值/格式保持；旧 `0x04`/`0x05`（AddChild/RemoveChild）必须在可避免的 World 修改前明确拒绝，不能忽略或重编号。旧关系数据迁移见 `kb-hierarchy-runtime.md`。
 
-生产端与消费端共享硬上限：`MaxOpsPerFrame = 1_000_000`、`MaxFrameBytes = 16 MiB`（固定值；超限消息不再建议"调大上限"：producer 侧提示拆帧或减少 payload，receiver 侧只陈述违规，`Deserialize` 的 `ArgumentException.ParamName` 为 `wire`）。操作数属性是 `FrameDelta.OperationCount`（原 `DeltaCount`）。
+生产端与消费端共享硬上限：`MaxOpsPerFrame = 1_000_000`、`MaxFrameBytes = 16 MiB`（固定值；超限消息不再建议"调大上限"：producer 侧提示拆帧或减少 payload，receiver 侧只陈述违规，`Deserialize` 的 `ArgumentException.ParamName` 为 `wire`）。操作数属性是 `FrameDelta.OperationCount`（原 `DeltaCount`）。op 数上限只在两处检查（2026-12-05 起）：writer 的 `BeginOperation`（满额即拒绝写入）与 `Deserialize` 的结构扫描 `CountOperations`（唯一的 wire → delta 入口）；`OpDecoder` 不再逐 op 计数，所以测试里直接构造 `_buffer` 的 delta 不受这个上限保护（它们远低于上限，op 数也不是内存安全前提）。
 
 **写出期预算（2026-11-30 起，取代预算预检）**：每个 `FrameDelta.Add*` 先算出整条 op 的字节数，一次检查帧预算与缓冲容量（`BeginOperation`），再从该位置写字段；varint 写入是带边界检查的数组写，payload 经 span 拷贝，尺寸算错只会抛异常、不会越界写（这取代了原 `WriteDataUnsafe` 内层 `Grow` 安全网）。`Snapshot`/`SnapshotInto` 写出本身不动 World、不动录制帧，所以超预算只需清空 target：**`SnapshotInto` 遇到超预算帧会让 target 变空**，其他拒绝（stale 帧、非法 Destroy 端点、cancelled/unknown placeholder、不可解析布局）发生在 `target.Clear()` 之前，target 不变；之后同一帧仍可 `Submit`。原预算预检（`FrameDelta.Budget`、`BudgetSink`/`WriterSink`/`IPendingEntitySink`、`IsFrameDeltaWithinUpperBound`、store 的 `AccumulateDeltaBudget` 等、未解析 placeholder 的最大宽度计费）只因 async 要在 allocator 变动前判定而存在，已一并删除。producer 仍不会返回副本 Replay 会拒绝的 dangling-placeholder delta：那由 `PreflightEntityReferences` 守住。
 
@@ -475,6 +475,45 @@ Set Replay 与 Submit 的差距因此可以分解：解码 ~45 µs（wire 决定
 
 验证：byte oracle 0 差异；Release 1074 + 新增 2、Debug 1089 测试通过（一次整套 Debug 运行碰到已知间歇失败 `ParallelQueryAllocationTests` route 2，单类循环 15 次失败 1 次，`FreeListAndDestroyScratchTests` 30/30 通过）；新增 `Validate_rejects_a_size_mismatch_after_valid_ops_of_another_pair` 能杀掉“只按 type”或“只按 size”去重的变体；soak（seed 111、sweep 20、determinism）、lockstep soak（seed 111、sweep 10、determinism）、BulletLockstep slice 2–9 通过；官方 Hero 门禁与 main 交错 4 轮，Attack 中位数约 1788 vs 1567（new 第 1 轮 1403 为噪声）、Movement 2843 vs 2675 rounds/s，内存稳定。
 
+### 2026-12-05 可读性清理（分支 `refactor/hot-path-cleanup`）
+
+结论：目标是“写法更干净、性能不降”。冷路径与死代码清理保留（A/B 在噪声内），其中 `GetOrCreateArchetype` 内部推算 mask 一项变慢、已还原；`ReplayCore` 的四种可读性重构全部变慢，已还原，这个循环保持原样；三个热路径简化 C1–C3 既删代码又更快（建实体帧 Submit/Replay −3..8%），全部保留。`src/` 净减 223 行（+197 / −420）。
+
+测量方法（本轮起的做法）：本机常有其它进程抢 CPU，不固定核时中位数会偏高约 30%。每个变体单独构建一份 seglab/herolab，交错运行、每轮轮换顺序、每个场景一个进程，并用 `cmd /c start /B /WAIT /AFFINITY 5500 /ABOVENORMAL` 固定在 4 个物理核上；报告 最小/次小/中位数（噪声只会加时间，低端可比）。A/A（同一 HEAD 构建两份）的差异约 1.5–3%，个别列（例如 addremove 的 Deserialize）单轮可达 6%，所以单列 < 3% 的差异按噪声处理，看多个场景的同一列是否同向。
+
+保留的改动（无性能影响或在噪声内）：
+
+| 改动 | 说明 |
+|---|---|
+| CommandStream 冷路径（批次 A） | 删除 `_trackedMaxSeq`/`_replayTrackedMaxSeq`，`ResolveTrackedSlots` 并入 `ResolveSlots`（遍历 tracked 表本身）；`_resolveMapPool` 的取还改为常驻 `_resolveMap`；`ResolveDeferredCreates` 去掉 3 处死写；`IsValidDeferredPlaceholder`、`PrepareComponentStoresForConsume`、`BuildMaterializePlan`、`ResetSetLocationCache` 并入唯一调用方；Set-location 缓存三个方法去掉恒等参数与不可达分支 |
+| 死代码与重复（批次 B） | `MaskBuilder.TrySet/TrySetInLane` 及 3 个测试（调用方 `DeduplicateBatchChain` 已于 11-30 删除）；`FrameDelta` 的 `Grow` 并入 `EnsureOperationCapacity`（原来同一组预算检查做两遍）、`EnsureCapacity` 多余的 `Math.Min`、`Deserialize` 的临时变量、`SkipCreatePayload` 抛前的死写、三处相同的 destroyed-entity 抛出合成 `ThrowTargetsDestroyed`；Archetype 6 个方法级 `[SkipLocalsInit]`（类上已有） |
+| DEBUG 结构变更 scope | `BeginStructChange/EndStructChange` 只包住不会抛的部分（`MoveEntity` 目标行建好后、`DestroySingle` 预留 free id 后、`CreateInArchetype` 取 id 后），删掉四处 `#if DEBUG try/finally` 与 `DestroyAliveEntity`；两方法是 `[Conditional("DEBUG")]`，Release 无 IL 差异 |
+
+测过但否决的（都已还原，数字是 10k Set 帧 Replay 的最小值，µs）：
+
+- `ReplayCore` 的 `mapLen` 局部改读字段 `_replayMapCount`：61.5 → 69.4（+13%）。
+- 同上再把 placeholder 解析放进 `NoInlining`：Set 仍慢，deferred 建实体帧 +6%、带引用 +10%。
+- 连续 Set 抽成 `[NoInlining] ReplaySetRun(ref OpDecoder, byte*)`（decoder 拷入拷出）：69.8（+13%），deferred 场景持平。
+- 只把 `ResolveReplayEntity` 的插值 throw 移进 `[DoesNotReturn][NoInlining]` helper：64.7 vs 61.8（+5%），其余场景 ±1%。
+
+- `GetOrCreateArchetype(types)` 内部用 `Signature.ComputeMask` 推算 mask（两个调用方各省 3 行）：createrr（6 种形状轮转，物化计划与 Replay 原型缓存全部未命中）Submit 98.0 → 102.9 µs（+5%）、Replay 137.7 → 141.4（+3%），三方复测（base / 批次 A / 批次 A+B）确认来自这一项。原写法在填类型的同一循环里建 mask，改后多一次调用、一遍循环和一个 64 字节结构返回。
+
+结论：`ReplayCore` 处在一个脆弱的 JIT 局部最优点（循环状态全在寄存器里）。上面每一种“更好读”的写法都会让 JIT 把循环状态放到栈上或改变内联，改它之前先看 `DOTNET_JitDisasm`，并用固定核的 A/B 量 set/dcreate/dref 三个场景。
+
+热路径候选（逐个叠加构建：bfix = 批次 A+B，c1 = bfix + C1，c2 = c1 + C2，c3 = c2 + C3；结果见下表）：
+
+| 候选 | 改动 | 结果 |
+|---|---|---|
+| C1 | Replay Create 去掉只写的 `sizes` 暂存（Release 里只有一个 `Debug.Assert` 读它）和恒等于 `types.Length` 的 `compCount` 参数；`ReadCreateComponents` 只填类型与偏移 | Replay：create6 144.2 → 137.1 µs（相对 bfix −5%），create 110.7 → 109.6，createrr 148.3 → 142.8；其余列持平 |
+| C2 | `OpDecoder` 不再自己数 op：上限只在 `Deserialize` 的 `CountOperations` 查一次（writer 本来就拒绝超额）；`ReadBytes` 去掉 0 长度提前返回（无符号比较已覆盖） | Replay：create 109.6 → 104.0（−5%）、create6 137.1 → 130.1（−5%）、dcreate 112.0 → 111.4；Set/addremove/Deserialize 持平。decoder 少一个字段、`MoveNext` 少一次自增比较 |
+| C3 | `_pendingBatch` 去掉 -1 哨兵：读侧 `TryGetPendingBatch` 本来就核对“batch 属于本帧、未取消、仍持有该实体”，于是 `Clear` 不再逐项写 -1（成功 Submit 时整个循环跳过），`ResolveDeferredCreates` 不再登记 real id，扩容改用 `ArrayGrowth.EnsureLength`；`Destroy` 把 `TryGetPendingBatch` 找到的 batch 直接交给 `CancelPendingEntity(entity, batchIdx)`，不再查第二遍 | Submit：create 45.1 → 42.6（−5%）、create6 59.1 → 56.3（−5%）、createrr 100.4 → 98.4、dcreate 114.6 → 112.7；Replay 持平。Hero 见下 |
+
+Hero（HeroLab：Attack-only / Movement-only 10 s 副本，固定核，交错 8 轮，rounds/s 中位数）：Attack base 1540、c2 1560、c3 1567；Movement base 2510、c2 2384（3 轮约 1870 的离群，最高一轮 2670 是三者最高）、c3 2528。单轮波动大（最低到 1208 / 1788），没有回退迹象。
+
+最终成对 A/B（base vs c3，交错 8 轮，含 Validate；最小值 µs）：create Submit 44.6 → 41.2（−8%）、Replay 111.5 → 103.0（−8%）；create6 Submit 56.3 → 52.9（−6%）、Replay 133.4 → 123.2（−8%）；createrr Submit 104.1 → 96.4（−7%）、Replay 149.7 → 141.1（−6%）；dcreate Submit 114.8 → 111.0、Replay 112.8 → 109.6（−3%）；setmix Validate 69.6 → 61.2（−12%）；set 各列持平。首轮里 dref 各列 +1..6%、addremove Deserialize +9%，按 10 轮单独复测：dref Submit 115.4 → 110.0（−5%），其余持平；addremove 各列在 ±4% 噪声带内（Replay 中位数 305.8 vs 308.6），隔离 C2 的 c1 → c2 Deserialize/Validate 持平，而完全不碰这两段的 C3 在同一轮里反而 +4%/+7%，可见这一场景这两列的噪声幅度。
+
+验证：Release 1074（+ HeroPipeline 2）、Debug 1087（+ 2）测试通过（新增 `Existing_entity_inside_the_pending_id_range_is_not_a_pending_batch`，删除 3 个 `MaskBuilder_TrySet_*`）；byte oracle 4800 帧的 FrameDelta 字节与 source/shadow checksum 与 HEAD 逐帧相同；soak（seed 111、sweep 20、determinism）、lockstep soak（seed 111、sweep 10、determinism）、BulletLockstep slice 2–9 通过；官方 Hero 门禁与 HEAD 交错 5 轮（机器空闲时）全部 OK、内存稳定：Attack 中位数 1583 vs 1525 rounds/s（5 轮中 4 轮更高）、Movement 2510 vs 2451。
+
 ## 认知模型
 
 把 CommandStream 看成“append-only intent + 单次消费裁决”，不是 World 的事务镜像：
@@ -508,6 +547,7 @@ Set Replay 与 Submit 的差距因此可以分解：解码 ~45 µs（wire 决定
   - 热循环里的“查缓存，未命中就重建”只能内联命中检查：重建路径会把 `World.GetOrCreateArchetype` 等大方法拉进来，预算用完后写列的 `GetColumnRef`/`CopySmall` 变成 call（2026-12-01 物化计划第一版 create2 Submit 慢 12%）。未命中路径放进 `NoInlining` 方法。
   - 循环里的 decoder 不能以 `ref` 传出去，否则整个 decoder 都留在栈上；要传就传拷贝（`var payload = decoder; ...; decoder = payload;`）。
   - 量 Replay 时每个场景单独一个进程：Dynamic PGO 按先跑到的场景决定 `ReplayCore` 的内联和布局。
+  - 不要为了好读重排 `ReplayCore`（2026-12-05 实测）：`mapLen` 改读字段、连续 Set 抽成 `NoInlining` 方法、placeholder 解析或插值 throw 移出，四种写法慢 5–13%。反过来，从 decoder 里拿掉每 op 都做的工作（逐 op 计数）能让它快 5%。见“2026-12-05 可读性清理”。
   - 录制 API（`Add/Set/Remove/Destroy/Create`）都是 `AggressiveInlining`，会内联进用户方法。用户方法连写很多 Add 时内联预算会耗尽，此后的 Add 可能“半内联”：外层内联了，里面的 helper 反而成了 call，比整个 Add 是一次 call 更慢。所以录制路径上任何被内联 helper 的 IL 变大（哪怕只是再抽一个 `AggressiveInlining` 子方法）都要跑 Hero 门禁，seglab 测不出来。冷分支（placeholder 查找）放进 `NoInlining` 方法。排查方法：Attack-only、10 s 的 Hero 副本做交错 A/B，`dotnet-trace collect` + `dotnet-trace report <file> topN` 看自时间，再用 `DOTNET_JitDisasm` 对比热方法的 call 列表与 inlinee 数。
 - Replay 的 Set 基址（`ReplayCore` 的 `setBase`）只在 `setArch` 有效时可用；任何非 Set op 都必须先清空 `setArch`，因为 `GrowFlat` 会换掉 `_data`。回归测试 `Replay_set_after_archetype_growth_writes_to_current_storage` 去掉这一行后得到 X=128 而不是 2001。测试的写值必须随步骤变化，否则陈旧写入的值和正确值一样，测试发现不了。
 - seglab 的 decode-only 循环必须用 `SkipCreatePayload` 跳过 Create 载荷；否则错位后会读到非法 op 字节（这是工具的 bug，不是库的 bug）。
@@ -519,5 +559,5 @@ Set Replay 与 Submit 的差距因此可以分解：解码 ~45 µs（wire 决定
 - 不要加 World 级的 per-stream 状态检查（2026-12-01 删掉的 DEBUG `_deferredEpoch` 就是反例）：一个 World 可以挂多个 stream，任何 stream 的 `Clear` 都会改 World 级计数，Debug 与 Release 的行为因此分叉（`BUG_Placeholder_lookup_survives_another_deferred_streams_clear`）。
 - 写出/录制热路径里，数组元素结构体不要带引用字段：每次写入都要走 GC write barrier，排序时的搬移也一样。2026-12-01 前 `EmitCreate` 的 `RawComponentValue` 带一个永远等于 `_batchBuf` 的 `byte[]`，去掉它（改成 `ComponentSlice(Type, Offset, Size)`，数据缓冲单独传给 `AddCreate`）后 create6 编码 253 → 141 µs。
 - CommandStream 的追加缓冲（stores、batch heads/comp counts/buffer/comps、`PendingBatch`、destroy 列表、tracked slots、deferred 数组、resolve map、preflight 数组、ComponentStore 条目与 Set-location 缓存）都经 `ArrayGrowth.EnsureLength`/`NextLength` 增长（2026-11-30 取代 `CommandStream.EnsureCapacity<T>` 与魔数上限；调用方传的是长度 `index + 1`，不是索引）。`FrameDelta` 的增长是另一套（`Reallocate`，见下一条），不归它管。
-- `SnapshotInto` 会按 `GetSnapshotCapacityHint()`（store 条目 + pending create + destroy 的估算）预分配复用的 target；`FrameDelta.EnsureCapacity` 与写入期 `Grow` 共用一个至少翻倍的 `Reallocate`，所以每帧略增长的复用 target 只重分配 O(log n) 次（`BUG_reused_SnapshotInto_target_grows_geometrically`）。不要再加"按 hint 精确 resize"的路径。
+- `SnapshotInto` 会按 `GetSnapshotCapacityHint()`（store 条目 + pending create + destroy 的估算）预分配复用的 target；`FrameDelta.EnsureCapacity` 与写入期 `EnsureOperationCapacity`（`BeginOperation` 的慢路径；2026-12-05 起合并了原 `Grow`，预算检查不再做两遍）共用一个至少翻倍的 `Reallocate`，所以每帧略增长的复用 target 只重分配 O(log n) 次（`BUG_reused_SnapshotInto_target_grows_geometrically`）。不要再加"按 hint 精确 resize"的路径。
 - `CaptureState()` 只拒绝尚有 real-id reservation 的 World，不要求每个 stream 为空。成功 `RestoreState()` 推进 World 命令时间线；旧活跃帧在消费、继续预留/Clone 或取消 pending entity 时抛 `InvalidOperationException`。existing-entity Add/Set/Remove 仍可 append，但旧帧无法消费。`Clear()` 安全丢弃旧 buffers 后，同一 stream 可重用；不要把跨 Restore 的 `Entity`/ref/span/`EntitySlot.Value` 视为仍有效。详见 `docs/api.md` Rollback contract 与 `kb-snapshot-persistence.md`。

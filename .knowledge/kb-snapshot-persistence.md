@@ -2,7 +2,7 @@
 title: Snapshot Persistence
 module: MiniArch.Core Snapshot
 description: WorldSnapshot v5 字段级 canonical 持久化（canonical 只含非空原型）、双 checksum 观察边界，以及 Clone/CaptureState 的职责分工
-updated: 2026-11-30
+updated: 2026-12-05
 ---
 # Snapshot Persistence
 
@@ -234,6 +234,7 @@ ring[4].Dispose();
 - 不要根据“World 里是否存在空原型”推断 `CanonicalChecksum` 会变——canonical 忽略它们；也不要把 canonical 当成“忽略存储形状的 hash”，initial archetype capacity、slot table 与 free-list 顺序仍严格观察。
 - 不要通过 `Add/Set/Remove` 回放 Load；必须直接重建 slot、archetype row 与 allocator 状态。
 - schema identity 变化会使旧文件不可读；v5 没有 migration registry。需要迁移时由应用在 MiniArch 边界外显式转换。
+- **发版即改 checksum**：带 `Entity` 字段的组件，其 schema shape 嵌入 `MiniArch.Entity` 的 AQN（含 MiniArch 程序集版本），组件自身的 identity 也含宿主程序集版本。所以同一份状态在 MiniArch 8.0.0 与 8.1.0 下 `CanonicalChecksum` 不同，Save 字节也不同（2026-12-05 实证：byte oracle 4800 帧 FrameDelta 字节全同、checksum 全变；用旧的 oracle 程序集配当前库的 8.0.0 构建，checksum 与旧参考逐帧相同）。跨提交比对 checksum 的参考文件在版本号变化后要重生成；做这种对照时不要用全局 `-p:VersionPrefix=...`，它会连带改掉测试程序集自身的版本。
 - `struct` 不等于可持久化：managed references、native pointers、overlap 和 AutoLayout 都会被拒绝（Auto 在任意深度于存储准入即被拒，包括 `DateTime`/`ValueTuple` 字段）。
 - 不要改 World 的原型发布比较器而不看 V5 格式哨兵：v5 字节与 `Checksum()` 的原型顺序直接取自它。
 - Load 是不可信输入边界；任何新字段都要同时加入 dry validation、construction 和 Save→Load→Save 回归。

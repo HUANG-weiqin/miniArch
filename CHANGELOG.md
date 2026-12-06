@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Performance: faster `Submit` and `Replay` of frames that create entities.** `CommandStream.Submit` of a frame of 2,000 new entities takes 3–8% less time, and `CommandStream.Replay` of such a frame 3–8% less. `FrameDelta.Validate` takes up to 12% less on frames that mix Set, Add and Remove operations. Worlds, wire bytes, exceptions and their messages are unchanged.
+
 ## 8.1.0 (2026-12-02)
 
 - **Performance: faster `FrameDelta` decoding, validation and replay.** `FrameDelta.Deserialize` is about 3.5× faster, `CommandStream.Replay` takes 53–60% less time on Set and Create frames and 13% less on Add/Remove frames, and `FrameDelta.Validate` is 3–5.5× faster and no longer allocates in steady state (a 2k-Create frame used to allocate about 958 KB per call). Two cases still allocate on every call, as before: frames that track more than about 16k entities in total across their Reserve, Create and Destroy operations, and each Create with more than 32 components. `Snapshot`/`SnapshotInto` are unchanged or slightly faster, and `Submit` creates entities slightly faster. Measured on 10k Set, 2k Create and 10k Add/Remove frames. The wire format, the exceptions thrown for malformed input and their messages are unchanged.

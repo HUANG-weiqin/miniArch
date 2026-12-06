@@ -2,7 +2,7 @@
 title: Performance Harnesses Disambiguation
 module: Meta
 description: Matrix of every performance harness in miniArch — what each measures, current baselines, which one is the regression gate, and which deleted harness each surviving tool replaces
-updated: 2026-11-30
+updated: 2026-12-05
 ---
 # Performance Harnesses Disambiguation
 
@@ -163,3 +163,4 @@ dotnet run -c Release --project tools/perf/ManagedEntityMap.ValueLab -- --correc
 - 所有性能测量必须 `-c Release`（AGENTS.md 铁律），跑前清场（见 `kb-hero-pipeline-regression.md` 运行前提）
 - `ThroughputRunner` 2026-11-30 删除的各 case `WarmUp` 方法从未被调用（`5253b5f`），预热前后都是 `--warmup N` 次 `RunIteration`；不要把这次删除当成测量方式变化
 - wave 2（2026-11-30）改动的存储/Query 热路径（按 chunk 的实体枚举、`ChunkView` 访问、零拷贝晋升、`ArrayGrowth`）的 A/B 见 `kb-changelog.md` 的“wave 2/3 的 perf A/B”条目（Hero、FrifloGameScenarios S1/S3/S5/S11/S13、CommandBufferGame、DestroyMany、RollbackState 两轮交替）
+- **机器忙时的微基准 A/B（2026-12-05）**：后台进程抢 CPU 时，不固定核的中位数会偏高约 30%，A/B 结论不可用。做法：每个变体单独构建一份二进制（不要在两次运行之间重编译同一份），交错运行、每轮轮换顺序、每个场景一个进程，用 `cmd /c start /B /WAIT /AFFINITY 5500 /ABOVENORMAL <exe>` 固定到 4 个物理核；报告 最小/次小/中位数，低端可比。A/A（同一提交构建两份）差异约 1.5–3%，个别列单轮到 6%；同一进程里不受改动影响的段（seglab 的 record 列）当噪声对照，看多个场景同一列是否同向再下结论。实测例子见 `kb-command-stream.md` “2026-12-05 可读性清理”。

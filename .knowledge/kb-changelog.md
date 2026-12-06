@@ -2,7 +2,7 @@
 title: Knowledge Base Changelog
 module: Meta
 description: Chronological log of significant changes to the miniArch knowledge base and architecture
-updated: 2026-12-02
+updated: 2026-12-05
 ---
 # Knowledge Base Changelog
 
@@ -33,6 +33,15 @@ updated: 2026-12-02
 ## 坑点
 
 - 旧条目里的符号、测试数和性能数字是当时的快照，可能已改名、删除或被后来的测量推翻；引用前先到模块页或代码里确认。
+
+## 2026-12-05 可读性清理（分支 `refactor/hot-path-cleanup`，未提交）
+
+- 目标：在不降低性能的前提下让写法更干净；性能优先，任何变慢的改动都还原。细节与数字见 `kb-command-stream.md` “2026-12-05 可读性清理”。
+- 保留：CommandStream 冷路径清理（tracked slot 最大值字段、resolve map 池、四个单调用方 helper 并入调用方、Set-location 缓存方法的恒等参数）；死代码 `MaskBuilder.TrySet` 及其 3 个测试；`FrameDelta` 写入期两遍预算检查合一、三处相同 throw 合一；DEBUG 结构变更 scope 去掉四处 `#if DEBUG try/finally`；Archetype 重复的 `[SkipLocalsInit]`。
+- 热路径简化同时变快：Replay Create 去掉只写的 `sizes` 暂存；`OpDecoder` 不再逐 op 计数（上限留在 `Deserialize` 与 writer）；`_pendingBatch` 去掉 -1 哨兵，`Destroy` 取消 pending 时不再查第二遍。create 类帧 Replay −5%、Submit −3..5%，Hero 持平略升。新增 `Existing_entity_inside_the_pending_id_range_is_not_a_pending_batch`。
+- 否决并还原：`ReplayCore` 的四种可读性重构（+5% 到 +13%）；`GetOrCreateArchetype` 内部推算 mask（createrr Submit +5%）。
+- 测量方法改为固定核交错 A/B（`kb-perf-harnesses.md` 坑点）。byte oracle 参考在版本号变化后要重生成：`CanonicalChecksum` 含 AQN，8.0.0 → 8.1.0 时 checksum 全变（`kb-snapshot-persistence.md` 坑点）。
+- 验证：Release/Debug 全量测试、byte oracle（4800 帧与 HEAD 相同）、soak、lockstep soak、BulletLockstep slice 2–9 通过；官方 Hero 门禁与 HEAD 交错 5 轮全部 OK，Attack 中位数 1583 vs 1525、Movement 2510 vs 2451 rounds/s。
 
 ## 2026-12-02 发布 MiniArch 8.1.0
 

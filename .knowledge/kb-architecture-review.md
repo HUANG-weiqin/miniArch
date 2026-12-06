@@ -2,7 +2,7 @@
 title: Architecture Mechanistic Review
 module: MiniArch.Core
 description: Mechanistic insight of the entire miniArch ECS library — one-line truths, subsystem breakdown, data flows, known issues, and design tensions. Links to per-subsystem kb pages for depth.
-updated: 2026-11-30
+updated: 2026-12-05
 ---
 # Architecture Mechanistic Review
 
@@ -77,7 +77,7 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 ### 4. Signature & ComponentMask
 - Signature：不可变排序 `ComponentType[]` + 缓存的 hash + 缓存的 512-bit mask
 - `CreateNormalized` escape hatch：跳过排序/拷贝，直接持有调用方传入的数组——前置条件严苛，文档明示
-- ComponentMask：8 × ulong（id 0..511），手写 8-way 分支 JIT 友好；`MaskBuilder` 是 mutable counterpart（`SetBit`/`TrySet`；`TrySet` 是唯一的 512-bit 去重集合）；canonical 判定由 `World.IsMaskCanonical(mask, count)` 用 popcount 完成（`BitsSet` 已于 2026-11-30 删除）
+- ComponentMask：8 × ulong（id 0..511），手写 8-way 分支 JIT 友好；`MaskBuilder` 是 mutable counterpart（只有 `SetBit`；`TrySet` 于 2026-12-05 随调用方消失删除）；canonical 判定由 `World.IsMaskCanonical(mask, count)` 用 popcount 完成（`BitsSet` 已于 2026-11-30 删除）
 - Edge Cache：内联在 Archetype 上的 `Archetype?[] _addDestinationCache` / `_removeDestinationCache`，按 componentId 直索引
 
 ### 4b. 回滚快照池（2026-07-25 generation lease）
