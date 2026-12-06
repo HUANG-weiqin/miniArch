@@ -2,7 +2,7 @@
 title: Knowledge Base Changelog
 module: Meta
 description: Chronological log of significant changes to the miniArch knowledge base and architecture
-updated: 2026-12-05
+updated: 2026-12-06
 ---
 # Knowledge Base Changelog
 
@@ -33,6 +33,14 @@ updated: 2026-12-05
 ## 坑点
 
 - 旧条目里的符号、测试数和性能数字是当时的快照，可能已改名、删除或被后来的测量推翻；引用前先到模块页或代码里确认。
+
+## 2026-12-06 跨库性能对比刷新（分支 `refactor/hot-path-cleanup`，未提交）
+
+- 范围与状态：刷新 `docs/comparison.md` 与 `.knowledge` 中三组跨库数字。MiniArch main `fd41789`，源码同 `0eabb55`（本轮没有改 `src/`）。CommandBufferGame 5 轮、S10Simd BDN 单次运行、FrifloGameScenarios 两轮（第 1 轮约 03:45–04:01，第 2 轮约 04:19–04:43）。
+- 改了什么：`kb-ecs-comparison.md` 的当前结果改为两轮，S1–S13 只把两轮同号的差距当作结论；`kb-commandstream-game-perf.md` 的最新读数改为 5 轮均值与极差；`docs/comparison.md` §1、§2、§4、“Friflo 的优势”与“适用场景”，以及 README 的两处定性结论同步。
+- 推翻：2026-12-02 单轮的“Friflo 在 S8 领先”不再成立（两轮 −3% / 0%，持平）。12-02 的 S3、S7、S8、S11 幅度不再引用。
+- 明确跳过：S14–S16 两轮不一致（Friflo S14 为 22,096 / 13,994；MiniArch S16 为 33,429 / 16,221），本轮不作跨库结论。`GameTickSim.Perf`（2026-07 数据）未重跑。
+- 验证：三个 harness 均以 `-c Release` 运行，exit 0。文档改动不改 `src/`，按 AGENTS §5a 不跑 HeroComing 门禁。原始日志在本地 `artifacts/perf-20261206/`（gitignored）。
 
 ## 2026-12-05 可读性清理（分支 `refactor/hot-path-cleanup`，未提交）
 

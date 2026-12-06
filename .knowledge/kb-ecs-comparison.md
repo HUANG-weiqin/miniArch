@@ -2,48 +2,54 @@
 title: 跨 ECS 性能对比
 module: MiniArch.Benchmarks
 description: 版本化记录 MiniArch 与 Friflo、Arch、DefaultEcs 的场景测量；区分当前结果、历史数据与可比性限制
-updated: 2026-12-02
+updated: 2026-12-06
 ---
 # 跨 ECS 性能对比
 
 ## 这个模块是干什么的
 
 - 记录同一 harness、同一场景内的跨库测量，不把不同工具或日期的数据混算。
-- 各库各有强项，不能概括 MiniArch 全面领先。先列 2026-12-02 的完整一轮（当前结果），再保留 2026-10-10 的 S14 与完整一轮作为历史；这些单轮数据不是稳定收益保证，也不是受控 A/B。
+- 各库各有强项，不能概括 MiniArch 全面领先。先列 2026-12-06 的两轮完整结果（当前结果），再保留 2026-10-10 的 S14 与完整一轮作为历史；这些数据不是稳定收益保证，也不是受控 A/B，同一单元格两轮之间可差 20–50%。
 - `HeroComing.Perf` 是单库架构门禁，不是跨库比较；其结果见 `kb-hero-pipeline-regression.md`、`kb-safety-proof.md`。
 - **本页是 15 场景（`FrifloGameScenarios.Perf`）跨库数字唯一的版本化来源**（2026-11-30）：`README.md` 与 `docs/comparison.md` §2 不再复制这些数字，只链接这里（无仓库 harness 能复现的 +27-65% Set-heavy、12-48%、PhaseProfile 表等已删除）。`docs/comparison.md` 另有两组跨库数字不在本页：§1 `CommandBufferGame.Perf` 稳态 tick（MiniArch CommandStream vs Friflo，背景见 `kb-commandstream-game-perf.md`）与 §4 `S10Simd.Perf` BDN 矩阵（MiniArch/Friflo 标量+SIMD 与 Arch 标量，1/4/8/16 原型）。新增一轮记录时必须同时写日期、各库版本、机器/SDK 环境与 harness（项目路径 + 参数）。
 
 ## 架构
 
-### 完整 FrifloGameScenarios 复测（2026-12-02，当前结果）
+### 完整 FrifloGameScenarios 两轮（2026-12-06，当前结果）
 
-- 结论：S1–S14 里 MiniArch 对 Friflo 有 6 项领先超过 10%（S3 +44%、S7 +47%、S11 +43%、S10 +23%、S4 +20%、S8 +11%），7 项在 ±5% 内，只有 S12 跨实体跟随仍明显落后（-15%）；对 Arch 只有 S5 落后（约 -5%），S6 复测那次 Arch 也领先。S8 从 10-10 那轮的 -7.9% 变成 +11%，不再是弱项。
-- 入口：`tools/perf/FrifloGameScenarios.Perf`，默认参数（每库每场景预热 10 s、测量 10 s，固定 MiniArch → Friflo → Arch 顺序）。MiniArch main `9b45a74`（运行时源码同合并提交 `cdfd058`），Friflo **3.6.0**、Arch **2.1.0**。
-- 环境：AMD Ryzen 7 5700X3D（8 核 / 16 逻辑 CPU）、.NET SDK 8.0.428，Release build 0 warnings / 0 errors，45 项 + S16 齐全，exit 0。没有做全程 CPU 采样。
-- 单轮数据；S6、S7 各复测一次：S7 复现（MiniArch 89664.8 / Friflo 60979.0 / Arch 69951.8），S6 两次之间约 ±10%（复测为 25104.6 / 24941.1 / 30055.8），S6 只能读作和 Friflo 持平。
+- 结论：S1–S13 里只有 **S12 跨实体跟随** 两轮都落后 Friflo（−18% / −10%）。**S8 Archetype 切换两方持平**（−3% / 0%）：12-02 单轮的 +11% 与 10-10 的 −7.9% 都没有复现，不再列为 Friflo 优势。S3、S4、S11 两轮都领先 Friflo；S6、S7、S10、S13 同号但两轮幅度差别很大。S1、S2、S5、S9 两轮符号相反，只能读作噪声。
+- S14–S16 本轮**不作跨库结论**：MiniArch S14 两轮很接近（40,627 / 40,108），但 Friflo S14 为 22,096 / 13,994；S15 两库两轮都相差 1.5 倍以上；S16 连 MiniArch 自身都没有复现（33,429 / 16,221），Friflo 行为 856 / 2,435。因此本页不引用这三个场景的比值。11-30 记录的 MiniArch 行 4× 分区收益（见下方“决策”）只是当时的单轮数字，本轮未复现。
+- 单元格噪声大：两轮相隔约 20 分钟，同一单元格可差 20–50%，比值也可能翻号。引用任何一个数字都应同时看两轮，不要只取一轮。
 
-| 场景 | MiniArch | Friflo | Arch | Mini vs Friflo | Mini vs Arch |
+（ops/s，两轮均值。最后两列是 MiniArch 对该库的比值，格式为“第 1 轮 / 第 2 轮”。）
+
+| 场景 | MiniArch | Friflo | Arch | Mini vs Friflo（第 1 / 2 轮） | Mini vs Arch（第 1 / 2 轮） |
 |---|---:|---:|---:|---:|---:|
-| S1 BulletHell | 20139.2 | 20159.2 | 18490.7 | -0.1% | +8.9% |
-| S2 MMOZone | 66998.0 | 66098.6 | 60144.2 | +1.4% | +11.4% |
-| S3 WaveSpawner | 12603.4 | 8775.4 | 8495.1 | +43.6% | +48.4% |
-| S4 BuffSystem | 8317.5 | 6930.7 | 5241.6 | +20.0% | +58.7% |
-| S5 FullGameLoop | 25755.5 | 25904.6 | 27058.6 | -0.6% | -4.8% |
-| S6 RPGStats | 28767.0 | 27658.5 | 28489.8 | +4.0% | +1.0% |
-| S7 ConditionalEffects | 89336.5 | 60725.6 | 73201.1 | +47.1% | +22.0% |
-| S8 AIStateMachine | 1496.7 | 1348.9 | 961.3 | +11.0% | +55.7% |
-| S9 TeamAlternation | 63557.8 | 65200.6 | 59598.1 | -2.5% | +6.6% |
-| S10 MixedLoad | 39168.3 | 31868.5 | 28459.2 | +22.9% | +37.6% |
-| S11 RandomEntityAccess | 13967.7 | 9752.7 | 10285.4 | +43.2% | +35.8% |
-| S12 FollowTheLeader | 12092.9 | 14265.4 | 9303.1 | -15.2% | +30.0% |
-| S13 FragmentedQueries | 32575.9 | 31151.6 | 25846.2 | +4.6% | +26.0% |
-| S14 ParallelBulletHell | 48884.5 | 48573.9 | 36269.2 | +0.6% | +34.8% |
-| S15 SeqBeatPar（MiniArch 顺序 vs 他方并行） | 9239.0 | 49636.9 | 36216.7 | -81.4% | -74.5% |
-| S16 ParallelSkew（只有 MiniArch 行是倾斜负载） | 46515.4 | 47979.1 | 36544.1 | 不可比 | 不可比 |
+| S1 BulletHell | 15,010 | 16,936 | 14,743 | −24% / +1% | −8% / +11% |
+| S2 MMOZone | 58,905 | 59,620 | 55,172 | −9% / +6% | −3% / +17% |
+| S3 WaveSpawner | 12,067 | 7,681 | 7,896 | +57% / +57% | +61% / +45% |
+| S4 BuffSystem | 7,748 | 6,558 | 4,855 | +22% / +14% | +70% / +51% |
+| S5 FullGameLoop | 22,100 | 24,557 | 25,036 | −21% / 0% | −20% / −4% |
+| S6 RPGStats | 26,817 | 24,210 | 28,585 | +4% / +17% | −12% / 0% |
+| S7 ConditionalEffects | 83,544 | 75,049 | 70,253 | +5% / +18% | +12% / +25% |
+| S8 AIStateMachine | 1,433 | 1,457 | 955 | −3% / 0% | +49% / +51% |
+| S9 TeamAlternation | 63,767 | 62,486 | 56,171 | +7% / −3% | +19% / +8% |
+| S10 MixedLoad | 36,939 | 30,138 | 26,661 | +11% / +34% | +27% / +50% |
+| S11 RandomEntityAccess | 12,909 | 9,391 | 9,475 | +35% / +39% | +34% / +38% |
+| S12 FollowTheLeader | 11,413 | 13,280 | 9,059 | −18% / −10% | +25% / +27% |
+| S13 FragmentedQueries | 30,687 | 29,245 | 25,469 | +6% / +4% | +22% / +19% |
 
-**读数**：和 10-10 那轮比，同版本 Friflo 自己也在动（S7 -16%，S14/S15 约翻倍，S6 +28%），所以跨轮只看同轮内的比值。MiniArch 绝对值涨得比 Friflo 漂移多的是有结构切换或随机访问的场景：S3 +28%、S4 +27%、S7 +23%、S12 +23%、S11 +20%、S8 +16%。直接 `World.Add/Remove` 走 `MoveEntity` → `CopyRowAcrossEdge`，12-01/12-02 的迁移拷贝优化可能是原因之一；没有做 A/B，而且 10-10 到现在还隔着 8.0.0 的全部改动，不能归因。S16 的 MiniArch 倾斜负载只比自己的 S14 慢约 5%。
+S14–S16 原始两轮值（仅供追溯，不作比值结论）：
 
-**GC / 分配**：S1–S13 三库都是 `0/0/0`、0 B。S14 MiniArch 测量窗分配 1128 B、S15 64 B（10 秒窗口内的总量，来源未查；10-10 修复后那轮 S14 是 0 B），Friflo 0；Arch 在 S14/S15/S16 各约 34 次 gen0、1.7 GB。
+| 场景 | 轮次 | MiniArch | Friflo | Arch |
+|---|---|---:|---:|---:|
+| S14 ParallelBulletHell | 1 / 2 | 40,627 / 40,108 | 22,096 / 13,994 | 33,289 / 32,332 |
+| S15 SeqBeatPar（MiniArch 顺序 vs 他方并行） | 1 / 2 | 7,647 / 8,768 | 21,729 / 31,784 | 27,798 / 31,708 |
+| S16 ParallelSkew（只有 MiniArch 行为倾斜负载） | 1 / 2 | 33,429 / 16,221 | 856 / 2,435 | 32,008 / 33,025 |
+
+- 分配：S1–S13 三库两轮 GC 均为 0/0/0、分配 0 B。S14–S16 的 Arch 每轮 23–30 次 gen0、约 1.2–1.5 GB；MiniArch S14 为 0 B，S15 为 0–64 B，S16 为 64–128 B（测量窗口内的总量）；Friflo 为 0 B。
+- 环境：AMD Ryzen 7 5700X3D（8C/16T），.NET SDK 8.0.428，Release，默认参数（每库每场景预热 10 s、测量 10 s，MiniArch → Friflo → Arch 顺序）。MiniArch main `fd41789`，Friflo 3.6.0，Arch 2.1.0。第 1 轮约 03:45–04:01，第 2 轮约 04:19–04:43（本地时间）。第 2 轮 CPU logger（`artifacts/perf-20261206/load-r2.log`）显示其他进程合计通常 <5%，并行段 FGS 占满核心时其他进程约 3%；第 1 轮没有 logger 数据，无法确认当时负载。原始输出：`artifacts/perf-20261206/friflo-scenarios.log`、`friflo-scenarios-r2.log`（gitignored，本地保留）。
+- 2026-12-02 单轮（main `9b45a74`）的原表已删除，可从本页 2026-12-06 之前的 git 历史取回。其中 S3 +44%、S7 +47%、S11 +43%、S8 +11% 的幅度与本轮两轮不一致，不再引用。
 
 ### 并行零分配修复后的 S14（2026-10-10，历史）
 
@@ -152,14 +158,14 @@ MiniArch 全程堆内存 delta <4KB，零 GC；Arch 在 5.12M ops 时堆内存�
 - S1–S13 用来观察各自负载下的当前实现，不以单轮近似值宣称全面领先或显著差异。
 - S14 三库计算式与 100K 实体规模一致，但分区不同：MiniArch 的 `Query.ForEachChunkParallel` 自 2026-11-30 起总是按行粒度 `ceil(R/ProcessorCount)` 切分非空视图（此前是 chunk 少于 CPU 时才切实体子区间；上文 2026-10-10 数据测的是旧路由）；Friflo 使用 `ParallelJobRunner`；Arch harness 对预收集的 `Chunk[]` 做 `Parallel.For`。这是当前策略对比，不是相同调度器/分区的实验。
 - S15 明确是 MiniArch 顺序版本对 Friflo/Arch 并行版本，单独列示；不能将该差距表述为同策略内核速度差距。
-- S16-ParallelSkew（2026-11-30 新增）只有 MiniArch 行是倾斜负载（100K 行在一个原型 + 64 个匹配的空原型）；Friflo/Arch 行复用未倾斜的 S14，仅作参照，**不得做跨库比较**。它只用于 MiniArch 自身按行分区的前后对比（约 4×，见 `kb-changelog.md` §2026-11-30）。
+- S16-ParallelSkew（2026-11-30 新增）只有 MiniArch 行是倾斜负载（100K 行在一个原型 + 64 个匹配的空原型）；Friflo/Arch 行复用未倾斜的 S14，仅作参照，**不得做跨库比较**。它只用于 MiniArch 自身按行分区的前后对比（11-30 单轮约 4×，见 `kb-changelog.md` §2026-11-30；2026-12-06 两轮 MiniArch S16 为 33,429 与 16,221，未复现该量级，见上节）。
 - 独立只读核对未见 S13 漏查询、S10 少新增/少销毁等明确跳工作证据；这不等于完整跨库结果等价证明。发现差距后先做专项或分段测量，再解释原因。
 
 ## 认知模型
 
 - 计时循环累计的 checksum 随迭代次数变化，不能直接比较跨库相等性；它不是功能正确性 oracle。
 - `GC Gen0/1/2` 是收集次数，不是分配字节数。尤其不能把 `0/0/0` 转写成“零分配”；新 `Allocated B` 列才是整个测量窗口的全进程分配差值。
-- 场景名是负载标签；不同场景一轮的工作量不同，不能相加吞吐量生成“总分”，也不与 Hero 的 rounds/s 混比。
+- 场景名是负载标签；不同场景一轮的工作量不同，不能相加吞吐量生成“总分”，也不与 Hero 的 rounds/s 混比。单轮 FGS 数字不是稳定值：同一台机器上两轮之间单元格可差 20–50%，引用前两轮都要看。
 
 ## 入口
 

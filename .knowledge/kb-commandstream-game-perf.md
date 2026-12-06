@@ -2,7 +2,7 @@
 title: CommandStream Game Steady-State Perf
 module: CommandBufferGame.Perf
 description: Independent MiniArch CommandStream vs Friflo command-buffer + reused-world steady game benchmark (three scenarios)
-updated: 2026-12-02
+updated: 2026-12-06
 ---
 # CommandStream Game Steady-State Perf
 
@@ -67,20 +67,22 @@ updated: 2026-12-02
 - 容易误判的地方：
   - Debug 运行的结果无意义，必须使用 `-c Release`。
   - heap delta 受包内部缓存和运行时行为影响，要结合 GC counts 与长时间趋势看。
-  - HeroLight 的 MiniArch 分配（约 15 次 gen0/10 s，heap Δ 在 24 KB～41 MB 之间跳）来自测试代码每 tick 现场 `new QueryDescription().With<T>()`：每次 `With` 分配一个 `Type[]`。不是 CommandStream 分配；SteadyCombat / ParticleStorm 两方都是 0 GC。
+  - HeroLight 的 MiniArch 分配（13–15 次 gen0/10 s，heap Δ 在 12～44 MB 之间跳，2026-12-06 五轮）来自测试代码每 tick 现场 `new QueryDescription().With<T>()`：每次 `With` 分配一个 `Type[]`。不是 CommandStream 分配；SteadyCombat / ParticleStorm 两方都是 0 GC。
 - 改这里时要特别小心：
   - 改 spawn/destroy 数量时，三方都必须同步改。
   - 改 query 条件时，确保 actor query 不误扫 projectile，projectile query 不误扫 actor。
 
-## 最新读数（2026-12-02）
+## 最新读数（2026-12-06）
 
-- 结论：当前 main（`7eab8f5`）三个场景都领先 Friflo：SteadyCombat +32%，ParticleStorm 约 1.96×，HeroLight +65%。相对 12-01 之前的 main（`d2cb715`，即 8.0.0），ParticleStorm +48%，HeroLight +16%，SteadyCombat +11%。
-- 环境：AMD Ryzen 7 5700X3D，Release，`--warmup 3 --measure 10`；Friflo 3.6.0。旧 main 与新 main 交替跑（新 3 轮、旧 2 轮取均值），Friflo 5 次读数波动 ±2%，机器安静。
+- 结论：当前 main（`fd41789`）三个场景 5 轮都领先 Friflo：SteadyCombat 均值 +30%，ParticleStorm 均值约 2.05×，HeroLight 均值 +68%。两库 5 轮区间在三个场景都互不重叠。
+- 环境：AMD Ryzen 7 5700X3D，.NET SDK 8.0.428 / 运行时 8.0.34，Release，`--warmup 3 --measure 10`，Friflo 3.6.0。每轮命令 `dotnet run -c Release --no-build --project tools/perf/CommandBufferGame.Perf -- --warmup 3 --measure 10`，同一进程内 MiniArch 与 Friflo 各跑一次。运行期间机器上有 Antigravity、Gemini、claude 等后台进程，未关闭；原始日志在本地 `artifacts/perf-20261206/cbg-{1..5}.log`（gitignored）。
+- 单轮波动：MiniArch SteadyCombat 极差 19%，Friflo HeroLight 26%。所以只看均值与区间，不看单轮。
 
-| 场景 | 新 main ticks/s | 旧 main（d2cb715） | Friflo | 新 vs Friflo | 新 vs 旧 |
-|---|---|---|---|---|---|
-| SteadyCombat（20K 角色 + 8K 弹幕） | 5,196 | 4,685 | 3,929 | +32% | +11% |
-| ParticleStorm（4K/帧 创建销毁） | 3,516 | 2,378 | 1,798 | +96% | +48% |
-| HeroLight（1K 角色，两次 Submit/帧） | 596,424 | 513,915 | 362,205 | +65% | +16% |
+| 场景 | 新 main ticks/s（5 轮均值） | 5 轮区间 | Friflo（5 轮均值） | 新 vs Friflo |
+|---|---|---|---|---|
+| SteadyCombat（20K 角色 + 8K 弹幕） | 4,668 | 4,155–5,049 | 3,600 | +30% |
+| ParticleStorm（4K/帧 创建销毁） | 3,385 | 3,121–3,487 | 1,650 | +105% |
+| HeroLight（1K 角色，两次 Submit/帧） | 519,486 | 489,019–571,679 | 309,441 | +68% |
 
-- `docs/comparison.md` §1 已同步为这组数字；之前那张表（+7% / -1% / +0.4%）是另一台机器（i5-1135G7）上更早代码的数字。
+- 与 2026-12-02 那轮（`7eab8f5`，5,196 / 3,516 / 596,424 vs Friflo 3,929 / 1,798 / 362,205）相比，两方绝对值都下降约 4–15%；本轮没有做 A/B，不把这个变化归因于代码。
+- 同场景的 GC：SteadyCombat / ParticleStorm 两方都是 0/0/0；HeroLight 的 MiniArch 为 13–15 次 gen0/10 s，Friflo 为 86–112 次 gen0/10 s。

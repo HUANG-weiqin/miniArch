@@ -71,7 +71,7 @@ readonly record struct Velocity(float X, float Y);
 
 ## Performance
 
-Cross-ECS measurements (MiniArch vs Friflo vs Arch, 15 game scenarios) are recorded with their harness, date, library versions and environment in [kb-ecs-comparison](.knowledge/kb-ecs-comparison.md). Each library leads in some scenarios; MiniArch is not ahead across the board, and its clearest weaknesses there are cross-entity lookup (S12) and archetype switching (S8). [Benchmark overview →](docs/comparison.md)
+Cross-ECS measurements (MiniArch vs Friflo vs Arch, 15 game scenarios) are recorded with their harness, date, library versions and environment in [kb-ecs-comparison](.knowledge/kb-ecs-comparison.md). Each library leads in some scenarios; MiniArch is not ahead across the board, and its one weakness that holds across two 2026-12-06 rounds is cross-entity lookup (S12); archetype switching (S8) is at parity. [Benchmark overview →](docs/comparison.md)
 
 ---
 
@@ -82,7 +82,7 @@ Cross-ECS measurements (MiniArch vs Friflo vs Arch, 15 game scenarios) are recor
 | Lockstep multiplayer game | ✅ Native FrameDelta + Replay |
 | State sync + rollback | ✅ CaptureState/RestoreState + World.Clone |
 | Zero-GC steady-state | ✅ 0/0/0 collections |
-| Archetype-switch-heavy or cross-entity-lookup workloads | ⚠️ Friflo ahead in S8 / S12 ([measurements](.knowledge/kb-ecs-comparison.md)) |
+| Cross-entity-lookup workloads | ⚠️ Friflo ahead in S12 ([measurements](.knowledge/kb-ecs-comparison.md)); archetype switching (S8) at parity |
 | Debugging state divergence | ✅ WorldDiff, WorldDigest, WorldValidator |
 
 ---
