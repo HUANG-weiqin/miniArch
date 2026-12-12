@@ -1,14 +1,15 @@
 ---
 title: Snapshot Persistence
 module: MiniArch.Core Snapshot
-description: WorldSnapshot v5 字段级 canonical 持久化（canonical 只含非空原型）、双 checksum 观察边界，以及 Clone/CaptureState 的职责分工
-updated: 2026-12-05
+description: Checkpoint v1 保行序追帧、WorldSnapshot v5 字段级 canonical 持久化（canonical 只含非空原型）、双 checksum 观察边界，以及 Clone/CaptureState 的职责分工
+updated: 2026-12-12
 ---
 # Snapshot Persistence
 
 ## 这个模块是干什么的
 
 - `WorldSnapshot.Save/Load`：把完整 `World` 状态编码成可跨进程传输的 v5 字节流，并严格重建。
+- `WorldSnapshot.SaveCheckpoint/LoadCheckpoint`：让新副本按物理行序恢复并追帧。
 - `World.Clone()`：创建独立的内存副本，不经过持久化格式。
 - `World.CaptureState/RestoreState`：为高频原地回滚保存绑定源 World 的 opaque lease。
 - `Checksum()` / `CanonicalChecksum()`：分别观察回滚/lockstep 投影和完整 v5 持久化状态；两者都忽略空原型。`World.Checksum()` / `World.CanonicalChecksum()` 是**唯一**公开入口（2026-11-30 起 `WorldSnapshot.ComputeChecksum/ComputeCanonicalChecksum` 改为 internal）。
@@ -18,27 +19,36 @@ updated: 2026-12-05
 
 核心入口：
 
-- `src/MiniArch/Core/WorldSnapshot.cs`：v5 writer/loader、字段计划、两个 checksum 的 internal 实现（公开入口在 `World`）。
+- `src/MiniArch/Core/WorldSnapshot.cs`：v5 与 checkpoint v1 共用的 writer/loader、字段计划、两个 checksum 的 internal 实现（公开入口在 `World`）。
 - `src/MiniArch/Core/ComponentLayout.cs`：组件类型反射走查（字段枚举、`DynamicMethod` 字段偏移、托管/Auto 检测），持久化 plan、存储准入与 schema import 共用。
 - `src/MiniArch/Core/WorldClone.cs`：内存克隆。
 - `src/MiniArch/Core/World.cs`：slot version、location、free-list 与 reserved-count 重建桥接。
 - `src/MiniArch/Core/Archetype.Storage.cs`：提供单个 component cell 的只读/可写 byte span；持久化层不会整列 raw copy。
 
-### 三套状态复制机制
+### 四套状态复制机制
 
 | 机制 | 产物 | 跨进程 | 主要用途 |
 |---|---|---|---|
-| `WorldSnapshot.Save/Load` | v5 canonical 字节流 / 新 `World` | ✅ | 存档、状态同步、replay checkpoint |
+| `WorldSnapshot.Save/Load` | v5 canonical 字节流 / 新 `World` | ✅ | 规范存档、所有端一起重载 |
+| `WorldSnapshot.SaveCheckpoint/LoadCheckpoint` | checkpoint v1 字节流 / 新 `World` | ✅ | 单端恢复，其他端不重载 |
 | `World.Clone()` | 新的独立 `World` | ❌ | 分支模拟、长生命周期内存副本 |
 | `CaptureState/RestoreState` | 绑定源 World 与 generation 的 value lease | ❌ | 高频原地 rollback |
 
-三者的状态边界不同，不能互换：`Clone` 每次创建新 World；`WorldStateSnapshot` 包含内部数组并绑定来源；只有 `WorldSnapshot` 是持久化协议。
+四者的状态边界不同，不能互换：`Clone` 每次创建新 World；`WorldStateSnapshot` 包含内部数组并绑定来源；只有 `WorldSnapshot` 是持久化协议。
+
+## 追帧检查点 v1（2026-12-12）
+
+`SaveCore` / `LoadCore` 复用 v5 的 schema、字段编码、slot version、原型签名顺序、ordered free list、CRC32 与先验证后构造流程。差别：
+
+- 起始 LE32 为 `0x4D414350`、版本 1，两种 reader 互拒。`BuildCanonicalLayout(sortRows: false)` 不生成行排序索引；每个非空原型按物理顺序写 ID 与各列，读端验证 ID 范围和全局唯一而不要求递增。v5 仍要求严格递增。
+- 只用于已完成帧：`SaveCheckpoint` 在写流前拒绝 outstanding real-ID reservation；`LoadCheckpoint` 拒绝空原型以及没有归入活行或 free-list 的槽。空世界合法。两套 reader 都复制到 EOF，必须在传输层先限长；CRC 不是身份认证。
+- checkpoint 不是 canonical 字节域，不能直接拿 payload SHA-256 当 `CanonicalChecksum`。为何需要它、外部状态/注册顺序、双校验与接管流程见 `kb-lockstep-playbook.md`、`docs/api.md` 的 Catching up a replica。回归：`LockstepCheckpointTests`、BulletLockstep Slice 10。
 
 ## v5 canonical 持久化
 
 ### 唯一字节域
 
-定义 `P(World)` 为 `WriteCanonicalWorld(world, sink)` 输出：
+定义 `P(World)` 为 `WriteSnapshot(ref sink, world, checkpoint: false)` 输出：
 
 ```text
 P(World) = magic:LE32 + version(5):LE32 + canonical payload
@@ -119,6 +129,18 @@ shapeLength    + canonical schema-shape bytes
 
 Load 解析 identity 后为本地 `Type` 构建同一个 plan，并要求 identity 与 shape byte-equal。字段增删、字段名或类型变化、nested nominal shape 变化、fixed/inline 长度变化都会拒绝。单纯 padding、offset、pack 或 declaration order 变化不会改变 shape。
 
+### 16 KiB 输出缓冲（2026-12-12）
+
+`BufferedSink<TInner>` 在字段编码后合并小写入，**不改 v5、排序和校验范围**。每次调用独占 `OutputBuffer` 池租数组，正常结束显式冲出尾块再取 hash 或写 CRC；异常只归还，不重试。超大写入冲出前缀后直通。覆盖两种 Save 与两种 checksum，不改诊断 `WorldDigest`。下表为 `a81e3bb` → 本轮，单位 µs/次：
+
+| 单原型 10k 实体 | Checksum | CanonicalChecksum | Save 到复用 MemoryStream |
+|---|---:|---:|---:|
+| ID 顺序 | 1893 → 549 | 2108 → 784 | 969 → 669 |
+| 打乱后销毁一半再补满 | 1894 → 531 | 2585 → 1180 | 1408 → 1072 |
+
+- 本机 .NET SDK 8.0.428，Release，affinity `0x5500`；两个组件各两个 int，打乱 seed 42。A/B/B/A/A/B 独立进程，预热 22 轮，轮换量 9 轮 × 5 次，取各组 3 个进程中位数的中位数。单独用计数流看 Save 写调用 60021 → 16；计时用普通 MemoryStream，不能按调用数推算加速比。两组世界 Save 全文件 SHA-256、两种 checksum 均逐项一致。
+- 仍有分配（如 v5 排序索引），不代表零 GC。`V5FormatSentinelTests` 钉住绝对值；`SnapshotWriteBufferingTests` 覆盖脏缓冲、精确边界 ±8 B、独立 SHA/CRC、写流抛错与嵌套 Save。
+
 ### 严格 Load 与往返不变量
 
 `Load` 只接受 version 5；v3、v4 和未知版本都抛 `InvalidDataException`。处理顺序：
@@ -186,6 +208,18 @@ ring[4].Dispose();
 ```
 
 `WorldStateSnapshot` 不包含 `CommandStream` pending batch、typed stores、placeholder sequence。
+
+### 大世界回滚取舍（2026-12-12）
+
+保留 packed 全量快照，不加 COW 或写屏障。`RollbackState.Perf -- --scale` 本机 Release，峰值 50 万槽，8 份冷窗口；耗时只看量级：
+
+| 场景 | Capture / Capture+Restore µs | 窗口保留 MiB | 活列变化页占比 |
+|---|---:|---:|---:|
+| 全员移动 | 822 / 1702 | 167.85 | 28.6% |
+| 0.1% Health 写 + 2 删 2 建 | 1081 / 2004 | 167.85 | 9.3% |
+| 回落到 1 万存活并移动 | 244 / 566 | 78.13 | 28.6% |
+
+逐 chunk 逐列按 4 KiB 分页，统计内容不同的页覆盖的活字节，不含 slot/free-list；不等于实际写入次数或可得加速。稀疏写仍改变 Health 列约 64% 页；可写 Span 取得时无法知道真正写了哪些页。高水位时每份估计 9.77 MiB，记录与 free-list 约 9.50 MiB，列级 COW 对此无效。共享槽表也需要覆盖每条结构写路径及租约生命周期，未实测净收益前不引入。
 
 ### 公开合同：Capture 的 reservation 边界与 Restore 的命令时间线
 

@@ -2,7 +2,7 @@
 title: 代码审阅发现
 module: Meta
 description: 审阅前必读的当前风险、已修复真 bug 回归索引与已排除非 bug 猜想；只保留结论和验证入口
-updated: 2026-12-05
+updated: 2026-12-12
 ---
 # 代码审阅发现
 
@@ -46,7 +46,7 @@ updated: 2026-12-05
 
 - **位置**：`World.EntityLifecycle.cs` 的 Replay/ReplayCore 路径。
 - **边界**：`FrameDelta.Validate()` 能在 Replay 前拒绝结构损坏的 wire，但不能证明 target World 与 delta 历史兼容；reservation 首步不兼容（含把 real-id delta Replay 回其 producer）现已在 allocator mutation 前失败，但若 Replay 在后续操作中发生 target-world 契约错误或灾难性异常，已执行操作仍不会自动回滚。2026-11-30 起 Replay 在目标 cell 内解析 Entity 字段，不可解析的嵌入 placeholder 在组件写入之后才抛——同属这条边界，`Validate()` 会预先拒绝。
-- **当前策略**：不可信 wire 先 Validate；peer 从共同 snapshot/frame 0 沿完整历史 replay；需要强事务的调用方在外层使用 World snapshot/checkpoint。
+- **当前策略**：不可信 wire 先 Validate；peer 从共同检查点/frame 0 沿完整历史 replay；需要强事务的调用方在外层使用 World snapshot/checkpoint。
 - **不做**：本轮不引入通用 dry-run shadow World 或 rollback journal。
 
 CommandStream 的占位符/布局守卫（FieldKinds 探测 + flag 扫描器）修复了 lockstep 分叉路径（P0#1/P0#2），`Validate()` 覆盖仍保留的组件存在性等语义违规；nested Entity 现在由完整递归 offsets 合同支持，零校验 Submit 的存在性违规仍在 apply 期抛（部分应用），且不把 Submit 或 Replay 提升为灾难性异常下的通用事务。
@@ -454,6 +454,7 @@ B7-B16 属于旧 `ChangeQuery` / `Track().Capture().Previous()` / shared tracker
 
 | 位置 | 猜想 | 结论 | 验证 |
 |---|---|---|---|
+| v5 `Save/Load` → `Destroy(query)` → placeholder `Replay` | 单端读档后相同命令可能分配不同 ID，是否违反 v5 或 Replay 合同 | 非 bug：v5 规范化行序，单端 Load 与未重载端没有相同物理历史；`Destroy(query)` 按物理行回收，分歧在 Replay 前就已产生。单端恢复改用 `SaveCheckpoint/LoadCheckpoint`，见 `LockstepCheckpointTests` | 2026-12-12 Release 四实体反例及双端 Load 对照见 `kb-lockstep-playbook.md`“单端读档与继续模拟” |
 | `RestoreState` 保留 capture 后创建的空 archetype | query 会把空壳当活数据 | 非 bug。archetype append-only，QueryCache 可见但 entity count 为 0；canonical Save/Checksum 自 2026-09-28 起不观察空 archetype，所以残留空壳不改变 canonical 字节 | restore/query tests + `CanonicalChecksum_returns_to_capture_value_after_new_archetype_is_rolled_back` |
 | canonical `Save` 丢弃空 archetype / 旧 v5 payload 重存不保留原字节 | 往返丢失可观察的 World 结构，违反 `Save(Load(Save)) == Save(world)` | 非 bug。canonical 内容的定义是活实体 + 存储形状（initial archetype capacity（原称 chunk capacity）、slot table、固定为 0 的关系计数、free list）；空原型不承载活数据。旧**无层级** payload 仍可 Load，重存得到规范化字节（单向可读）；非零关系计数明确拒绝；`Save(Load(Save(x))) == Save(Load(x))` 仍成立；query 顺序由签名决定，与空原型无关 | `Save_load_omits_empty_archetypes_without_changing_query_order`、`Legacy_v5_payload_with_empty_archetype_loads_and_resaves_canonically`、`Snapshot_with_only_empty_archetypes_round_trips_without_schemas_or_archetypes`、`Legacy_v5_payload_with_live_and_empty_archetypes_preserves_live_data`、`Save_ignores_unsupported_component_shape_used_only_by_empty_archetype` |
 | `RestoreState` 不清每 World Create 缓存 | 缓存会指向快照后新增、回退后被清空的原型 | 非 bug。`RestoreState` 清零再恢复实体数，原型对象仍在 `_archetypes`；Load/Clone 在新 World 初始化，不再对用过的 World 清空原型 | `RestoreCreateArchetypeCacheTests`（零分配 + 退回后复用同一原型）及 `BUG_snapshot_slot_initialization_rejects_reused_world_without_losing_archetypes` |

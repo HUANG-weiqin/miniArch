@@ -2,7 +2,7 @@
 title: Knowledge Base Changelog
 module: Meta
 description: Chronological log of significant changes to the miniArch knowledge base and architecture
-updated: 2026-12-06
+updated: 2026-12-12
 ---
 # Knowledge Base Changelog
 
@@ -33,6 +33,12 @@ updated: 2026-12-06
 ## 坑点
 
 - 旧条目里的符号、测试数和性能数字是当时的快照，可能已改名、删除或被后来的测量推翻；引用前先到模块页或代码里确认。
+
+## 2026-12-12 单端恢复、输出缓冲与帧成本测量（基于 `a81e3bb`）
+
+- 四实体反例说明 v5 规范化行序与未读档端可能不一致。新增 `WorldSnapshot.SaveCheckpoint/LoadCheckpoint` 独立检查点 v1，保留物理行和 ID 回收顺序；BulletLockstep Slice 10 在旧局推进后追 16 帧，双 checksum 对齐再接管。见 `kb-lockstep-playbook.md`、`kb-bullet-lockstep-demo.md`。
+- 两种 Save 与两种 checksum 合并小写入，v5 哨兵和旧哈希不变。实测与不引入增量回滚的依据见 `kb-snapshot-persistence.md`。新增 `LockstepFrame.Perf`、`RollbackState.Perf --scale` 和单库 `--leader-projection`；不改跨库基准、不加通用缓存 API，见 `kb-perf-harnesses.md`、`kb-ecs-comparison.md`。
+- 验证：Release / Debug 构建零警告，全量测试 1087+2 / 1100+2（Release 首轮仅已知 route 2 测得 136 B，整套重跑通过）；Hero Movement 2730.7、Attack 1714.9 rounds/s，内存 OK；回滚分配门、seed 111 单 host 2 万帧与 4 host 1 万帧、两项 determinism、BulletLockstep 2–10 通过。
 
 ## 2026-12-06 跨库性能对比刷新（分支 `refactor/hot-path-cleanup`，未提交）
 

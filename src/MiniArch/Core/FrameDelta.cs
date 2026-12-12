@@ -235,8 +235,8 @@ public sealed class FrameDelta
     /// (free list, version counters) is compatible — a delta that passes
     /// <c>Validate()</c> may still cause <see cref="CommandStream.Replay(FrameDelta, bool)"/>
     /// to throw due to allocator mismatch. Use <see cref="FrameDelta"/> replay
-    /// from frame 0, or bootstrap peer states with <see cref="WorldSnapshot.Load"/>
-    /// before incremental replay.
+    /// from frame 0, or bootstrap a replica with <see cref="WorldSnapshot.LoadCheckpoint"/>
+    /// and replay all intervening frames, including deterministic systems.
     /// </remarks>
     /// <exception cref="InvalidOperationException">The delta is structurally invalid.</exception>
     public void Validate()

@@ -151,7 +151,7 @@ foreach (var chunk in query.GetChunks())
 
 - **确定性 Entity ID** — 顺序分配 + LIFO 回收 + Replay 时 ID 分配器一致性校验
 - **1000 帧模糊测试** — 已验证跨 World 回放一致性
-- **WorldSnapshot** — 完整二进制存档，支持存档、断线重连、状态同步
+- **WorldSnapshot** — v5 规范化存档；[独立的锁步检查点](api.md#catching-up-a-replica)保留物理行序，供重连副本加载和追帧。传输、输入历史与玩家管理由应用负责
 
 ---
 

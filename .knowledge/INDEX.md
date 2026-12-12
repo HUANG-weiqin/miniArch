@@ -2,7 +2,7 @@
 title: Knowledge Index
 module: KnowledgeIndex
 description: .knowledge 知识库导航、模块地图与必读入口
-updated: 2026-12-05
+updated: 2026-12-12
 ---
 
 # Knowledge Index
@@ -22,7 +22,7 @@ updated: 2026-12-05
 | MiniArch.Core Query | `kb-query-invalidation.md`、`kb-parallel-query.md` |
 | 声明式查询层价值验证（非语言实现） | `kb-query-language-value.md`（QueryPlan.ValueLab 正反例 + GodBrave 实际查询、既有规则 IR 与编译摊销；区分优化层价值与 SQL 文本必要性） |
 | MiniArch.Core ChangeTracking | `kb-change-tracking.md`（World.Watch pull-event 模型：唯一值 watch `ChangeWatch<TComponent,TValue,THandler>` + TransitionWatch，Snapshot+Diff，共用 EntityVersionSet；为什么不是 push event） |
-| MiniArch.Core Snapshot | `kb-snapshot-persistence.md`（v5 canonical wire + V5FormatSentinelTests 字节哨兵、严格 Load、双 checksum（仅 `World.Checksum`/`CanonicalChecksum` 入口；AQN 含程序集版本，发版即改 checksum）、版本单源 free-list 与 Capture/Restore 时间线） |
+| MiniArch.Core Snapshot | `kb-snapshot-persistence.md`（保行序 Checkpoint v1 / v5 canonical wire + V5FormatSentinelTests 字节哨兵、严格 Load、双 checksum（仅 `World.Checksum`/`CanonicalChecksum` 入口；AQN 含程序集版本，发版即改 checksum）、版本单源 free-list 与 Capture/Restore 时间线） |
 | 已移除的内置层级 / 迁移 | `kb-hierarchy-runtime.md`（扁平实体、旧层级存档和 opcode 的明确拒绝边界） |
 | MiniArch.Diagnostics（诊断工具） | `kb-ecs-diagnostics.md`（WorldDiff、WorldValidator、EntityDump、WorldDigest） |
 | MiniArch（用户 API 分层） | `kb-component-bucket-index-mvp-report.md`（ComponentBucketQuery MVP 最终报告——确定性 per-key scan、调用者提供 span 模式、零 core 入侵、正确性模型与性能矩阵）、`kb-frame-read-models.md`（Frame Read Models ValueLab / **FrameLookup&lt;TKey&gt; 已发布**：compact CSR 最小形态可用；逐 row DirectForEach、chunk-run、LinkedRow、DenseInt、EntityArray 均 No-Go；hot bucket/entity-only 禁用区间）、`kb-managed-entity-sidecar-evaluation.md`（Entity -> managed object sidecar 价值验证 No-Go：打败 dictionary 但未优于 competent dense user，serialization 不进 v1） |
@@ -36,12 +36,13 @@ updated: 2026-12-05
 | **内存安全硬化** | **`kb-memory-safety-hardening.md`**（2026-07-12 抗 OOM/栈溢出/算术溢出防御——M1-M9 硬化测试证明，**数据库场景必读**） |
 | **确定性证明（选型必读）** | **`kb-determinism-proof.md`**（10 维确定性审计；v5 字段级 canonical checksum 跨进程/注册顺序稳定；含应用层边界） |
 | GameTickSim.Perf（场景基准） | `kb-gameticksim-scenarios.md` |
-| FrifloGameScenarios.Perf（15 场景跨 ECS 对比 + S16-ParallelSkew 并行分区倾斜，仅 MiniArch） | `kb-ecs-comparison.md`、`kb-perf-harnesses.md` |
+| FrifloGameScenarios.Perf（15 场景跨 ECS 对比 + `--leader-projection` 目标复用率 + S16-ParallelSkew 并行分区倾斜，仅 MiniArch） | `kb-ecs-comparison.md`、`kb-perf-harnesses.md` |
 | CommandBufferGame.Perf（CommandStream 真实游戏稳态压测；项目名沿用历史 `CommandBuffer`） | `kb-commandstream-game-perf.md` |
-| RollbackState.Perf（CaptureState/RestoreState 耗时 + 稳态分配门） | `kb-snapshot-persistence.md`、`kb-perf-harnesses.md` |
+| LockstepFrame.Perf（单端完整帧分段、多 host 与 8/16 帧回滚） | `kb-perf-harnesses.md` |
+| RollbackState.Perf（CaptureState/RestoreState 耗时 + 稳态分配门 + `--scale` 大世界） | `kb-snapshot-persistence.md`、`kb-perf-harnesses.md` |
 | WatchApi.Perf（Watch API 专项吞吐/分配） | `kb-change-tracking.md`、`kb-perf-harnesses.md` |
 | 其余 tools/perf（DestroyMany、S10Simd、ComponentBucketIndex、CommandStream.Profile、三个 ValueLab；已删 harness 的替代工具） | `kb-perf-harnesses.md` |
-| samples/BulletLockstep.Demo（多 host 弹幕游戏集成测试） | `kb-bullet-lockstep-demo.md`（8 个 slice（2-9）：placeholder lockstep / archetype 迁移 / 显式 Boss 场景清理 / chunked / 持久化 / 回滚；不是全部公共能力的穷尽证明） |
+| samples/BulletLockstep.Demo（多 host 弹幕游戏集成测试） | `kb-bullet-lockstep-demo.md`（9 个 slice（2-10）：placeholder lockstep / archetype 迁移 / 显式 Boss 场景清理 / chunked / 持久化 / 回滚 / 重连追帧；不是全部公共能力的穷尽证明） |
 
 ## 快速入口
 
@@ -69,7 +70,7 @@ updated: 2026-12-05
 - **设计决策总纲** → `kb-design-rationale.md`
 
 **帧同步 / 网络**：
-- **端到端帧同步指南** → `kb-lockstep-playbook.md`
+- **端到端帧同步指南、单端断线重连与追帧** → `kb-lockstep-playbook.md`
 - **多 host lockstep 收敛验证** → `kb-lockstep-soak.md`
 - **CommandStream** → `kb-command-stream.md`
 - **Deferred Create 多 host 设计** → `kb-deferred-create-design.md`

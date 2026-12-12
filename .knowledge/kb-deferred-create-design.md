@@ -2,7 +2,7 @@
 title: Deferred Create — Multi-Host Lockstep Design
 module: MiniArch.Core CommandStream
 description: CommandStream 构造参数 deferredEntities 固定 Create/Clone 走 placeholder（多 host lockstep）还是 immediate real id（单机/权威服务器）。Snapshot 按该模式输出 placeholder delta 或 real-id delta（权威服务器用 real-id stream 的 SnapshotInto + Submit）。
-updated: 2026-11-30
+updated: 2026-12-12
 ---
 
 # Deferred Create — Multi-Host Lockstep Design
@@ -43,7 +43,7 @@ updated: 2026-11-30
 ### 场景 C：权威服务器 + 镜像客户端
 
 - 服务器用 real-id stream（`new CommandStream(world)`）：每帧 `SnapshotInto(delta)` 得到 **real-id delta**，再 `Submit()` 应用到本地 World，delta 转发给镜像客户端（2026-11-30 前用 `SubmitAndSnapshotAsync` 在后台线程生成 delta，该 API 已删除，见 `kb-command-stream.md`）
-- 客户端必须从 frame 0 完整重放以保持 id allocator 同步
+- 客户端必须从相同初态或保留物理行序的 `LoadCheckpoint` 起完整重放，以保持 id allocator 同步（见 `kb-lockstep-playbook.md`）
 - 服务器**不能**把自己的 real-id delta Replay 回自己的 World（它仍持有这些 reservation，2026-11-30 起在任何 mutation 前被拒绝）；自身状态用 `Submit` 推进
 
 ## 已完成

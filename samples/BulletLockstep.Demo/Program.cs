@@ -17,12 +17,13 @@ return slice switch
     7 => RunSlice7(hostCount, frameCount),
     8 => RunSlice8(hostCount, frameCount),
     9 => RunSlice9(hostCount, frameCount),
+    10 => RunSlice10(hostCount, frameCount),
     _ => BadSlice(slice),
 };
 
 static int BadSlice(int slice)
 {
-    Console.Error.WriteLine($"Unknown slice: {slice}. Supported: 2-9.");
+    Console.Error.WriteLine($"Unknown slice: {slice}. Supported: 2-10.");
     return 2;
 }
 
@@ -372,7 +373,7 @@ static int RunSlice9(int hostCount, int frameCount)
         else
         {
             for (var i = 0; i < window; i++)
-                sim.ReplayAndTickSystemsOnHost(0, savedDeltas[i], warm + i);
+                sim.ReplayAndTickSystemsOnHost(sim.Hosts[0], savedDeltas[i], warm + i);
 
             var replayedChecksum = sim.Hosts[0].Checksum();
             var ok = BytesEqual(replayedChecksum, authorityChecksum);
@@ -494,7 +495,7 @@ static int RunSlice3(int hostCount, int frameCount)
     //         same state as the authority (the hosts that never rolled back).
     for (var i = 0; i < RollbackWindow; i++)
     {
-        sim.ReplayAndTickSystemsOnHost(0, savedDeltas[i], CheckpointFrame + i);
+        sim.ReplayAndTickSystemsOnHost(sim.Hosts[0], savedDeltas[i], CheckpointFrame + i);
     }
     var replayedChecksum = sim.Hosts[0].Checksum();
     if (!BytesEqual(replayedChecksum, authorityChecksum))
@@ -533,6 +534,75 @@ static int RunSlice3(int hostCount, int frameCount)
         Console.WriteLine($"  host {hh.HostId}: {hh.World.EntityCount} alive, checksum " +
                           $"{Convert.ToHexString(hh.Checksum())[..8]}");
     }
+    return 0;
+}
+
+// Slice 10: a new replica catches up while the live peers keep simulating.
+// The session retains its player count and input history. The replica takes
+// over an existing host slot only after matching the uninterrupted authority.
+static int RunSlice10(int hostCount, int frameCount)
+{
+    const int nextFrame = 100;
+    const int backlog = 16;
+    if (hostCount < 2 || frameCount <= nextFrame + backlog)
+    {
+        Console.Error.WriteLine($"Slice 10 requires >= 2 hosts and > {nextFrame + backlog} frames.");
+        return 2;
+    }
+
+    var sim = new LockstepSimulator(hostCount) { SpawnPlayers = true, SpawnBoss = true };
+    int mismatch = RunLockstep(sim, nextFrame);
+    if (mismatch >= 0) return ReportFail(sim, mismatch);
+    var authority = sim.Hosts[1].World;
+    using var checkpoint = new MemoryStream();
+    WorldSnapshot.SaveCheckpoint(checkpoint, authority);
+
+    // The transport supplies the next frame number and a gap-free sequence
+    // of frames, each with deltas in host order. Copy the reused tick buffer.
+    var history = new byte[backlog][][];
+    for (var i = 0; i < backlog; i++)
+    {
+        if (!sim.Tick(nextFrame + i, out var deltas)) return ReportFail(sim, nextFrame + i);
+        history[i] = Array.ConvertAll(deltas, d => d.AsSpan().ToArray());
+    }
+
+    // All hosts in this demo already share the same component registration.
+    checkpoint.Position = 0;
+    using var candidate = WorldSnapshot.LoadCheckpoint(checkpoint);
+    var joining = new LockstepHost(0, candidate);
+    var decoded = new FrameDelta[hostCount];
+    for (var h = 0; h < hostCount; h++) decoded[h] = new FrameDelta();
+    for (var i = 0; i < history.Length; i++)
+    {
+        for (var h = 0; h < hostCount; h++)
+        {
+            decoded[h].Deserialize(history[i][h]);
+            decoded[h].Validate();
+        }
+        sim.ReplayAndTickSystemsOnHost(joining, decoded, nextFrame + i);
+    }
+
+    if (!BytesEqual(candidate.Checksum(), authority.Checksum()) ||
+        !BytesEqual(candidate.CanonicalChecksum(), authority.CanonicalChecksum()))
+    {
+        Console.Error.WriteLine("FAIL: checkpoint catch-up diverged; keeping the live host.");
+        return 1;
+    }
+
+    var old = sim.Hosts[0].World;
+    sim.ReplaceHostWorld(0, candidate);
+    old.Dispose();
+    for (var f = nextFrame + backlog; f < frameCount; f++)
+    {
+        if (!sim.Tick(f)) return ReportFail(sim, f);
+        if (!BytesEqual(candidate.Checksum(), authority.Checksum()))
+        {
+            Console.Error.WriteLine($"FAIL: physical row projection diverged at frame {f}.");
+            return 1;
+        }
+    }
+    Console.WriteLine($"PASS: {hostCount} hosts, checkpoint {checkpoint.Length} bytes, " +
+                      $"{backlog} frames caught up, both checksums matched through F{frameCount - 1}.");
     return 0;
 }
 

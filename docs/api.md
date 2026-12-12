@@ -381,6 +381,21 @@ or `EntitySlot.Value` safe to reuse across the rollback. A `Snapshot()` → `Cle
 |---|---|
 | `Save(Stream, World)` | Write a canonical version-5 snapshot followed by CRC32 |
 | `Load(Stream)` | Strictly validate a v5 snapshot and return a new `World` |
+| `SaveCheckpoint(Stream, World)` | Write a lockstep checkpoint at a completed frame boundary, preserving physical row order and ID recycling order |
+| `LoadCheckpoint(Stream)` | Validate a lockstep checkpoint and return a new `World` for catch-up; rejects canonical archives |
+
+### Catching up a replica
+
+`Save` sorts each archetype by ID. This is desirable for persistence, but an uninterrupted peer may have a different physical row order. Even with equal `CanonicalChecksum()` values, the next `Destroy(query)` can then recycle IDs in a different order. Use the **checkpoint pair** when other peers keep running. Checkpoint v1 has its own magic and CRC32, shares the v5 field codec and writes rows in physical order. Neither reader accepts the other format.
+
+1. Finish recording, consuming and simulating frame N on the source. Save the checkpoint and retain the complete ordered frame history starting at N+1. Outstanding real-ID reservations are rejected; other pending commands are not captured.
+2. Use compatible builds and register component types in identical order **before loading**. `FrameDelta` uses process-local component IDs. Supply a bounded stream containing exactly one checkpoint: both readers copy to EOF. Apply transport size limits before loading.
+3. Load into a fresh candidate, rebind queries and streams, and restore external state (frame, RNG, inputs, player roster). For each subsequent frame, validate received deltas, replay in host order and run the same systems. A checkpoint does not contain external state, command buffers, caches or raw padding.
+4. Check **both** `Checksum()` (physical rows) and `CanonicalChecksum()` (including the ordered free list) against the authority at the same frame before switching. Discard a failed candidate; Replay is not transactional.
+
+See [BulletLockstep slice 10](../samples/BulletLockstep.Demo/Program.cs) for a running example. This is replica catch-up, not a transport, player admission or schema migration protocol.
+
+### Canonical archives
 
 `World.Checksum()` and `World.CanonicalChecksum()` are the checksum entry points.
 

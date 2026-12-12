@@ -2,7 +2,7 @@
 title: 确定性证明 — Lockstep ECS 库级确定性验证
 module: DeterminismProof
 description: miniArch 确定性保证的 10 维证明矩阵、实证数据与边界；含字段级 canonical checksum（只观察非空原型）和注册顺序边界
-updated: 2026-11-30
+updated: 2026-12-12
 ---
 
 # 确定性证明 — Lockstep ECS 库级确定性验证
@@ -143,7 +143,7 @@ updated: 2026-11-30
 #### 7. CanonicalChecksum 确定性
 
 **机制**：
-- `CanonicalChecksum = SHA256(P(World))`；`P(World)` 与 `WorldSnapshot.Save` 使用完全相同的 `WriteCanonicalWorld` traversal，仅不包含 Save 的 CRC trailer。
+- `CanonicalChecksum = SHA256(P(World))`；`P(World)` 与 `WorldSnapshot.Save` 使用完全相同的 `WriteSnapshot(checkpoint: false)` traversal，仅不包含 Save 的 CRC trailer。
 - schema 以精确 `AssemblyQualifiedName` ordinal 排序；archetype 顺序（2026-11-30 起）直接取 `World.Archetypes` 中的非空原型——它由 `World.PublishArchetypeSnapshot` 按排序后的类型身份序列插入，与 schema-index signature 字典序相同，所以删掉了 WorldSnapshot 自己的再排序，字节不变（V5 格式哨兵钉住）。不读取 `ComponentType.Value`。**耦合**：改 World 原型比较器即改 v5 字节与 Checksum，见 `kb-snapshot-persistence.md`。
 - 每个 archetype 内 entity id 严格升序，component values 跟随同一 row permutation；关系计数固定为 0；free list 保持 allocator stack 顺序。
 - component 不再喂 raw memory。缓存的字段计划按 field name ordinal 展开 nested unmanaged structs、fixed buffers 与 inline arrays，primitive 固定宽度 little-endian，bool 规范化为 0/1，完全忽略 CLR padding/offset/pack。
@@ -157,10 +157,10 @@ updated: 2026-11-30
 - `tests/MiniArch.Tests/PropertyBased/ReplayConvergencePropertyTests.cs`
 
 **代码位置**：
-- `src/MiniArch/Core/WorldSnapshot.cs`（internal `ComputeCanonicalChecksum` / `WriteCanonicalWorld` / component plan；公开入口是 `World.CanonicalChecksum()`）
+- `src/MiniArch/Core/WorldSnapshot.cs`（internal `ComputeCanonicalChecksum` / `WriteSnapshot` / component plan；公开入口是 `World.CanonicalChecksum()`）
 - `tests/MiniArch.Tests/Persistence/V5FormatSentinelTests.cs`（固定 Save 字节、`CanonicalChecksum`、`Checksum` 的金标准）
 
-`Checksum()` 是另一个有意保留的 rollback/lockstep 投影：它排除 initial archetype capacity、empty archetypes 和 free list，且保留 component physical-row order。两者都是可用的 rollback parity 工具（canonical 自 2026-09-28 起也不再因空原型而分歧）；区别只在于观察边界，不要把它们当成同一个 hash 互换。
+`Checksum()` 是另一个有意保留的 rollback/lockstep 投影：它排除 initial archetype capacity、empty archetypes 和 free list，且保留 component physical-row order。两者都是可用的 rollback parity 工具（canonical 自 2026-09-28 起也不再因空原型而分歧）；区别只在于观察边界，不要把它们当成同一个 hash 互换。单端恢复要保留物理行序和 free-list，使用 `LoadCheckpoint` 而非 v5 `Load`，再做双校验，见 `kb-lockstep-playbook.md`。
 
 #### 8. Soak 实证
 

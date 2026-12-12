@@ -624,7 +624,7 @@ for (var i = 0; i < 3; i++)
 readonly record struct Position(float X, float Y);
 ```
 
-> **Key constraint:** Mirror clients must replay the same delta sequence from frame 0 (empty world) to keep ID allocators in sync. The replay system enforces this — if a replay tries to allocate an ID that the local allocator has already passed, it throws.
+> **Key constraint:** Replay every frame from the same starting state (here, an empty world). To join an uninterrupted match, start from a [row-preserving checkpoint](api.md#catching-up-a-replica) instead and replay every subsequent frame. A mismatched allocator can cause Replay to throw.
 
 ---
 
@@ -1201,6 +1201,72 @@ readonly record struct Health(int Value);
 ```
 
 If an application models a group, it owns selection and cleanup; MiniArch does not infer membership from ordinary `Entity` references.
+
+---
+
+## 28. Reading Few Targets From Many Entities (Per-Frame Projection)
+
+When many entities read the same few other entities every frame (followers → leaders, units → targets), copy the targets once into a reused array, then index that array in the chunk loop. It replaces one `GetRef` entity lookup per follower with one `Get` per target.
+
+```csharp
+using MiniArch;
+
+var world = new World();
+var leaders = new Entity[100];
+for (var i = 0; i < leaders.Length; i++)
+    leaders[i] = world.Create(new Position(i * 10, i * 10), new Velocity(1, 1));
+for (var i = 0; i < 20_000; i++)
+    world.Create(new Position(i, i), new LeaderIndex(i % leaders.Length)); // dense index into `leaders`
+
+var movers = world.Query(new QueryDescription().With<Position>().With<Velocity>());
+var followers = world.Query(new QueryDescription().With<Position>().With<LeaderIndex>());
+var leaderPos = new Position[leaders.Length]; // allocate once, reuse every frame
+
+for (var frame = 0; frame < 3; frame++)
+{
+    // 1. Update targets first (any structural change must be finished before the projection).
+    foreach (var chunk in movers.GetChunks())
+    {
+        var pos = chunk.GetSpan<Position>();
+        var vel = chunk.GetSpan<Velocity>();
+        for (var i = 0; i < pos.Length; i++)
+            pos[i] = new Position(pos[i].X + vel[i].X, pos[i].Y + vel[i].Y);
+    }
+
+    // 2. Rebuild the projection EVERY frame: O(targets), no allocation.
+    for (var k = 0; k < leaders.Length; k++)
+        leaderPos[k] = world.Get<Position>(leaders[k]);
+
+    // 3. Read the projection in the chunk loop: array index instead of entity lookup.
+    long sum = 0;
+    foreach (var chunk in followers.GetChunks())
+    {
+        var pos = chunk.GetSpan<Position>();
+        var idx = chunk.GetSpan<LeaderIndex>();
+        for (var i = 0; i < pos.Length; i++)
+        {
+            var lp = leaderPos[idx[i].Value];
+            sum += (long)(pos[i].X + lp.X);
+        }
+    }
+    Console.WriteLine($"frame {frame}: {sum}");
+}
+
+readonly record struct Position(float X, float Y);
+readonly record struct Velocity(float X, float Y);
+readonly record struct LeaderIndex(int Value);
+```
+
+> **When it can pay off**
+> - It trades one entity lookup per follower for one `Get` per target plus an array read. The more followers share a target, the more the rebuild is amortized.
+> - With about one follower per target the rebuild is not amortized. In-order access can get slower than plain `GetRef`; random order may or may not gain. Keep `GetRef` unless you measure a win.
+> - The result depends on your target count, reuse, access order and downstream work. Measure your own distribution before adopting it.
+>
+> **Rules**
+> - The projection is a copy. Rebuild it after every write to the projected component and before the read loop, and never keep it across frames.
+> - Project only what the loop reads (here `Position`), not whole entities.
+> - Use it for a small, dense target set indexed by an int you already own. Not for a one-off lookup. `Get` throws for a dead entity, as `GetRef` does.
+> - Experiment: `dotnet run -c Release --project tools/perf/FrifloGameScenarios.Perf -- --leader-projection` (add `--smoke` for a short run). It compares sequential, shuffled and skewed assignments at several reuse levels, and checks the projection against the `GetRef` path for the first few updated frames of each configuration.
 
 ---
 

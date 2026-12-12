@@ -2,7 +2,7 @@
 title: 设计决策总纲 — 为什么是这样而不是那样
 module: Meta
 description: 集中解释 miniArch 每个子系统的设计选择、被拒绝的替代方案及其原因，以及常见"优化提案"为什么是误判。新人必读，读完这个再碰代码。
-updated: 2026-12-02
+updated: 2026-12-12
 ---
 # 设计决策总纲
 
@@ -408,7 +408,7 @@ HeroComing.Perf 真实场景也验证过：把同一机制试套到 `CollisionSy
 | ✅ 已实施：`CaptureState` 只拷活行（flat 与 chunked 统一为一种 packed backup） | `RollbackState.Perf` 改前→改后 capture µs：steady 100k 168→88；flat 原型峰值 60k 后 1k 活 86→30；chunked 原型峰值 400k 后 1k 活 1311→191。steady 1k 不变（1.1） | 死行不可观察；与 canonical 字节无关 |
 | ✅ 已实施：`RestoreState` 去掉 `RecalculateReservedCount()`，直接置 0 | 与上行合计 capture+restore：steady 100k 310→176 µs；chunked 峰值场景 1847→418 µs | 见 `kb-code-review-findings.md` 非 bug 表 |
 | ✅ 已实施（wave 2，`3111d75`）：删除 chunked 平坦实体缓存（`_cachedFlatEntities` + generation + 锁），实体枚举改按 chunk | 删除前 probe：1M 实体 chunked 原型每帧 1 次 Create+Destroy 后 `foreach (var e in query)`：1582 µs vs 静态 939 µs；按 chunk 遍历稳定约 430 µs。这组数字来自 scratch probe（不在仓库内）；改后 A/B 见 `kb-changelog.md` wave 2/3 条目：S1 纯迭代持平、S13 +9%、稀疏 Destroy 快约 6 倍且 0 B | 段顺序 = 缓存拼接顺序，Query 顺序契约不变；同时删掉一份派生状态与并行发布锁 |
-| Checksum/CanonicalChecksum/Save 外包缓冲 sink（每 16 KB 调一次 `AppendData`/`Write`） | 10K 实体：CanonicalChecksum 3.8 → 1.35 ms，Checksum 3.3 → 0.95 ms；三种输出 SHA256 逐字节一致 | 不碰 `BuildCanonicalLayout` |
+| ✅ 已实施：Checksum/CanonicalChecksum/Save 调用期独占 16 KiB 缓冲 sink | 10k 顺序 ID：Checksum 1893 → 549 µs，CanonicalChecksum 2108 → 784 µs，Save 969 → 669 µs，v5 与校验值不变 | `kb-snapshot-persistence.md`（另有保行序的 checkpoint v1，不改变 v5） |
 | ✅ 已实施（2026-12-01）：`FrameDelta.Validate` 复用集合（`[ThreadStatic]` 租借 4 个 `HashSet<Entity>`，Create 去重 ≤32 组件用 `stackalloc`）+ Add/Set/Remove 内联热路径 + 按 id 的组件大小数组 | 改前：8 op 每次 1.8 KB，512 op 每次约 91 KB；10k Set 帧 482 µs、2k Create×4 帧 508 µs（每次约 958 KB）、10k Add/Remove 帧 392 µs。改后 87 / 168 / 97 µs，稳态 0 B（`Validate_does_not_allocate_in_steady_state`） | 无回调、不重入；超过 16k 条目的集合不缓存；错误消息不变 |
 | ✅ 已实施（2026-12-02）：`Validate` 的 4 个 `HashSet<Entity>` 合成一张 `Dictionary<Entity, byte>` 状态表（生命周期 2 位 + Destroyed 标志），Add/Set 热路径用局部状态标志并对连续相同 (type, size) 只查一次 | 10k Set 帧 Validate 86 → 58 µs，setmix 104 → 67，2k Create×6 214 → 166，Create×2 136 → 96；稳态 0 B。细节见 `kb-command-stream.md`“第三轮” | 报错先后与消息不变；Created ⊂ Terminal 的重复表示删除 |
 | ✅ 已实施（2026-12-01）：`FrameDelta` 解码器重写（局部 `pos`、≤4 字节 varint 展开快路径、按值收 `pos` 的静态慢路径、异常移出热路径、扫描移出 `try`） | `Deserialize` 10k Set / 2k Create / 10k Add/Remove 帧 142→40、92→26、129→37 µs；Replay 耗时降 16–44%。细节与 JIT 坑点见 `kb-command-stream.md` 2026-12-01 段 | wire 格式不变，畸形输入抛同类异常、同样消息（byte oracle 4800 帧 0 差异） |

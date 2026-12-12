@@ -12,7 +12,7 @@ using System.Text;
 namespace MiniArch.Core;
 
 /// <summary>
-/// Persists world state to and from a canonical, versioned byte stream.
+/// Persists world state as canonical archives or row-preserving lockstep checkpoints.
 /// </summary>
 /// <remarks>
 /// This format is intended for persistence and cross-process transfer. For
@@ -22,6 +22,8 @@ public static class WorldSnapshot
 {
     private const int Magic = 0x4D415243;
     private const int FormatVersion = 5;
+    private const int CheckpointMagic = 0x4D414350;
+    private const int CheckpointVersion = 1;
     private const int MaxReasonableSlots = 256 * 1024 * 1024;
     private const int MaxReasonableSchemas = 65_536;
     private const int MaxReasonableArchetypes = 262_144;
@@ -35,7 +37,20 @@ public static class WorldSnapshot
     /// <summary>
     /// Writes a version-5 canonical world snapshot followed by its CRC32 trailer.
     /// </summary>
-    public static void Save(Stream stream, World world)
+    public static void Save(Stream stream, World world) => SaveCore(stream, world, checkpoint: false);
+
+    /// <summary>
+    /// Writes a lockstep checkpoint at a completed frame boundary. Unlike <see cref="Save"/>,
+    /// this preserves physical row order for query iteration and subsequent ID recycling.
+    /// </summary>
+    /// <remarks>
+    /// Finish all commands first. Outstanding real-ID reservations are rejected; other
+    /// pending commands, the frame number and application state are not captured.
+    /// Read with <see cref="LoadCheckpoint"/>, not <see cref="Load"/>.
+    /// </remarks>
+    public static void SaveCheckpoint(Stream stream, World world) => SaveCore(stream, world, checkpoint: true);
+
+    private static void SaveCore(Stream stream, World world, bool checkpoint)
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(world);
@@ -43,9 +58,14 @@ public static class WorldSnapshot
         if (!stream.CanWrite)
             throw new ArgumentException("Snapshot stream must be writable.", nameof(stream));
 
+        if (checkpoint && world.ReservedCount != 0)
+            throw new InvalidOperationException("Cannot checkpoint while entity ids are reserved. Submit or Clear first.");
+
         var crc = new Crc32();
-        var sink = new StreamCrcSink(stream, crc);
-        WriteCanonicalWorld(ref sink, world);
+        using var buffer = new OutputBuffer();
+        var sink = new BufferedSink<StreamCrcSink>(new(stream, crc), buffer.Bytes);
+        WriteSnapshot(ref sink, world, checkpoint);
+        sink.Flush(); // Include the tail before reading the CRC.
 
         Span<byte> trailer = stackalloc byte[sizeof(uint)];
         BinaryPrimitives.WriteUInt32LittleEndian(trailer, crc.GetCurrentHashAsUInt32());
@@ -55,7 +75,20 @@ public static class WorldSnapshot
     /// <summary>
     /// Reads a version-5 canonical world snapshot.
     /// </summary>
-    public static World Load(Stream stream)
+    public static World Load(Stream stream) => LoadCore(stream, checkpoint: false);
+
+    /// <summary>
+    /// Reads a row-preserving checkpoint into a new world. Supply a bounded stream
+    /// containing exactly one checkpoint. A v5 archive is not a checkpoint.
+    /// </summary>
+    /// <remarks>
+    /// Before loading, establish the same component registrations as the sender for
+    /// FrameDelta replay. Rebind streams and queries and replay all intervening frames
+    /// in order, including application systems and inputs outside the world.
+    /// </remarks>
+    public static World LoadCheckpoint(Stream stream) => LoadCore(stream, checkpoint: true);
+
+    private static World LoadCore(Stream stream, bool checkpoint)
     {
         ArgumentNullException.ThrowIfNull(stream);
         if (!stream.CanRead)
@@ -65,16 +98,19 @@ public static class WorldSnapshot
         stream.CopyTo(copy);
         var length = checked((int)copy.Length);
         if (length < 12)
-            throw new InvalidDataException("WorldSnapshot is truncated before the v5 header and CRC32 trailer.");
+            throw new InvalidDataException(checkpoint
+                ? "Checkpoint is truncated before the header and CRC32 trailer."
+                : "WorldSnapshot is truncated before the v5 header and CRC32 trailer.");
 
         var bytes = new ReadOnlySpan<byte>(copy.GetBuffer(), 0, length);
         var magic = BinaryPrimitives.ReadInt32LittleEndian(bytes);
-        if (magic != Magic)
+        if (magic != (checkpoint ? CheckpointMagic : Magic))
             throw new InvalidDataException("Snapshot magic header does not match MiniArch snapshot format.");
 
         var version = BinaryPrimitives.ReadInt32LittleEndian(bytes[sizeof(int)..]);
-        if (version != FormatVersion)
-            throw new InvalidDataException($"Unsupported snapshot format version {version}; only version {FormatVersion} is accepted.");
+        var expectedVersion = checkpoint ? CheckpointVersion : FormatVersion;
+        if (version != expectedVersion)
+            throw new InvalidDataException($"Unsupported snapshot format version {version}; only version {expectedVersion} is accepted.");
 
         var payload = bytes[..^sizeof(uint)];
         var storedCrc = BinaryPrimitives.ReadUInt32LittleEndian(bytes[^sizeof(uint)..]);
@@ -87,7 +123,7 @@ public static class WorldSnapshot
 
         try
         {
-            var validated = ValidateCanonicalSnapshot(payload);
+            var validated = ValidateSnapshot(payload, checkpoint);
             return ConstructWorld(payload, validated);
         }
         catch (OverflowException ex)
@@ -101,7 +137,8 @@ public static class WorldSnapshot
     {
         world.AssertNotDisposed();
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var sink = new HashSink(hash);
+        using var buffer = new OutputBuffer();
+        var sink = new BufferedSink<HashSink>(new(hash), buffer.Bytes);
         var archetypes = BuildChecksumArchetypes(world);
 
         WriteInt32(ref sink, world.EntitySlotCount);
@@ -135,6 +172,7 @@ public static class WorldSnapshot
         }
 
         WriteInt32(ref sink, 0); // Former hierarchy relation count, always 0; kept so Checksum() values stay unchanged.
+        sink.Flush();
         return hash.GetCurrentHash();
     }
 
@@ -143,21 +181,23 @@ public static class WorldSnapshot
     {
         world.AssertNotDisposed();
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var sink = new HashSink(hash);
-        WriteCanonicalWorld(ref sink, world);
+        using var buffer = new OutputBuffer();
+        var sink = new BufferedSink<HashSink>(new(hash), buffer.Bytes);
+        WriteSnapshot(ref sink, world, checkpoint: false);
+        sink.Flush();
         return hash.GetCurrentHash();
     }
 
-    private static void WriteCanonicalWorld<TSink>(ref TSink sink, World world)
+    private static void WriteSnapshot<TSink>(ref TSink sink, World world, bool checkpoint)
         where TSink : struct, IByteSink
     {
         // Validate persisted non-empty archetypes and order their columns and
-        // rows before Save emits its first byte. The resulting model contains
+        // rows (only for v5) before Save emits its first byte. The resulting model contains
         // metadata only, never a materialized snapshot payload.
-        var layout = BuildCanonicalLayout(world);
+        var layout = BuildCanonicalLayout(world, sortRows: !checkpoint);
 
-        WriteInt32(ref sink, Magic);
-        WriteInt32(ref sink, FormatVersion);
+        WriteInt32(ref sink, checkpoint ? CheckpointMagic : Magic);
+        WriteInt32(ref sink, checkpoint ? CheckpointVersion : FormatVersion);
         WriteInt32(ref sink, world.InitialArchetypeCapacity);
         WriteInt32(ref sink, world.EntitySlotCount);
         WriteInt32(ref sink, layout.Schemas.Length);
@@ -175,7 +215,7 @@ public static class WorldSnapshot
         }
 
         for (var index = 0; index < layout.Archetypes.Length; index++)
-            WriteCanonicalArchetype(ref sink, layout.Archetypes[index]);
+            WriteSnapshotArchetype(ref sink, layout.Archetypes[index]);
 
         var freeList = world.FreeList;
         WriteInt32(ref sink, freeList.Length);
@@ -183,25 +223,27 @@ public static class WorldSnapshot
             WriteInt32(ref sink, freeList[index]);
     }
 
-    private static void WriteCanonicalArchetype<TSink>(ref TSink sink, CanonicalArchetype entry)
+    private static void WriteSnapshotArchetype<TSink>(ref TSink sink, CanonicalArchetype entry)
         where TSink : struct, IByteSink
     {
         WriteInt32(ref sink, entry.Columns.Length);
         for (var index = 0; index < entry.Columns.Length; index++)
             WriteInt32(ref sink, entry.Columns[index].Schema.SchemaIndex);
 
-        WriteInt32(ref sink, entry.SortedRows.Length);
-        for (var index = 0; index < entry.SortedRows.Length; index++)
-            WriteInt32(ref sink, entry.Archetype.GetEntity(entry.SortedRows[index]).Id);
+        var count = entry.Archetype.EntityCount;
+        var rows = entry.SortedRows;
+        WriteInt32(ref sink, count);
+        for (var index = 0; index < count; index++)
+            WriteInt32(ref sink, entry.Archetype.GetEntity(rows?[index] ?? index).Id);
 
         for (var column = 0; column < entry.Columns.Length; column++)
         {
             var component = entry.Columns[column];
-            for (var row = 0; row < entry.SortedRows.Length; row++)
+            for (var row = 0; row < count; row++)
             {
                 component.Schema.Plan.WriteValue(
                     ref sink,
-                    entry.Archetype.GetComponentBytes(component.RuntimeColumnIndex, entry.SortedRows[row]));
+                    entry.Archetype.GetComponentBytes(component.RuntimeColumnIndex, rows?[row] ?? row));
             }
         }
     }
@@ -213,7 +255,7 @@ public static class WorldSnapshot
     /// same identities, so that order is also the canonical signature order
     /// Load validates. The v5 format sentinel test pins the resulting bytes.
     /// </remarks>
-    private static CanonicalLayout BuildCanonicalLayout(World world)
+    private static CanonicalLayout BuildCanonicalLayout(World world, bool sortRows)
     {
         var archetypes = world.Archetypes;
         var types = new HashSet<Type>();
@@ -266,10 +308,14 @@ public static class WorldSnapshot
                 columns[runtimeColumn] = new CanonicalColumn(schemaByType[componentTypes[runtimeColumn]], runtimeColumn);
             Array.Sort(columns, static (left, right) => left.Schema.SchemaIndex.CompareTo(right.Schema.SchemaIndex));
 
-            var rows = new int[archetype.EntityCount];
-            for (var row = 0; row < rows.Length; row++)
-                rows[row] = row;
-            Array.Sort(rows, (left, right) => archetype.GetEntity(left).Id.CompareTo(archetype.GetEntity(right).Id));
+            int[]? rows = null; // Checkpoints serialize the physical sequence directly.
+            if (sortRows)
+            {
+                rows = new int[archetype.EntityCount];
+                for (var row = 0; row < rows.Length; row++)
+                    rows[row] = row;
+                Array.Sort(rows, (left, right) => archetype.GetEntity(left).Id.CompareTo(archetype.GetEntity(right).Id));
+            }
             canonicalArchetypes[canonicalIndex++] = new CanonicalArchetype(archetype, columns, rows);
         }
 
@@ -300,12 +346,12 @@ public static class WorldSnapshot
             }
             Array.Sort(columns, static (left, right) =>
                 StringComparer.Ordinal.Compare(left.Schema.Plan.Identity, right.Schema.Plan.Identity));
-            result.Add(new CanonicalArchetype(archetype, columns, Array.Empty<int>()));
+            result.Add(new CanonicalArchetype(archetype, columns, null));
         }
         return result;
     }
 
-    private static ValidatedSnapshot ValidateCanonicalSnapshot(ReadOnlySpan<byte> payload)
+    private static ValidatedSnapshot ValidateSnapshot(ReadOnlySpan<byte> payload, bool checkpoint)
     {
         var reader = new SnapshotReader(payload);
         reader.Skip(2 * sizeof(int), "snapshot header");
@@ -361,6 +407,7 @@ public static class WorldSnapshot
         }
 
         var liveSlots = new bool[slotCount];
+        var liveCount = 0;
         var usedSchemas = new bool[schemaCount];
         int[]? previousSignature = null;
         for (var archetypeIndex = 0; archetypeIndex < archetypeCount; archetypeIndex++)
@@ -374,19 +421,22 @@ public static class WorldSnapshot
             if (rowCount < 0 || rowCount > slotCount)
                 throw new InvalidDataException($"Snapshot archetype entity count ({rowCount}) is out of range [0, {slotCount}].");
 
+            if (checkpoint && rowCount == 0)
+                throw new InvalidDataException("A checkpoint cannot contain empty archetypes.");
             var previousEntityId = -1;
             for (var row = 0; row < rowCount; row++)
             {
                 var entityId = reader.ReadInt32("entity id");
                 if ((uint)entityId >= (uint)slotCount)
                     throw new InvalidDataException($"Entity id {entityId} is out of range [0, {slotCount}) in snapshot.");
-                if (entityId <= previousEntityId)
+                if (!checkpoint && entityId <= previousEntityId)
                     throw new InvalidDataException("Snapshot archetype entity ids must be strictly increasing.");
                 if (liveSlots[entityId])
                     throw new InvalidDataException($"Duplicate live entity id {entityId} in snapshot.");
                 liveSlots[entityId] = true;
                 previousEntityId = entityId;
             }
+            liveCount += rowCount;
 
             for (var column = 0; column < signature.Length; column++)
             {
@@ -405,7 +455,9 @@ public static class WorldSnapshot
                 throw new InvalidDataException($"Snapshot schema index {index} is not used by any archetype.");
         }
 
-        ValidateFreeList(ref reader, slotCount, liveSlots);
+        var freeCount = ValidateFreeList(ref reader, slotCount, liveSlots);
+        if (checkpoint && liveCount + freeCount != slotCount)
+            throw new InvalidDataException("Checkpoint contains reserved entity slots.");
         if (reader.Remaining != 0)
             throw new InvalidDataException($"WorldSnapshot has {reader.Remaining} unexpected trailing byte(s).");
 
@@ -468,7 +520,7 @@ public static class WorldSnapshot
         return left.Length.CompareTo(right.Length);
     }
 
-    private static void ValidateFreeList(
+    private static int ValidateFreeList(
         ref SnapshotReader reader,
         int slotCount,
         bool[] liveSlots)
@@ -488,6 +540,7 @@ public static class WorldSnapshot
                 throw new InvalidDataException($"Free-list entity id {id} is also present as a live entity in snapshot.");
             seen[id] = true;
         }
+        return count;
     }
 
     private static World ConstructWorld(ReadOnlySpan<byte> payload, ValidatedSnapshot validated)
@@ -1020,6 +1073,42 @@ public static class WorldSnapshot
         public void Write(ReadOnlySpan<byte> bytes) => hash.AppendData(bytes);
     }
 
+    // A stream write may invoke another Save. Keep each rental local to its call,
+    // and return it without retrying a failed write on disposal.
+    private readonly struct OutputBuffer() : IDisposable
+    {
+        public readonly byte[] Bytes = ArrayPool<byte>.Shared.Rent(16 * 1024);
+        public void Dispose() => ArrayPool<byte>.Shared.Return(Bytes);
+    }
+
+    private struct BufferedSink<TInner>(TInner inner, byte[] buffer) : IByteSink
+        where TInner : struct, IByteSink
+    {
+        private int _count;
+
+        public void Write(ReadOnlySpan<byte> bytes)
+        {
+            if (bytes.Length > buffer.Length - _count)
+            {
+                Flush();
+                if (bytes.Length >= buffer.Length)
+                {
+                    inner.Write(bytes);
+                    return;
+                }
+            }
+            bytes.CopyTo(buffer.AsSpan(_count));
+            _count += bytes.Length;
+        }
+
+        public void Flush()
+        {
+            if (_count != 0)
+                inner.Write(buffer.AsSpan(0, _count));
+            _count = 0;
+        }
+    }
+
     /// <summary>
     /// The logical value of one component type as WorldSnapshot encodes it:
     /// CLR padding ignored, any non-zero bool equal to 1, little-endian.
@@ -1305,7 +1394,7 @@ public static class WorldSnapshot
     }
 
     private sealed record CanonicalColumn(SchemaEntry Schema, int RuntimeColumnIndex);
-    private sealed record CanonicalArchetype(Archetype Archetype, CanonicalColumn[] Columns, int[] SortedRows);
+    private sealed record CanonicalArchetype(Archetype Archetype, CanonicalColumn[] Columns, int[]? SortedRows);
     private sealed record CanonicalLayout(SchemaEntry[] Schemas, CanonicalArchetype[] Archetypes);
     private sealed record ValidatedSnapshot(int InitialArchetypeCapacity, int SlotCount, SchemaEntry[] Schemas);
     private sealed record PlanLookup(ComponentPlan? Plan, ExceptionDispatchInfo? Error);

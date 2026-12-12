@@ -7,12 +7,15 @@ using MiniArch.Core;
 // Measures World.CaptureState / RestoreState, the per-frame cost of GGPO-style
 // rollback. Times are min-of-N to damp machine noise; allocation is exact and
 // gated: every scenario must be allocation-free after warmup.
-internal static class Program
+internal static partial class Program
 {
     private const int Repetitions = 7;
 
-    private static int Main()
+    private static int Main(string[] args)
     {
+        if (args.Contains("--scale"))
+            return ScaleMode.Run(args);
+
         Console.WriteLine("RollbackState.Perf — CaptureState/RestoreState (min of {0} runs)", Repetitions);
         Console.WriteLine();
         Console.WriteLine("{0,-44} {1,8} {2,12} {3,18} {4,10}",

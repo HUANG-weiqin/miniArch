@@ -2,7 +2,7 @@
 title: Performance Harnesses Disambiguation
 module: Meta
 description: Matrix of every performance harness in miniArch — what each measures, current baselines, which one is the regression gate, and which deleted harness each surviving tool replaces
-updated: 2026-12-05
+updated: 2026-12-12
 ---
 # Performance Harnesses Disambiguation
 
@@ -23,12 +23,13 @@ updated: 2026-12-05
 | Harness | 项目路径 | 测量什么 | 单位 | 当前 baseline | 是门禁？ | KB 页 |
 |---------|---------|---------|------|--------------|---------|-------|
 | **HeroComing.Perf** | `tools/perf/HeroComing.Perf` | 30s 固定时长 movement+attack 全帧吞吐 | rounds/s | Movement 2052.7 / Attack 1246.8（截至 2026-07-06，需人工 `--update-baseline` 刷新） | ✅ **AGENTS.md §5 强制** | `kb-hero-pipeline-regression.md` |
-| **RollbackState.Perf** | `tools/perf/RollbackState.Perf` | `CaptureState` / `CaptureState+RestoreState` 每帧耗时（7 次取最小）与每帧分配；场景：steady 1k/100k、flat/chunked 原型峰值后回落、原型每帧空/非空切换、回滚 + placeholder Replay | us/frame、B/frame | 2026-11-30 改后：steady 1k 1.1/2.2；steady 100k 88/176；flat 峰值 30/51；chunked 峰值 191/418（capture / capture+restore µs）。耗时仅看趋势 | ⚠️ 分配门：任一场景稳态分配 >0 则退出码 1；耗时不设门 | `kb-snapshot-persistence.md` |
+| **LockstepFrame.Perf** | `tools/perf/LockstepFrame.Perf` | 多 host 中本地一端的 10 阶段、wire 字节与 8/16 帧回滚追帧；不是实际网络计时 | µs、B/frame | 无固定 baseline | ❌ 双校验收敛检查 | `kb-lockstep-playbook.md` |
+| **RollbackState.Perf** | `tools/perf/RollbackState.Perf` | `CaptureState` / `CaptureState+RestoreState` 每帧耗时（7 次取最小）与每帧分配；场景：steady 1k/100k、flat/chunked 原型峰值后回落、原型每帧空/非空切换、回滚 + placeholder Replay。另有 `--scale` 大世界活列变化与窗口保留（不跑分配门） | us/frame、B/frame | 2026-11-30 改后：steady 1k 1.1/2.2；steady 100k 88/176；flat 峰值 30/51；chunked 峰值 191/418（capture / capture+restore µs）。耗时仅看趋势 | ⚠️ 分配门：任一场景稳态分配 >0 则退出码 1；耗时不设门 | `kb-snapshot-persistence.md` |
 | **WatchApi.Perf** | `tools/perf/WatchApi.Perf` | Watch API 专项：ChangeWatch（恒等/投影）与 TransitionWatch 秒级吞吐、steady-state allocation、发布验证 | ops/s | 见 `kb-change-tracking.md` WatchApi.Perf 段 | ❌ API 发布/优化验证 | `kb-change-tracking.md` |
 | **CommandStream.Profile** | `tools/perf/CommandStream.Profile` | CommandStream 专剖：7 个微场景，含 existing-set-multi 与 record/submit/snapshot/clear 分阶段 | ticks/s | 无固定 baseline | ❌ CPU sampling 辅助 | `kb-command-stream.md` |
 | **CommandBufferGame.Perf** | `tools/perf/CommandBufferGame.Perf` | 稳态游戏 tick：query → record → Submit/Playback 到复用 world，MiniArch CommandStream vs Friflo vs Arch；含 query/record/apply 阶段占比、GC、heap delta | ticks/s | 见 `kb-commandstream-game-perf.md` | ❌ 竞品对比 | `kb-commandstream-game-perf.md` |
 | **GameTickSim.Perf** | `tools/perf/GameTickSim.Perf` | 场景化三方对比（MiniArch vs Arch vs DefaultEcs） | ticks/s | 见各场景 | ❌ 竞品对比 | `kb-gameticksim-scenarios.md` |
-| **FrifloGameScenarios.Perf** | `tools/perf/FrifloGameScenarios.Perf` | 15 场景跨 ECS 对比（MiniArch vs Friflo 3.x vs Arch 2.x），含子弹地狱/MMO/RPG/AI 等；另有 S16-ParallelSkew（2026-11-30 新增，仅测 MiniArch 并行分区倾斜） | ticks/s | 见各场景 | ❌ 竞品对比 | `kb-ecs-comparison.md` |
+| **FrifloGameScenarios.Perf** | `tools/perf/FrifloGameScenarios.Perf` | 15 场景跨 ECS 对比（MiniArch vs Friflo 3.x vs Arch 2.x），含子弹地狱/MMO/RPG/AI 等；另有 `--leader-projection`（单库 S12 复用率）、S16-ParallelSkew（2026-11-30 新增，仅测 MiniArch 并行分区倾斜） | ticks/s | 见各场景 | ❌ 竞品对比 | `kb-ecs-comparison.md` |
 | **S10Simd.Perf** | `tools/perf/S10Simd.Perf` | S10 MixedLoad（15K 实体，每帧 create/toggle/2 个 chunk 查询/destroy），`[Params]` 覆盖 1/4/8/16 个原型；5 个变体：MiniArch 与 Friflo 各有标量与 `Vector256` 手写 SIMD 写法，Arch 只有标量（BenchmarkDotNet） | BDN 时间/op | 无固定 baseline | ❌ 竞品对比 | `kb-ecs-comparison.md`（S10 排查段）；`docs/comparison.md` §4 引用它 |
 | **DestroyMany.Perf** | `tools/perf/DestroyMany.Perf` | `Destroy(ReadOnlySpan<Entity>)` / `Destroy(query)` vs guarded `for Destroy`，稳态吞吐 + steady-state alloc + threshold sweep + correctness verify | speedup / us/op | 2026-07-10 稳态：full dense 1.9×；query 2.3×；sweep crossover ≈30%（cascade 场景随层级退役删除；`Clear(query)` 对照随 2026-11-30 API 删除移除）。现行验收：Query 两场景 ≥1.20×；full 与 R/M ≥50% 冷 span 共用 ≥0.65× 底线（见 `kb-safety-proof.md`） | ❌ API 专项证明 | `kb-core-ecs.md` |
 | **ComponentBucketIndex.Perf** | `tools/perf/ComponentBucketIndex.Perf` | ComponentBucketQuery 与直接 scan / 手动全量建桶的 Count、Read、Write、freshness 对比 | rounds/s、B/round | 见 `kb-component-bucket-index-mvp-report.md` | ❌ API 专项证明 | `kb-component-bucket-index-mvp-report.md` |
@@ -96,6 +97,7 @@ updated: 2026-12-05
 ```
 你的任务是什么？
 ├── 架构变更后验证没退化 → HeroComing.Perf --check-baseline（唯一门禁）
+├── 多 host 整帧成本 / 回滚后追帧 → LockstepFrame.Perf（多端正确性另跑 LockstepSoak）
 ├── 改动 CaptureState/RestoreState 或回滚相关存储 → RollbackState.Perf（Hero 不覆盖回滚）
 ├── 验证 Watch API 吞吐/分配发布状态 → WatchApi.Perf
 ├── 聚焦 CommandStream 热点定位 → CommandStream.Profile + dotnet-trace
@@ -122,6 +124,11 @@ dotnet run -c Release --project tools/perf/HeroComing.Perf --update-baseline
 
 # CaptureState/RestoreState 回滚耗时 + 稳态分配门（任一场景分配 >0 则退出码 1）
 dotnet run -c Release --project tools/perf/RollbackState.Perf
+
+# 大世界、跨实体关联读取、单端帧分解（加 --smoke 可缩短后两项）
+dotnet run -c Release --project tools/perf/RollbackState.Perf -- --scale --sizes 100000,500000 --window 8
+dotnet run -c Release --project tools/perf/FrifloGameScenarios.Perf -- --leader-projection
+dotnet run -c Release --project tools/perf/LockstepFrame.Perf -- --hosts 2,4,8 --rollback 8,16
 
 # Watch API 专项吞吐/分配验证（秒级 warmup + measure）
 dotnet run -c Release --project tools/perf/WatchApi.Perf -- --entity-count 10000 --warmup-seconds 2 --duration-seconds 5

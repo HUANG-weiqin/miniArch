@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Replica catch-up:** `WorldSnapshot.SaveCheckpoint` / `LoadCheckpoint` preserve physical rows and the ordered free list for a joining peer. This is a separate format, not a change to v5. BulletLockstep slice 10 catches up from a checkpoint and checks both projections before switching replicas.
+- **Snapshot performance:** batch field writes to `Save`, `Checksum` and `CanonicalChecksum` in a call-local pooled buffer without changing the archive or checksum bytes.
+- **Measurement:** add `LockstepFrame.Perf`, a `--scale` mode for `RollbackState.Perf` and a MiniArch-only `--leader-projection` experiment in `FrifloGameScenarios.Perf`.
+
 - **Performance: faster `Submit` and `Replay` of frames that create entities.** `CommandStream.Submit` of a frame of 2,000 new entities takes 3–8% less time, and `CommandStream.Replay` of such a frame 3–8% less. `FrameDelta.Validate` takes up to 12% less on frames that mix Set, Add and Remove operations. Worlds, wire bytes, exceptions and their messages are unchanged.
 
 ## 8.1.0 (2026-12-02)

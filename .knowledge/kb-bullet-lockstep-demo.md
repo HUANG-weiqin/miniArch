@@ -1,15 +1,15 @@
 ---
 title: BulletLockstep Demo — 多 host 弹幕游戏集成测试
 module: samples.BulletLockstep.Demo
-description: 真实弹幕场景的 placeholder lockstep、archetype 迁移、chunked storage、持久化与回滚集成用法；旧层级 slice 记录仅供追溯。
-updated: 2026-11-30
+description: 真实弹幕场景的 placeholder lockstep、archetype 迁移、chunked storage、持久化、回滚与重连追帧集成用法；旧层级 slice 记录仅供追溯。
+updated: 2026-12-12
 ---
 
 # BulletLockstep Demo — 多 host 弹幕游戏集成测试
 
 ## 这个模块是干什么的
 
-- `samples/BulletLockstep.Demo/` 是 miniArch 的端到端集成测试项目；扁平实体版保留 Slice 2–9 的入口与场景，内置 hierarchy 行为已退役。Slice 5 改用唯一 `BossTag` 与五个 `WeakPointTag` 实体表示 boss encounter；这些是普通组件，不是父子关系。
+- `samples/BulletLockstep.Demo/` 是 miniArch 的端到端集成测试项目；扁平实体版包含 Slice 2–10 的入口与场景，内置 hierarchy 行为已退役。Slice 5 改用唯一 `BossTag` 与五个 `WeakPointTag` 实体表示 boss encounter；这些是普通组件，不是父子关系。
 - 下方旧 slice 编号、覆盖与性能数据只记录**迁移前**配置，不作为当前场景数或本轮通过证据。保留的 lockstep 场景仍以所有 host `CanonicalChecksum` 一致为目标。
 - 这个模块**不负责**：
   - 渲染（永远不做）
@@ -18,11 +18,11 @@ updated: 2026-11-30
 
 ## 架构
 
-### 两种 host 拓扑（当前保留 Slice 2–9）
+### 两种 host 拓扑（当前 Slice 2–10）
 
 | 拓扑 | Slice | 库能力 |
 |---|---|---|
-| **P2P placeholder lockstep** | 2-7, 9 | `new CommandStream(world, deferredEntities: true)`，每 host 独立 World + 独立 id allocator，placeholder delta 交换 |
+| **P2P placeholder lockstep** | 2-7, 9-10 | `new CommandStream(world, deferredEntities: true)`，每 host 独立 World + 独立 id allocator，placeholder delta 交换 |
 | **Authority + Mirror** | 8 | 默认 real-id 模式（`deferredEntities: false`），1 个权威 host 每帧 `SnapshotInto(复用 delta)` + `Submit()`，M 个 mirror replay real-id delta（2026-11-30 前用已删除的 async API，见 `kb-command-stream.md`） |
 
 ### 每帧时序（P2P 模式）
@@ -32,6 +32,10 @@ updated: 2026-11-30
 3. **Replay**：所有 host 按 hostId 顺序串行 replay 所有 delta（placeholder → 本地 real id 映射）
 4. **Deterministic systems**：所有 host 按相同顺序跑后处理系统（move / collision / status / boss AI 等）
 5. **Checksum**：`CanonicalChecksum` 跨 host 字节比对
+
+### Slice 10：副本追帧（不改变玩家数）
+
+`dotnet run -c Release --project samples/BulletLockstep.Demo -- 10 4 500`。四个 live host 完成 F0–99，host 1 拍 `SaveCheckpoint`。原局继续 F100–115 并深拷贝各 host 的 delta 字节。候选从 `LoadCheckpoint` 重建，逐帧 Deserialize、Validate，再调用与 Slice 3/9 共用的 `ReplayAndTickSystemsOnHost`。F115 物理与 canonical 双校验一致才替换 host 0，继续对拍到 F499。是进程内恢复验证，不模拟真实网络或动态入局。要求至少 2 hosts、117 帧。
 
 ### 关键文件入口
 
@@ -107,7 +111,7 @@ hits 按 `(bulletFiredBy, bulletSpawnFrame, playerHostId)` 排序后应用 damag
 
 ## 历史性能参考（迁移前，4 host × 1000 帧 standard 模式）
 
-下表仅列出迁移前当时已测量的 slice；旧 Slice 3（hierarchy 全链路 + CommandStream record）和 Slice 9（Phase A deterministic replay + clone）当时未单独测量。当前 Slice 2–9 保留，但表中旧 Slice 5 的 hierarchy 配置与性能数据不代表扁平版；本轮不以这些历史数字作为验收或性能声明。
+下表仅列出迁移前当时已测量的 slice；旧 Slice 3（hierarchy 全链路 + CommandStream record）和 Slice 9（Phase A deterministic replay + clone）当时未单独测量。当前已有 Slice 2–10，但表中旧 Slice 5 的 hierarchy 配置与性能数据不代表扁平版；本轮不以这些历史数字作为验收或性能声明。
 
 | Slice | 配置 | 单帧 | GC | 备注 |
 |---|---|---|---|---|---|

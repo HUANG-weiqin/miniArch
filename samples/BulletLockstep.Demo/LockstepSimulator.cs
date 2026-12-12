@@ -171,9 +171,8 @@ public sealed class LockstepSimulator
         }
     }
 
-    public void ReplayAndTickSystemsOnHost(int hostIndex, FrameDelta[] deltas, int frame)
+    public void ReplayAndTickSystemsOnHost(LockstepHost h, FrameDelta[] deltas, int frame)
     {
-        var h = _hosts[hostIndex];
         foreach (var d in deltas)
             h.Stream.Replay(d);
         RunSystems(h.World, frame);

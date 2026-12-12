@@ -57,7 +57,9 @@ class: MiniArch.Core.FrameDelta
   Field: MaxOpsPerFrame -> System.Int32 [static] = 1000000
 class: MiniArch.Core.WorldSnapshot
   Method: Load(System.IO.Stream stream) -> MiniArch.World
+  Method: LoadCheckpoint(System.IO.Stream stream) -> MiniArch.World
   Method: Save(System.IO.Stream stream, MiniArch.World world) -> System.Void
+  Method: SaveCheckpoint(System.IO.Stream stream, MiniArch.World world) -> System.Void
 struct: MiniArch.Core.WorldStateSnapshot
   Method: Dispose() -> System.Void
   Property: IsRecycled -> System.Boolean [get; ]

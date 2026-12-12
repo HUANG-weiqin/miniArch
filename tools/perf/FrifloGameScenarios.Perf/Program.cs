@@ -16,6 +16,13 @@ public static class Program
 
     public static void Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--leader-projection")
+        {
+            Console.OutputEncoding = System.Text.Encoding.UTF8;
+            LeaderProjection.Run(args.Contains("--smoke"));
+            return;
+        }
+
         if (args.Length > 0 && args[0] == "--profile")
         {
             Console.OutputEncoding = System.Text.Encoding.UTF8;

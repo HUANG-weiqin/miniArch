@@ -2,7 +2,7 @@
 title: 跨 ECS 性能对比
 module: MiniArch.Benchmarks
 description: 版本化记录 MiniArch 与 Friflo、Arch、DefaultEcs 的场景测量；区分当前结果、历史数据与可比性限制
-updated: 2026-12-06
+updated: 2026-12-12
 ---
 # 跨 ECS 性能对比
 
@@ -50,6 +50,13 @@ S14–S16 原始两轮值（仅供追溯，不作比值结论）：
 - 分配：S1–S13 三库两轮 GC 均为 0/0/0、分配 0 B。S14–S16 的 Arch 每轮 23–30 次 gen0、约 1.2–1.5 GB；MiniArch S14 为 0 B，S15 为 0–64 B，S16 为 64–128 B（测量窗口内的总量）；Friflo 为 0 B。
 - 环境：AMD Ryzen 7 5700X3D（8C/16T），.NET SDK 8.0.428，Release，默认参数（每库每场景预热 10 s、测量 10 s，MiniArch → Friflo → Arch 顺序）。MiniArch main `fd41789`，Friflo 3.6.0，Arch 2.1.0。第 1 轮约 03:45–04:01，第 2 轮约 04:19–04:43（本地时间）。第 2 轮 CPU logger（`artifacts/perf-20261206/load-r2.log`）显示其他进程合计通常 <5%，并行段 FGS 占满核心时其他进程约 3%；第 1 轮没有 logger 数据，无法确认当时负载。原始输出：`artifacts/perf-20261206/friflo-scenarios.log`、`friflo-scenarios-r2.log`（gitignored，本地保留）。
 - 2026-12-02 单轮（main `9b45a74`）的原表已删除，可从本页 2026-12-06 之前的 git 历史取回。其中 S3 +44%、S7 +47%、S11 +43%、S8 +11% 的幅度与本轮两轮不一致，不再引用。
+
+### S12 的目标复用率（2026-12-12，MiniArch 单库探针）
+
+S12 只测了每个 leader 被读 200 次的情况，不代表随机一对一读取。若位置在消费期间只读，按已有的稠密 `LeaderIdx` 每轮把所有目标 `Get<Position>` 到复用数组，比每个 follower 都 `GetRef` 更快；**顺序一对一时反而变慢**。这是应用层策略，不替换跨库基准，不支持新增通用缓存。
+
+- 仓内复测：`FrifloGameScenarios.Perf -- --leader-projection`，20k follower，Release 交错 9 轮取中位数；每帧计入投影重建、读取、leader 更新与下游遍历。15 组各校验最初 8 帧，稳态当前线程 0 B。代码示例见 `docs/examples.md` §28。
+- 100 目标时 modulo 逐个读 → 投影读 92.15 → 22.54 µs/帧（4.09×），shuffled / skewed 为 3.92× / 4.04×；20k 目标时分别 0.82× / 1.67× / 1.57×，分布和复用率都重要。有效前提：映射已知、目标都有效、消费时不交错写；若需另建索引或刷新目标，必须重新计总成本。
 
 ### 并行零分配修复后的 S14（2026-10-10，历史）
 

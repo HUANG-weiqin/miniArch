@@ -2,7 +2,7 @@
 title: Repository Overview
 module: Workspace
 description: How to navigate the repo and where to start
-updated: 2026-11-30
+updated: 2026-12-12
 ---
 # Repository Overview
 
@@ -20,7 +20,7 @@ updated: 2026-11-30
   - `src/MiniArch/`：ECS 运行时源码（Core/ + Query.cs 等顶层文件）
   - `tests/`：单元测试（`MiniArch.Tests`，只引用 `src/MiniArch`）、Hero pipeline（`HeroPipeline.Tests`）、BenchmarkDotNet 与 runner 宿主（`MiniArch.Benchmarks`）、共享 runner/场景（`SharedInfrastructure/`）
   - `tools/perf/`：独立 perf / ValueLab 项目（HeroComing.Perf 等，清单见 `kb-perf-harnesses.md`）；`tools/soak/`、`tools/lockstep-soak/`：浸泡测试
-  - `miniArch.sln`：**每个被跟踪的 csproj 都在里面**（2026-11-30 起 21 个，含 tools、soak 与 samples）；`tools/scripts/build.ps1` 在构建前比对 `git ls-files *.csproj` 与 `dotnet sln list`，缺项即失败
+  - `miniArch.sln`：**每个被跟踪的 csproj 都在里面**（2026-12-12 共 22 个，含 tools、soak 与 samples）；`tools/scripts/build.ps1` 在构建前比对 `git ls-files *.csproj` 与 `dotnet sln list`，缺项即失败
   - `tools/scripts/`：可直接执行的 build/test/verify/profiling 包装脚本
 - 数据流 / 控制流：
   - 新 agent 先读 `AGENTS.md` → `.knowledge/INDEX.md` → 最贴近任务的 `kb-*.md`
@@ -36,7 +36,7 @@ updated: 2026-11-30
 ## 快速开始（构建 / 测试）
 
 ```bash
-# 全量构建（必须 -c Release 用于性能测量；sln 覆盖全部 21 个项目）
+# 全量构建（必须 -c Release 用于性能测量；sln 覆盖全部项目）
 dotnet build miniArch.sln -c Release
 # 或带 sln 成员检查的脚本（默认 Debug）
 .\tools\scripts\build.ps1 -Configuration Release

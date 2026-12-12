@@ -2,7 +2,7 @@
 title: Test Workflow
 module: MiniArch.Tests
 description: How the MiniArch.Tests suite is organized (one file per concept, depends only on src/MiniArch), the public API sentinel and its regeneration command, solution membership, and how to run tests and benchmarks
-updated: 2026-12-05
+updated: 2026-12-12
 ---
 # Test Workflow
 
@@ -10,6 +10,7 @@ updated: 2026-12-05
 
 - `tests/MiniArch.Tests`：ECS core 的行为回归网，覆盖实体生命周期、chunk 存储、结构迁移、query、CommandStream/FrameDelta、持久化、Watch 与诊断
 - **只引用 `src/MiniArch`**（2026-11-30）：benchmark runner、跨库 parity 与 perf 场景不在这里测；它们属于 `tests/MiniArch.Benchmarks` / `tools/perf`（见 `kb-perf-harnesses.md`、`kb-throughput-workflow.md`、`kb-profiling-workflow.md`）
+- `Persistence/LockstepCheckpointTests.cs` 测物理行、回收、追帧和格式互拒；`SnapshotWriteBufferingTests.cs` 测边界、CRC/SHA、异常和重入。多 host 恢复另跑 BulletLockstep Slice 10。
 - 公共 API 冻结哨兵（`PublicApiSentinelTests`）与 v5 字节哨兵（`V5FormatSentinelTests`）
 - 这个模块不负责：性能门禁（`HeroComing.Perf`）、长周期随机验证（`kb-soak-test.md`、`kb-lockstep-soak.md`）
 
@@ -98,7 +99,7 @@ updated: 2026-12-05
 
 ### 解决方案成员与构建
 
-- `miniArch.sln` 包含**每个**被 git 跟踪的 csproj（2026-11-30 起 21 个：src、tests、`tools/perf` 下全部项目、`soak` 文件夹下的 `MiniArch.Soak` 与 `MiniArch.LockstepSoak`、samples）。`tools/scripts/build.ps1` 在构建前比对 `git ls-files *.csproj` 与 `dotnet sln list`，缺一个就失败；新增项目必须 `dotnet sln miniArch.sln add`。
+- `miniArch.sln` 包含**每个**被 git 跟踪的 csproj（2026-12-12 共 22 个：src、tests、`tools/perf` 下全部项目、`soak` 文件夹下的 `MiniArch.Soak` 与 `MiniArch.LockstepSoak`、samples）。`tools/scripts/build.ps1` 在构建前比对 `git ls-files *.csproj` 与 `dotnet sln list`，缺一个就失败；新增项目必须 `dotnet sln miniArch.sln add`。
 - 因此 `dotnet build miniArch.sln -c Release` 会编译全部 perf/soak/sample 项目（0 warning 是合同）；`dotnet test` 只运行测试项目。
 - `tools/scripts/deadcode.ps1`（无参数，不需要 ripgrep）：对每个被跟踪的 `.cs` 读一遍，剥离普通字符串与 `//` 注释后建整词出现索引；候选是 `src/` 下的类型与方法。输出三组：`UNUSED`（退出码 1）、`TEST-ONLY` internal、`NO IN-REPO CALLER` public（仅供参考）。它按名字匹配，同名成员分不开，所以干净结果不是证明——删除后的编译才是。未用的 private 成员已经是构建错误（`Directory.Build.props` 把 IDE0051/IDE0052 设为错误），脚本不再做 `/warnaserror` 重建。
 
