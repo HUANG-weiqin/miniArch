@@ -372,27 +372,6 @@ internal sealed partial class Archetype
         target = value;
     }
 
-    /// <summary>
-    /// Returns the byte offset of the component column at the given column index.
-    /// Used by callers that cache the offset outside a hot loop to avoid
-    /// per-iteration array lookups.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal int GetColumnByteOffset(int columnIndex) => _columnByteOffsets[columnIndex];
-
-    /// <summary>
-    /// Flat-storage write at a caller-cached column byte offset
-    /// (<see cref="GetColumnByteOffset"/>). Flat archetypes only.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void SetComponentAtFlat<T>(int byteOffset, int row, in T value) where T : unmanaged
-    {
-        Debug.Assert(!IsChunked, "SetComponentAtFlat requires non-chunked archetype.");
-        Unsafe.As<byte, T>(ref Unsafe.Add(
-            ref MemoryMarshal.GetArrayDataReference(_data),
-            byteOffset + row * Unsafe.SizeOf<T>())) = value;
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal T GetComponentAt<T>(int columnIndex, int row) where T : unmanaged
     {
@@ -423,6 +402,22 @@ internal sealed partial class Archetype
     {
         Debug.Assert(!IsChunked, "GetFlatColumnBase requires a flat archetype.");
         return ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_data), _columnByteOffsets[columnIndex]);
+    }
+
+    // The materialization plan has matched every type in insertion order.
+    // Resolve the chunk once per row; the source arena need not be pinned.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void WritePendingRow(int row, int[] columns, ReadOnlySpan<ComponentSlice> components, byte[] values)
+    {
+        ref var data = ref GetRowChunkData(row, out var local);
+        var offsets = _columnByteOffsets;
+        for (var i = 0; i < components.Length; i++)
+        {
+            ref readonly var component = ref components[i];
+            var size = component.Size;
+            CopySmall(ref Unsafe.Add(ref data, offsets[columns[i]] + local * size),
+                ref values[component.Offset], size);
+        }
     }
 
     internal unsafe void WriteComponentRaw(int columnIndex, int row, byte* source)

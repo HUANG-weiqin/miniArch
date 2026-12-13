@@ -1,6 +1,4 @@
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 
 namespace MiniArch.Core;
 
@@ -22,27 +20,28 @@ public sealed partial class CommandStream
     // existing entities. ResetFrame empties all of it.
 
     // Component commands on existing entities, indexed by component type id.
-    private ComponentStore?[] _stores;
+    private ComponentStore?[] _stores = [];
 
     // Destroys of existing entities, in record order.
     private Entity[] _destroyEntities = [];
     private int _destroyCount;
 
     // Pending creates: batch i is the frame's i-th Create/Clone. A batch's
-    // components form a chain through _batchComps (newest first) whose values
-    // live in _batchBuf.
+    // components occupy a contiguous range in insertion order. Values live
+    // in the byte arena; extending a range never moves the payloads.
     private int _pendingBatchCount;
     private int _cancelledBatchCount;
     private Batch[] _batches = [];
-    private BatchedComponent[] _batchComps = [];
-    private int _batchCompTotal;
+    private ComponentSlice[] _batchComps = [];
+    // High-water mark, including relocated ranges and their spare capacity.
+    private int _sliceEnd;
     private byte[] _batchBuf = [];
     private int _batchBufLen;
     // Reused by EmitCreate to sort one Create's components by type id.
     private ComponentSlice[] _createScratch = [];
 
     // Real-id lookup for pending creates: entity id -> batch index. Entries are
-    // never reset; TryGetPendingBatch trusts one only while its batch still
+    // never reset; PendingIndex trusts one only while its batch still
     // holds that entity. Ids set this frame lie in [_pendingBatchMin, _pendingBatchMax).
     private int[] _pendingBatch = [];
     private int _pendingBatchMin = int.MaxValue;
@@ -83,17 +82,6 @@ public sealed partial class CommandStream
     // Fast path for Add/Set immediately after Create on the same entity.
     private Entity _lastCreated;
     private int _lastCreatedBatch = -1;
-
-    // 2-slot LRU cache for GetOrCreateStore<T>() — avoids the _stores lookup
-    // on repeated/alternating Set<T>/Add<T>/Remove<T> calls.
-    private int _lastStoreId0 = -1;
-    private ComponentStore? _lastStore0;
-    private int _lastStoreId1 = -1;
-    private ComponentStore? _lastStore1;
-
-    // Dirty flag to avoid scanning _stores when there are no
-    // component store commands (common no-op Submit case).
-    private bool _hasStoreCommands;
 
     // Reused by component preflight. Each typed store gets a fresh epoch, so
     // presence state is isolated per component type without clearing the arrays.
@@ -147,7 +135,6 @@ public sealed partial class CommandStream
     {
         _world = world ?? throw new ArgumentNullException(nameof(world));
         _deferredEntities = deferredEntities;
-        _stores = new ComponentStore?[ComponentRegistry.Shared.ComponentTypeCount];
     }
 
     // Fixed at construction: a frame is either all placeholder creates or all
@@ -160,59 +147,50 @@ public sealed partial class CommandStream
     /// Shared create logic used by <see cref="Create"/> and <see cref="Clone"/>.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Entity CreateCore() => _deferredEntities ? CreateDeferredImpl() : CreateImpl();
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Entity CreateImpl()
+    private Entity CreateCore()
     {
         ThrowIfStaleFrame();
-        var entity = _world.ReserveEntity();
-        ArrayGrowth.EnsureLength(ref _pendingBatch, entity.Id + 1, 64);
-        var batchIdx = AllocBatchSlot(entity);
-        _pendingBatch[entity.Id] = batchIdx;
-        if (entity.Id < _pendingBatchMin) _pendingBatchMin = entity.Id;
-        if (entity.Id >= _pendingBatchMax) _pendingBatchMax = entity.Id + 1;
+        var index = _pendingBatchCount;
+        ArrayGrowth.EnsureLength(ref _batches, index + 1, 16);
+        var entity = _deferredEntities ? new Entity(-1, index) : ReserveReal(index);
+        _batches[index] = new Batch { Entity = entity, Start = _sliceEnd };
+        _pendingBatchCount = index + 1;
         _lastCreated = entity;
-        _lastCreatedBatch = batchIdx;
+        _lastCreatedBatch = index;
         StampRecordedFrame();
         return entity;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Entity CreateDeferredImpl()
+    private Entity ReserveReal(int index)
     {
-        ThrowIfStaleFrame();
-        var seq = _deferredSeq++;
-        var placeholder = new Entity(-1, seq);
-        ArrayGrowth.EnsureLength(ref _pendingBatchDeferredArr, seq + 1, 64);
-        var batchIdx = AllocBatchSlot(placeholder);
-        _pendingBatchDeferredArr[seq] = batchIdx;
-        _lastCreated = placeholder;
-        _lastCreatedBatch = batchIdx;
-        StampRecordedFrame();
-        return placeholder;
+        var entity = _world.ReserveEntity();
+        ArrayGrowth.EnsureLength(ref _pendingBatch, entity.Id + 1, 64);
+        _pendingBatch[entity.Id] = index;
+        if (entity.Id < _pendingBatchMin) _pendingBatchMin = entity.Id;
+        if (entity.Id >= _pendingBatchMax) _pendingBatchMax = entity.Id + 1;
+        return entity;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int AllocBatchSlot(Entity entity)
-    {
-        ArrayGrowth.EnsureLength(ref _batches, _pendingBatchCount + 1, 16);
-        var batchIdx = _pendingBatchCount++;
-        _batches[batchIdx] = new Batch { Entity = entity, Head = -1 };
-        return batchIdx;
-    }
+    // Index destroys only on demand. Clone interleaved with Destroy would
+    // otherwise scan a growing prefix for every clone (quadratic).
+    private HashSet<Entity>? _cloneExclusions;
+    private int _indexedDestroys;
 
     private bool IsSourceQueuedForDestroy(Entity source)
     {
-        for (var i = 0; i < _destroyCount; i++)
-            if (_destroyEntities[i] == source) return true;
-        return false;
+        if (_destroyCount <= 16)
+            return _destroyEntities.AsSpan(0, _destroyCount).Contains(source);
+
+        var set = _cloneExclusions ??= new();
+        for (; _indexedDestroys < _destroyCount; _indexedDestroys++)
+            set.Add(_destroyEntities[_indexedDestroys]);
+        return set.Contains(source);
     }
 
     /// <summary>
     /// Copies a materialized source entity's components into the clone's batch,
     /// then overlays this frame's Add/Set/Remove of the source on top, with the
-    /// same last-write-wins chain operations recording uses.
+    /// same last-write-wins operations recording uses.
     /// </summary>
     private void CloneMaterializedComponents(Entity source, EntityRecord info, int batchIdx)
     {
@@ -236,9 +214,8 @@ public sealed partial class CommandStream
 
         // Probe only the final values: archetype bytes that an overlay
         // superseded or removed must not flag the frame.
-        for (var node = _batches[batchIdx].Head; node >= 0; node = _batchComps[node].Next)
+        foreach (var component in Components(batchIdx))
         {
-            var component = _batchComps[node];
             FlagFrameIfMayContainPlaceholder(component.Type,
                 new ReadOnlySpan<byte>(_batchBuf, component.Offset, component.Size));
         }
@@ -246,17 +223,15 @@ public sealed partial class CommandStream
 
     private void CopyComponentsFromBatch(int srcBatchIdx, int cloneBatchIdx)
     {
-        // Copy each value of the source chain into the clone's own buffer space.
-        // ReserveBatchBufSpace may replace _batchBuf and CommitBatchComponent may
-        // replace _batchComps, so the source node is read by value first.
-        var current = _batches[srcBatchIdx].Head;
-        while (current >= 0)
+        // Preserve the original newest-first clone order. A span over the
+        // old array remains valid if writing the clone grows the arena.
+        var components = Components(srcBatchIdx);
+        for (var i = components.Length - 1; i >= 0; i--)
         {
-            var source = _batchComps[current];
+            var source = components[i];
             var offset = ReserveBatchBufSpace(source.Size);
             Buffer.BlockCopy(_batchBuf, source.Offset, _batchBuf, offset, source.Size);
             CommitBatchComponent(cloneBatchIdx, source.Type, offset, source.Size);
-            current = source.Next;
         }
     }
 
@@ -273,55 +248,36 @@ public sealed partial class CommandStream
 
     // ── Store management ──────────────────────────────────────────────
 
-    private ComponentStore<T> GetOrCreateStore<T>() where T : unmanaged
+    // Tier 1 can fold a static readonly int but not a ComponentType struct.
+    private static class StoreId<T> where T : unmanaged
     {
-        var id = Component<T>.ComponentType.Value;
-        Debug.Assert(id >= 0, "Component type id must be non-negative.");
-
-        // Dirty: caller will write to this store. Must be set before any cache-hit return
-        // because the cache survives Clear() —a post-Clear cache hit still dirties the stream.
-        // Conditional write avoids repeated store-buffer / cache-line pressure in the hot path.
-        if (!_hasStoreCommands) _hasStoreCommands = true;
-
-        // 2-slot LRU cache: avoids _stores lookups for repeated/alternating types.
-        if (_lastStoreId0 == id)
-            return Unsafe.As<ComponentStore<T>>(_lastStore0!);
-        if (_lastStoreId1 == id)
-        {
-            // Promote slot1 to most-recently-used.
-            (_lastStoreId0, _lastStoreId1) = (_lastStoreId1, _lastStoreId0);
-            (_lastStore0, _lastStore1) = (_lastStore1, _lastStore0);
-            return Unsafe.As<ComponentStore<T>>(_lastStore0!);
-        }
-
-        ArrayGrowth.EnsureLength(ref _stores, id + 1, 16);
-        var stores = _stores;
-
-        ref var slot = ref MemoryMarshal.GetArrayDataReference(stores);
-        slot = ref Unsafe.Add(ref slot, id);
-        var store = slot;
-        if (store is null)
-        {
-            store = new ComponentStore<T>();
-            slot = store;
-        }
-
-        Debug.Assert(store is ComponentStore<T>,
-            $"Slot {id} holds {store.GetType()} but expected ComponentStore<{typeof(T)}>.");
-
-        // Insert into LRU cache (evict least-recently-used).
-        _lastStoreId1 = _lastStoreId0; _lastStore1 = _lastStore0;
-        _lastStoreId0 = id; _lastStore0 = store;
-
-        return Unsafe.As<ComponentStore<T>>(store);
+        internal static readonly int Value = Component<T>.ComponentType.Value;
     }
 
-    private int _deferredSeq;
-    private int[] _pendingBatchDeferredArr = [];
+    // Component ids already are dense keys. Keep allocation out of callers
+    // recording several different types in a single loop.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ComponentStore<T> GetOrCreateStore<T>() where T : unmanaged
+    {
+        var id = StoreId<T>.Value;
+        var stores = _stores;
+        if ((uint)id < (uint)stores.Length && stores[id] is { } store)
+            return Unsafe.As<ComponentStore<T>>(store);
+        return CreateStore<T>(id);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ComponentStore<T> CreateStore<T>(int id) where T : unmanaged
+    {
+        ArrayGrowth.EnsureLength(ref _stores, id + 1, 1);
+        var store = new ComponentStore<T>();
+        _stores[id] = store;
+        return store;
+    }
+
     // Scratch seq -> real map for ResolveDeferredCreates, indexed by
-    // placeholder.Version (== seq). It keeps its peak length; each use fills
-    // only the frame's prefix with the Entity(-1, -1) sentinel. Id < 0 means
-    // cancelled/unresolved, real ids are >= 0.
+    // placeholder.Version (== batch index). Only the frame prefix is written;
+    // cancelled entries receive Entity(-1, -1) instead of a real id.
     private Entity[] _resolveMap = [];
 
     // ── Clear ─────────────────────────────────────────────────────────
@@ -388,19 +344,22 @@ public sealed partial class CommandStream
         foreach (var store in _stores)
             store?.Clear();
 
+        if (_indexedDestroys != 0)
+        {
+            _cloneExclusions!.Clear();
+            _indexedDestroys = 0;
+        }
         _destroyCount = 0;
         _pendingBatchCount = 0;
         _cancelledBatchCount = 0;
         _mayNeedEntityReferencePreflight = false;
         _pendingBatchMin = int.MaxValue;
         _pendingBatchMax = 0;
-        _batchCompTotal = 0;
+        _sliceEnd = 0;
         _batchBufLen = 0;
         _lastCreated = default;
         _lastCreatedBatch = -1;
-        _hasStoreCommands = false;
         _frameTimeline = 0;
-        _deferredSeq = 0;
         _pendingReplay = false;
     }
 
@@ -460,27 +419,26 @@ public sealed partial class CommandStream
     /// </summary>
     private void ResolveDeferredCreates()
     {
-        if (_deferredSeq == 0)
+        if (!_deferredEntities || _pendingBatchCount == 0)
             return;
 
         // Only this frame's prefix of the scratch map is reset and read, so a
         // past spawn wave does not cost every later frame.
-        ArrayGrowth.EnsureLength(ref _resolveMap, _deferredSeq, 64);
-        var resolveMap = _resolveMap.AsSpan(0, _deferredSeq);
-        resolveMap.Fill(new Entity(-1, -1)); // IsUnmappedSentinel
-
+        ArrayGrowth.EnsureLength(ref _resolveMap, _pendingBatchCount, 64);
+        var resolveMap = _resolveMap.AsSpan(0, _pendingBatchCount);
         for (var seq = 0; seq < resolveMap.Length; seq++)
         {
-            var batchIdx = _pendingBatchDeferredArr[seq];
-            if (batchIdx < 0)
-                continue; // cancelled
-
-            var real = _world.ReserveEntity();
-            resolveMap[seq] = real;
-
-            _batches[batchIdx].Entity = real;
+            ref var batch = ref _batches[seq];
+            if (!batch.Canceled) batch.Entity = _world.ReserveEntity();
+            resolveMap[seq] = batch.Canceled ? new Entity(-1, -1) : batch.Entity;
         }
 
+        if (_mayNeedEntityReferencePreflight) ResolveReferences(resolveMap);
+        ResolveSlots(_trackedBySeq, resolveMap);
+    }
+
+    private void ResolveReferences(ReadOnlySpan<Entity> resolveMap)
+    {
         foreach (var store in _stores)
             store?.ReplacePlaceholders(resolveMap);
 
@@ -490,38 +448,25 @@ public sealed partial class CommandStream
             if (_batches[i].Canceled)
                 continue;
 
-            var current = _batches[i].Head;
-            while (current >= 0)
+            foreach (var component in Components(i))
             {
-                ref var component = ref _batchComps[current];
                 EntityFieldResolver.ResolveInPlace(
                     new Span<byte>(_batchBuf, component.Offset, component.Size),
                     component.Type, resolveMap);
-                current = component.Next;
             }
         }
-
-        ResolveSlots(_trackedBySeq, resolveMap);
     }
 
-    private struct BatchedComponent
-    {
-        public ComponentType Type;
-        public int Offset;
-        public int Size;
-        public int Next;
-    }
-
-    // One pending entity: its handle, its component chain (newest node, -1
-    // when empty, and node count), whether it was cancelled, and bit (type id
-    // % 64) of every type ever linked into the chain. A clear bit proves the
-    // type is absent, so most Adds skip the chain walk.
     private struct Batch
     {
         public Entity Entity;
-        public int Head;
-        public int Count;
+        // Negative filter only. Ids 64 apart collide; Remove never clears a bit.
         public ulong TypeBits;
+        public int Start;
+        public int Count;
+        // Only spare slots need a limit. The owned range ends at
+        // max(Start + Count, Limit); plain tail appends never update Limit.
+        public int Limit;
         public bool Canceled;
     }
 }

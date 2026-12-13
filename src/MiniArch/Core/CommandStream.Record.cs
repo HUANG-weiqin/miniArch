@@ -45,7 +45,8 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Add<T>(Entity entity, T component) where T : unmanaged
     {
-        if (_pendingBatchCount > 0 && TryGetPendingBatch(entity, out var batchIdx))
+        var batchIdx = PendingIndex(entity);
+        if (batchIdx >= 0)
         {
             WritePendingComponent(batchIdx, component);
         }
@@ -73,7 +74,8 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Set<T>(Entity entity, T component) where T : unmanaged
     {
-        if (_pendingBatchCount > 0 && TryGetPendingBatch(entity, out var batchIdx))
+        var batchIdx = PendingIndex(entity);
+        if (batchIdx >= 0)
         {
             WritePendingComponent(batchIdx, component);
         }
@@ -102,7 +104,8 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Remove<T>(Entity entity) where T : unmanaged
     {
-        if (_pendingBatchCount > 0 && TryGetPendingBatch(entity, out var batchIdx))
+        var batchIdx = PendingIndex(entity);
+        if (batchIdx >= 0)
         {
             RemoveBatchComponent(batchIdx, Component<T>.ComponentType);
         }
@@ -124,7 +127,8 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Destroy(Entity entity)
     {
-        if (_pendingBatchCount > 0 && TryGetPendingBatch(entity, out var batchIdx))
+        var batchIdx = PendingIndex(entity);
+        if (batchIdx >= 0)
         {
             ThrowIfStaleFrame();
             CancelPendingEntity(entity, batchIdx);
@@ -146,9 +150,8 @@ public sealed partial class CommandStream
             throw new InvalidOperationException(
                 $"Cannot clone entity {source}: it was destroyed in the same batch.");
 
-        var srcBatchIdx = -1;
-        var sourceIsPending = _pendingBatchCount > 0 &&
-            TryGetPendingBatch(source, out srcBatchIdx);
+        var srcBatchIdx = PendingIndex(source);
+        var sourceIsPending = srcBatchIdx >= 0;
         EntityRecord location = default;
         if (!sourceIsPending)
         {

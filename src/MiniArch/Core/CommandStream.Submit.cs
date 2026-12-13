@@ -17,8 +17,7 @@ public sealed partial class CommandStream
     /// <remarks>
     /// <para>
     /// Side effects are limited to idempotent internal preparation
-    /// (<see cref="PrepareStores"/>: prune stale store commands and build
-    /// set-location cache scratch). No command is consumed
+    /// (<see cref="PrepareStores"/>: prune stale store commands). No command is consumed
     /// and no <see cref="World"/> state is mutated.
     /// </para>
     /// <para>
@@ -36,8 +35,8 @@ public sealed partial class CommandStream
     public void Validate()
     {
         ThrowIfStaleFrame();
-        PrepareStores(buildSetLocationCache: true);
-        if (!HasAnyCommands())
+        PrepareStores();
+        if (_frameTimeline == 0)
             return;
 
         // Keep a deterministic first-violation order: embedded placeholder
@@ -85,10 +84,14 @@ public sealed partial class CommandStream
     public bool Submit()
     {
         ThrowIfStaleFrame();
-        PrepareStores(buildSetLocationCache: true);
-        if (!HasAnyCommands())
-            return false;
+        // Pre-prune only when a pending create could make a stale handle
+        // live, or a stale payload could trigger a reference rejection.
+        // Otherwise liveness cannot change until the final destroy phase.
+        if (_pendingBatchCount != 0 || _mayNeedEntityReferencePreflight)
+            PrepareStores();
+        if (_frameTimeline == 0) return false;
 
+        var applied = false;
         var submitted = false;
         try
         {
@@ -101,14 +104,22 @@ public sealed partial class CommandStream
             PreflightEntityReferences();
             AlignCancelledBatchFreeListOrder();
             ResolveDeferredCreates();
-            ApplyPrepared();
+            applied = ApplyPrepared();
             submitted = true;
+            return applied;
         }
         finally
         {
-            Clear(releaseReserved: !submitted);
+            if (!submitted || applied)
+                Clear(releaseReserved: !submitted);
+            else
+            {
+                // All entries were stale: like an empty Submit, preserve
+                // tracked registrations for a subsequent own Replay.
+                foreach (var store in _stores) store?.Clear();
+                _frameTimeline = 0;
+            }
         }
-        return true;
     }
 
     /// <summary>
@@ -152,9 +163,6 @@ public sealed partial class CommandStream
             _world.RepushFreeEntry(entity.Id, World.NextEntityVersion(entity));
         }
     }
-
-    private bool HasAnyCommands() =>
-        _pendingBatchCount > 0 || _destroyCount > 0 || _hasStoreCommands;
 
     /// <summary>
     /// Pre-validates that all non-cancelled pending batches still have their slots
@@ -371,7 +379,7 @@ public sealed partial class CommandStream
             // A placeholder created by this frame's deferred Create and not
             // cancelled is still legal here: ResolveDeferredCreates replaces it
             // with a real id before materialization or emission.
-            if (!embedded.IsPlaceholder || TryGetDeferredBatch(embedded, out _))
+            if (!embedded.IsPlaceholder || DeferredIndex(embedded) >= 0)
                 continue;
 
             throw new InvalidOperationException(
@@ -393,10 +401,11 @@ public sealed partial class CommandStream
             if (_batches[i].Canceled)
                 continue;
 
-            var current = _batches[i].Head;
-            while (current >= 0)
+            // Newest first for stable first-error reporting.
+            var components = Components(i);
+            for (var j = components.Length - 1; j >= 0; j--)
             {
-                ref var component = ref _batchComps[current];
+                ref readonly var component = ref components[j];
                 // Throws for an unresolvable Entity-bearing layout (for
                 // example LayoutKind.Auto), the same contract as Validate().
                 var offsets = EntityFieldResolver.GetOffsets(component.Type);
@@ -406,7 +415,6 @@ public sealed partial class CommandStream
                         new ReadOnlySpan<byte>(_batchBuf, component.Offset, component.Size),
                         component.Type, offsets, _batches[i].Entity);
                 }
-                current = component.Next;
             }
         }
     }
@@ -544,8 +552,9 @@ public sealed partial class CommandStream
     {
         // An estimate, not a bound: the delta still grows on demand. Pending
         // creates cost about 16 bytes per Reserve+Create header and 3 per
-        // component header on top of their values; a Destroy about 6.
-        long estimate = _batchBufLen + 16L * _pendingBatchCount + 3L * _batchCompTotal + 6L * _destroyCount;
+        // component header on top of their values; a Destroy about 6. The
+        // slice arena can include slack, so cap even a pending-only frame.
+        long estimate = _batchBufLen + 16L * _pendingBatchCount + 3L * _sliceEnd + 6L * _destroyCount;
         foreach (var store in _stores)
         {
             if (store?.HasCommands != true)
@@ -556,54 +565,30 @@ public sealed partial class CommandStream
                 return FrameDelta.MaxFrameBytes;
         }
 
-        return (int)estimate;
+        return (int)Math.Min(estimate, FrameDelta.MaxFrameBytes);
     }
 
-    /// <summary>
-    /// Prunes stale component commands before consumption. Every consume entry
-    /// (Validate, Submit, Snapshot, SnapshotInto) calls it first; Replay does not
-    /// read the recorded frame.
-    /// </summary>
-    private void PrepareStores(bool buildSetLocationCache = false)
+    private void PrepareStores()
     {
-        buildSetLocationCache = buildSetLocationCache && CanReuseSetLocationCache();
-        var hasStoreCommands = false;
+        var any = _pendingBatchCount != 0 || _destroyCount != 0;
         foreach (var store in _stores)
-        {
-            if (store is not null)
-                hasStoreCommands |= store.PrepareForConsume(_world, buildSetLocationCache);
-        }
-        _hasStoreCommands = hasStoreCommands;
-
-        if (!HasAnyCommands())
-            _frameTimeline = 0;
+            if (store is not null) any |= store.Prune(_world);
+        if (!any) _frameTimeline = 0;
     }
 
-    private bool CanReuseSetLocationCache()
+    private bool ApplyPrepared()
     {
-        // A Set-only component store never migrates rows. If any store contains
-        // Add/Remove, applying that earlier store can move entities before a
-        // later store consumes its cached rows, so row reuse is disabled globally.
-        foreach (var store in _stores)
-        {
-            if (store?.HasStructuralCommands == true)
-                return false;
-        }
-
-        return true;
-    }
-
-    private void ApplyPrepared()
-    {
+        var any = _pendingBatchCount != 0 || _destroyCount != 0;
         // Match EmitPrepared: Create — Ops — Destroy.
         MaterializePendingBatches();
 
         foreach (var store in _stores)
         {
             if (store?.HasCommands == true)
-                store.ApplyToWorld(_world);
+                any |= store.ApplyToWorld(_world);
         }
 
         _world.DestroyEachIfAlive(new ReadOnlySpan<Entity>(_destroyEntities, 0, _destroyCount));
+        return any;
     }
 }

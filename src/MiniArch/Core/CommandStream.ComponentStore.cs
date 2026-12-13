@@ -45,13 +45,12 @@ public sealed partial class CommandStream
     private abstract class ComponentStore
     {
         public abstract bool HasCommands { get; }
-        public abstract bool HasStructuralCommands { get; }
         public abstract int ComponentDeltaCapacityHint { get; }
         public abstract void PreflightValidate(World world, int[] generations, byte[] presence, int epoch);
         public abstract void PreflightEmbeddedPlaceholders(CommandStream stream);
-        public abstract void ApplyToWorld(World world);
+        public abstract bool ApplyToWorld(World world);
         public abstract void EmitToDelta(FrameDelta delta);
-        public abstract bool PrepareForConsume(World world, bool buildSetLocationCache);
+        public abstract bool Prune(World world);
         public abstract void Clear();
         public abstract void ReplacePlaceholders(ReadOnlySpan<Entity> resolveMap);
         public abstract void OverlayEntityEntries(Entity entity, CommandStream stream, int batchIdx);
@@ -68,35 +67,10 @@ public sealed partial class CommandStream
     {
         private const int ComponentDeltaHeaderCapacityHint = 8;
 
-        private enum SetLocationCacheKind : byte
-        {
-            None,
-            UniformArchetype,
-            PerEntryArchetype,
-        }
-
-        // ── Recorded commands, in record order ──
         private StoreEntry<T>[] _entries = [];
         private int _count;
 
-        // ── Kind tracking ──
-        // _allSetKind is true only when every entry in this store has Kind == KindSet;
-        // only such a store may build the set-location cache below.
-        private bool _allSetKind = true;
-
-        // Set-only consume cache. When no component store contains Add/Remove,
-        // pruning can safely capture each entity's current row/archetype and
-        // Apply can reuse those locations without reading EntityRecord again.
-        private int[] _setLocationRows = [];
-        private Archetype?[] _setLocationArchetypes = [];
-        // Read only while the cache kind is UniformArchetype.
-        private Archetype? _setLocationUniformArchetype;
-        private SetLocationCacheKind _setLocationCacheKind;
-
-        // ── Recording and consume preparation ──
-
         public override bool HasCommands => _count > 0;
-        public override bool HasStructuralCommands => HasCommands && !_allSetKind;
         public override int ComponentDeltaCapacityHint
         {
             get
@@ -106,173 +80,60 @@ public sealed partial class CommandStream
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Append(Entity entity, in T value, byte kind)
         {
-            ArrayGrowth.EnsureLength(ref _entries, _count + 1, 256);
             var count = _count;
+            ArrayGrowth.EnsureLength(ref _entries, count + 1, 256);
             ref var entry = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_entries), count);
             entry.Entity = entity;
             entry.Kind = kind;
             entry.Value = value;
             _count = count + 1;
-            if (kind != KindSet) _allSetKind = false;
         }
 
         public override void Clear()
         {
             _count = 0;
-            _allSetKind = true;
+            ResetOverlay();
         }
 
-        public override bool PrepareForConsume(World world, bool buildSetLocationCache)
+        // The usual case is a fully live prefix. Compact only after a hole.
+        public override bool Prune(World world)
         {
-            // The cache describes one consume pass: every reader runs after this
-            // call, which rebuilds it or leaves it empty.
-            _setLocationCacheKind = SetLocationCacheKind.None;
-            return buildSetLocationCache && _allSetKind
-                ? PruneStaleAndBuildSetLocationCache(world)
-                : PruneStaleCommands(world);
-        }
-
-        private bool PruneStaleCommands(World world)
-        {
+            var entries = _entries;
+            var count = _count;
             var write = 0;
-            var allSetKind = true;
-
-            for (var read = 0; read < _count; read++)
-            {
-                ref var entry = ref _entries[read];
-                if (!world.IsAlive(entry.Entity))
-                    continue;
-
-                if (write != read)
-                    _entries[write] = entry;
-
-                if (_entries[write].Kind != KindSet)
-                    allSetKind = false;
-
-                write++;
-            }
-
+            while (write < count && world.IsAlive(entries[write].Entity)) write++;
+            for (var read = write + 1; read < count; read++)
+                if (world.IsAlive(entries[read].Entity))
+                    entries[write++] = entries[read];
+            if (write != count) ResetOverlay();
             _count = write;
-            _allSetKind = allSetKind;
             return write != 0;
         }
 
-        private bool PruneStaleAndBuildSetLocationCache(World world)
-        {
-            ArrayGrowth.EnsureLength(ref _setLocationRows, _count, 256);
-
-            var write = 0;
-            Archetype? uniformArchetype = null;
-            var cachePerEntryArchetype = false;
-
-            for (var read = 0; read < _count; read++)
-            {
-                ref var entry = ref _entries[read];
-                if (!world.TryGetLocation(entry.Entity, out var record))
-                    continue;
-
-                if (write != read)
-                    _entries[write] = entry;
-
-                var archetype = record.Archetype!;
-                _setLocationRows[write] = record.RowIndex;
-
-                if (write == 0)
-                {
-                    uniformArchetype = archetype;
-                }
-                else if (!cachePerEntryArchetype && archetype != uniformArchetype)
-                {
-                    ArrayGrowth.EnsureLength(ref _setLocationArchetypes, _count, 256);
-                    Array.Fill(_setLocationArchetypes, uniformArchetype, 0, write);
-                    cachePerEntryArchetype = true;
-                }
-
-                if (cachePerEntryArchetype)
-                    _setLocationArchetypes[write] = archetype;
-
-                write++;
-            }
-
-            _count = write;
-            if (write == 0)
-                return false;
-
-            if (cachePerEntryArchetype)
-            {
-                _setLocationCacheKind = SetLocationCacheKind.PerEntryArchetype;
-            }
-            else
-            {
-                _setLocationCacheKind = SetLocationCacheKind.UniformArchetype;
-                _setLocationUniformArchetype = uniformArchetype;
-            }
-
-            return true;
-        }
-
-        // ── Consumers ──
-
         public override void PreflightValidate(World world, int[] generations, byte[] presence, int epoch)
         {
-            // A set-location cache exists only for an all-Set store prepared with
-            // row reuse; it answers presence from the captured archetypes. Every
-            // other store, Set-only ones included, takes the general check, which
-            // reports the same first violation with the same message.
-            if (!TryPreflightSetLocationCache())
-                PreflightMixed(world, generations, presence, epoch);
-        }
-
-        private bool TryPreflightSetLocationCache()
-        {
             var count = _count;
             var compType = Component<T>.ComponentType;
-            if (_setLocationCacheKind == SetLocationCacheKind.UniformArchetype)
-            {
-                var archetype = _setLocationUniformArchetype!;
-                if (!archetype.TryGetComponentIndex(compType, out _))
-                    throw new InvalidOperationException(
-                        $"Entity {_entries[0].Entity} does not have component {typeof(T).Name}.");
-                return true;
-            }
-
-            if (_setLocationCacheKind != SetLocationCacheKind.PerEntryArchetype)
-                return false;
-
-            Archetype? cachedLastArchetype = null;
-            var cachedLastHasComponent = false;
             ref var entriesRef = ref MemoryMarshal.GetArrayDataReference(_entries);
-            ref var archetypesRef = ref MemoryMarshal.GetArrayDataReference(_setLocationArchetypes);
 
-            for (var i = 0; i < count; i++)
+            // Leading Sets cannot change presence. Avoid touching per-id
+            // scratch until the first structural operation of this type.
+            var i = 0;
+            Archetype? last = null;
+            for (; i < count; i++)
             {
-                var archetype = Unsafe.Add(ref archetypesRef, i)!;
-                if (archetype != cachedLastArchetype)
-                {
-                    cachedLastArchetype = archetype;
-                    cachedLastHasComponent = archetype.TryGetComponentIndex(compType, out _);
-                }
-
-                if (!cachedLastHasComponent)
-                {
-                    ref var entry = ref Unsafe.Add(ref entriesRef, i);
+                ref var entry = ref Unsafe.Add(ref entriesRef, i);
+                if (entry.Kind != KindSet) break;
+                var arch = world.GetRecordFast(entry.Entity).Archetype!;
+                if (arch != last && !arch.TryGetComponentIndex(compType, out _))
                     throw new InvalidOperationException(
                         $"Entity {entry.Entity} does not have component {typeof(T).Name}.");
-                }
+                last = arch;
             }
-
-            return true;
-        }
-
-        private void PreflightMixed(World world, int[] generations, byte[] presence, int epoch)
-        {
-            var count = _count;
-            var compType = Component<T>.ComponentType;
-            ref var entriesRef = ref MemoryMarshal.GetArrayDataReference(_entries);
-
-            for (var i = 0; i < count; i++)
+            for (; i < count; i++)
             {
                 ref var entry = ref Unsafe.Add(ref entriesRef, i);
                 var entityId = entry.Entity.Id;
@@ -314,137 +175,47 @@ public sealed partial class CommandStream
             }
         }
 
-        public override void ApplyToWorld(World world)
-        {
-            // A set-location cache exists only for an all-Set store prepared with
-            // row reuse (PrepareForConsume). Every other store, Set-only ones
-            // included, reads each entity's record in ApplyMixed.
-            switch (_setLocationCacheKind)
-            {
-                case SetLocationCacheKind.UniformArchetype:
-                    ApplyUniformSetLocationCache();
-                    return;
-                case SetLocationCacheKind.PerEntryArchetype:
-                    ApplyPerEntrySetLocationCache();
-                    return;
-                default:
-                    ApplyMixed(world);
-                    return;
-            }
-        }
-
-        private void ApplyUniformSetLocationCache()
+        // Lookup and apply in one pass. A structural command can move other
+        // rows or grow a column, so never carry a location across commands.
+        public override bool ApplyToWorld(World world)
         {
             var count = _count;
-            var arch = _setLocationUniformArchetype!;
-            if (!arch.TryGetComponentIndex(Component<T>.ComponentType, out var colIdx))
-                throw new InvalidOperationException(
-                    $"Entity {_entries[0].Entity} does not have component {typeof(T).Name}.");
-
-            ref var entriesRef = ref MemoryMarshal.GetArrayDataReference(_entries);
-            ref var rowsRef = ref MemoryMarshal.GetArrayDataReference(_setLocationRows);
-
-            if (!arch.IsChunked)
+            var type = Component<T>.ComponentType;
+            var entries = _entries;
+            var applied = false;
+            Archetype? last = null;
+            var column = -1;
+            ref var target = ref Unsafe.NullRef<T>();
+            for (var i = 0; i < count; i++)
             {
-                ref var targetColumn = ref arch.GetFlatComponentRef<T>(colIdx);
-                for (var i = 0; i < count; i++)
+                ref var entry = ref entries[i];
+                if (!world.TryGetLocation(entry.Entity, out var record)) continue;
+                applied = true;
+                if (entry.Kind != KindSet)
                 {
-                    ref var entry = ref Unsafe.Add(ref entriesRef, i);
-                    var row = Unsafe.Add(ref rowsRef, i);
-                    Unsafe.Add(ref targetColumn, row) = entry.Value;
+                    last = null;
+                    if (entry.Kind == KindAdd)
+                        world.ApplyTypedAdd(entry.Entity, record, type, in entry.Value);
+                    else
+                        world.RemoveComponent(entry.Entity, record, type);
+                    continue;
                 }
-                return;
-            }
 
-            for (var i = 0; i < count; i++)
-            {
-                ref var entry = ref Unsafe.Add(ref entriesRef, i);
-                var row = Unsafe.Add(ref rowsRef, i);
-                arch.SetComponentAtTyped(colIdx, row, in entry.Value);
-            }
-        }
-
-        private void ApplyPerEntrySetLocationCache()
-        {
-            var count = _count;
-            var compType = Component<T>.ComponentType;
-            Archetype? cachedArch = null;
-            var cachedColIdx = -1;
-            var cachedByteOffset = 0;
-            var cachedIsChunked = false;
-            ref var entriesRef = ref MemoryMarshal.GetArrayDataReference(_entries);
-            ref var rowsRef = ref MemoryMarshal.GetArrayDataReference(_setLocationRows);
-            ref var archetypesRef = ref MemoryMarshal.GetArrayDataReference(_setLocationArchetypes);
-
-            for (var i = 0; i < count; i++)
-            {
-                ref var entry = ref Unsafe.Add(ref entriesRef, i);
-                var arch = Unsafe.Add(ref archetypesRef, i)!;
-                if (arch != cachedArch)
+                var arch = record.Archetype!;
+                if (arch != last)
                 {
-                    cachedArch = arch;
-                    if (!arch.TryGetComponentIndex(compType, out cachedColIdx))
+                    last = arch;
+                    if (!arch.TryGetComponentIndex(type, out column))
                         throw new InvalidOperationException(
                             $"Entity {entry.Entity} does not have component {typeof(T).Name}.");
-                    cachedByteOffset = arch.GetColumnByteOffset(cachedColIdx);
-                    cachedIsChunked = arch.IsChunked;
+                    if (!arch.IsChunked) target = ref arch.GetFlatComponentRef<T>(column);
                 }
-
-                var row = Unsafe.Add(ref rowsRef, i);
-                if (!cachedIsChunked)
-                    arch.SetComponentAtFlat<T>(cachedByteOffset, row, in entry.Value);
+                if (!arch.IsChunked)
+                    Unsafe.Add(ref target, record.RowIndex) = entry.Value;
                 else
-                    arch.SetComponentAtTyped(cachedColIdx, row, in entry.Value);
+                    arch.SetComponentAtTyped(column, record.RowIndex, in entry.Value);
             }
-        }
-
-        private void ApplyMixed(World world)
-        {
-            var count = _count;
-            var compType = Component<T>.ComponentType;
-            ref var entriesRef = ref MemoryMarshal.GetArrayDataReference(_entries);
-
-            // Consecutive Sets into one archetype reuse its column; an Add or a
-            // Remove moves the entity, so it drops the cached archetype.
-            Archetype? lastArch = null;
-            int lastColIdx = -1;
-            int lastByteOffset = 0;
-            bool lastIsChunked = false;
-
-            for (var i = 0; i < count; i++)
-            {
-                ref var entry = ref Unsafe.Add(ref entriesRef, i);
-                var record = world.GetRecordFast(entry.Entity);
-                Debug.Assert(record.Archetype is not null && record.Version == entry.Entity.Version,
-                    $"GetRecordFast returned stale or unoccupied record for entity {entry.Entity}.");
-
-                if (entry.Kind == KindSet)
-                {
-                    var arch = record.Archetype!;
-                    if (arch != lastArch)
-                    {
-                        lastArch = arch;
-                        if (!arch.TryGetComponentIndex(compType, out lastColIdx))
-                            throw new InvalidOperationException(
-                                $"Entity {entry.Entity} does not have component {typeof(T).Name}.");
-                        lastByteOffset = arch.GetColumnByteOffset(lastColIdx);
-                        lastIsChunked = arch.IsChunked;
-                    }
-
-                    if (!lastIsChunked)
-                        arch.SetComponentAtFlat<T>(lastByteOffset, record.RowIndex, in entry.Value);
-                    else
-                        arch.SetComponentAtTyped(lastColIdx, record.RowIndex, in entry.Value);
-                }
-                else
-                {
-                    lastArch = null;
-                    if (entry.Kind == KindAdd)
-                        world.ApplyTypedAdd(entry.Entity, record, compType, in entry.Value);
-                    else
-                        world.RemoveComponent(entry.Entity, record, compType);
-                }
-            }
+            return applied;
         }
 
         public override void EmitToDelta(FrameDelta delta)
@@ -524,18 +295,54 @@ public sealed partial class CommandStream
             }
         }
 
+        // Repeated Clone of materialized entities must not rescan all writes
+        // for every source. Index only after several scans of a large store.
+        // Each chain preserves record order, including Remove then re-Add.
+        private Dictionary<Entity, (int First, int Last)>? _overlay;
+        private int[] _next = [];
+        private int _indexed;
+        private int _scans;
+
+        private void ResetOverlay()
+        {
+            if (_indexed != 0) _overlay!.Clear();
+            _indexed = _scans = 0;
+        }
+
         public override void OverlayEntityEntries(Entity entity, CommandStream stream, int batchIdx)
         {
-            for (var i = 0; i < _count; i++)
+            if (_count <= 32 || _scans++ < 8)
             {
-                ref var entry = ref _entries[i];
-                if (entry.Entity != entity)
-                    continue;
-                if (entry.Kind == KindRemove)
-                    stream.RemoveBatchComponent(batchIdx, Component<T>.ComponentType);
-                else
-                    stream.WriteBatchComponent(batchIdx, entry.Value);
+                for (var i = 0; i < _count; i++)
+                    if (_entries[i].Entity == entity) Overlay(i, stream, batchIdx);
+                return;
             }
+
+            var index = _overlay ??= new(_count);
+            ArrayGrowth.EnsureLength(ref _next, _count, 64);
+            for (; _indexed < _count; _indexed++)
+            {
+                ref var chain = ref CollectionsMarshal.GetValueRefOrAddDefault(
+                    index, _entries[_indexed].Entity, out var exists);
+                if (exists) _next[chain.Last] = _indexed;
+                else chain.First = _indexed;
+                chain.Last = _indexed;
+            }
+            if (!index.TryGetValue(entity, out var match)) return;
+            for (var i = match.First; ; i = _next[i])
+            {
+                Overlay(i, stream, batchIdx);
+                if (i == match.Last) return;
+            }
+        }
+
+        private void Overlay(int index, CommandStream stream, int batchIdx)
+        {
+            ref var entry = ref _entries[index];
+            if (entry.Kind == KindRemove)
+                stream.RemoveBatchComponent(batchIdx, Component<T>.ComponentType);
+            else
+                stream.WriteBatchComponent(batchIdx, entry.Value);
         }
     }
 }

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 
@@ -6,20 +5,17 @@ namespace MiniArch.Core;
 
 public sealed partial class CommandStream
 {
-    // ── Pending batch chains ─────────────────────────────────────────
-    //
-    // A pending entity's components form a chain through _batchComps (newest
-    // first) with exactly one node per component type: Add/Set of a type the
-    // chain already holds overwrites its bytes in place, and Remove unlinks its
-    // node. The chain therefore always holds the entity's final component
-    // values; materialization, emission, Clone, the placeholder checks and
-    // placeholder resolution read it directly.
+    private ReadOnlySpan<ComponentSlice> Components(int index)
+    {
+        ref var batch = ref _batches[index];
+        return _batchComps.AsSpan(batch.Start, batch.Count);
+    }
 
     // ── Pending entity materialization ─────────────────────────────────
 
-    // A materialization plan: one chain shape (the first Count component types
-    // in chain order, newest first) resolved to its archetype and to the column
-    // of each node. The arrays only grow, so plans that cycle through shapes of
+    // A materialization plan: one insertion shape (the first Count component types
+    // in insertion order) resolved to its archetype and to the column
+    // of each component. The arrays only grow, so plans that cycle through shapes of
     // different sizes stop allocating.
     private sealed class MaterializePlan
     {
@@ -30,7 +26,7 @@ public sealed partial class CommandStream
     }
 
     // A frame usually creates a few entity shapes, in runs or interleaved; each
-    // batch whose chain matches a plan skips the mask build, archetype lookup
+    // batch that matches a plan skips the mask build, archetype lookup
     // and column lookups. A miss rebuilds the plans in turn.
     private const int MaterializePlanCount = 4;
     private readonly MaterializePlan[] _materializePlans = CreateMaterializePlans();
@@ -48,39 +44,29 @@ public sealed partial class CommandStream
     /// Materializes the pending batches for <see cref="Submit"/> (via
     /// <see cref="ApplyPrepared"/>), in batch order.
     /// </summary>
-    private unsafe void MaterializePendingBatches()
+    private void MaterializePendingBatches()
     {
-        fixed (byte* buffer = _batchBuf)
+        for (var batchIdx = 0; batchIdx < _pendingBatchCount; batchIdx++)
         {
-            for (var batchIdx = 0; batchIdx < _pendingBatchCount; batchIdx++)
+            if (_batches[batchIdx].Canceled)
+                continue;
+
+            var entity = _batches[batchIdx].Entity;
+            var count = _batches[batchIdx].Count;
+            if (count == 0)
             {
-                if (_batches[batchIdx].Canceled)
-                    continue;
-
-                var entity = _batches[batchIdx].Entity;
-                var count = _batches[batchIdx].Count;
-                if (count == 0)
-                {
-                    _world.MaterializeEmptyReservedEntity(entity);
-                    continue;
-                }
-
-                var plan = GetMaterializePlan(batchIdx, count);
-                var archetype = plan.Archetype;
-                var row = _world.PlaceEntityInArchetype(entity, archetype);
-                var columns = plan.Columns;
-                var current = _batches[batchIdx].Head;
-                for (var i = 0; i < count; i++)
-                {
-                    ref var component = ref _batchComps[current];
-                    archetype.WriteComponentRaw(columns[i], row, buffer + component.Offset);
-                    current = component.Next;
-                }
+                _world.MaterializeEmptyReservedEntity(entity);
+                continue;
             }
+
+            var plan = GetMaterializePlan(batchIdx, count);
+            var archetype = plan.Archetype;
+            var row = _world.PlaceEntityInArchetype(entity, archetype);
+            archetype.WritePendingRow(row, plan.Columns, Components(batchIdx), _batchBuf);
         }
     }
 
-    // Returns the plan for this batch's chain shape. The search stays inline
+    // Returns the plan for this batch's insertion order. The search stays inline
     // and never reorders, so alternating shapes hit without a call; the rebuild
     // is out of line because inlining it (it reaches World.GetOrCreateArchetype)
     // used up the loop's inline budget and turned the column writes into calls.
@@ -112,13 +98,12 @@ public sealed partial class CommandStream
 
         var types = plan.Types.AsSpan(0, count);
         var builder = new MaskBuilder();
-        var current = _batches[batchIdx].Head;
+        var start = _batches[batchIdx].Start;
         for (var i = 0; i < count; i++)
         {
-            ref var component = ref _batchComps[current];
+            ref var component = ref _batchComps[start + i];
             types[i] = component.Type;
             builder.SetBit(component.Type.Value);
-            current = component.Next;
         }
 
         var archetype = _world.GetOrCreateArchetype(builder.ToMask(), types);
@@ -135,13 +120,12 @@ public sealed partial class CommandStream
             return false;
 
         var types = plan.Types;
-        var current = _batches[batchIdx].Head;
+        var start = _batches[batchIdx].Start;
         for (var i = 0; i < count; i++)
         {
-            ref var component = ref _batchComps[current];
+            ref var component = ref _batchComps[start + i];
             if (component.Type != types[i])
                 return false;
-            current = component.Next;
         }
         return true;
     }
@@ -154,7 +138,6 @@ public sealed partial class CommandStream
             "exceeds int.MaxValue. Reduce the number or size of batched components " +
             "per frame.");
     }
-
 
     // ── Pending entities → FrameDelta ops ─────────────────────────────
 
@@ -201,21 +184,19 @@ public sealed partial class CommandStream
 
     private void EmitCreate(FrameDelta delta, int index)
     {
-        // The wire lists a Create's components in ascending type id. The chain
-        // is newest first, so filling from the back restores insertion order,
-        // which is already sorted when components were added in type-id order.
-        var count = _batches[index].Count;
-        ArrayGrowth.EnsureLength(ref _createScratch, count, 16);
-        var components = _createScratch.AsSpan(0, count);
-        var current = _batches[index].Head;
-        for (var i = count - 1; i >= 0; i--)
+        // Insertion order is commonly wire order. Never sort in place: the
+        // stream remains editable and has a deterministic validation order.
+        var components = Components(index);
+        for (var i = 1; i < components.Length; i++)
         {
-            ref var component = ref _batchComps[current];
-            components[i] = new ComponentSlice(component.Type, component.Offset, component.Size);
-            current = component.Next;
+            if (components[i - 1].Type.Value < components[i].Type.Value) continue;
+            ArrayGrowth.EnsureLength(ref _createScratch, components.Length, 16);
+            var sorted = _createScratch.AsSpan(0, components.Length);
+            components.CopyTo(sorted);
+            SortByComponentType(sorted);
+            components = sorted;
+            break;
         }
-
-        SortByComponentType(components);
         delta.AddCreate(_batches[index].Entity, components, _batchBuf);
     }
 
@@ -237,60 +218,39 @@ public sealed partial class CommandStream
     // ── Pending entity helpers ────────────────────────────────────────
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryGetPendingBatch(Entity entity, out int batchIdx)
+    private int PendingIndex(Entity entity)
     {
-        if (entity == _lastCreated && _lastCreatedBatch >= 0)
-        {
-            batchIdx = _lastCreatedBatch;
-            return true;
-        }
-
-        if (entity.Id < 0)
-            return TryGetDeferredBatch(entity, out batchIdx);
-
+        if (_pendingBatchCount == 0) return -1;
+        if (entity.Id == _lastCreated.Id && entity.Version == _lastCreated.Version) return _lastCreatedBatch;
+        if (entity.Id < 0) return DeferredIndex(entity);
         var id = entity.Id;
-        if ((uint)(id - _pendingBatchMin) < (uint)(_pendingBatchMax - _pendingBatchMin) &&
-            id < _pendingBatch.Length)
-        {
-            // Entries are never reset: trust one only while its batch is this
-            // frame's, live, and still holds this exact entity.
-            batchIdx = _pendingBatch[id];
-            if ((uint)batchIdx < (uint)_pendingBatchCount &&
-                !_batches[batchIdx].Canceled && _batches[batchIdx].Entity == entity)
-                return true;
-        }
-        batchIdx = -1;
-        return false;
+        if (_deferredEntities || (uint)(id - _pendingBatchMin) >= (uint)(_pendingBatchMax - _pendingBatchMin))
+            return -1;
+        return FindReal(entity);
     }
 
-    /// <summary>
-    /// Finds the live batch of a placeholder created this frame. Cancelling a
-    /// placeholder unmaps its seq (-1), so a mapped seq is never a cancelled batch.
-    /// </summary>
-    /// <remarks>
-    /// Out of line on purpose: <see cref="TryGetPendingBatch"/> is inlined into
-    /// every Add/Set/Remove/Destroy call site, and inlining this too used up the
-    /// caller's budget, so later Adds in a create sequence became calls.
-    /// Real-id streams never reach it, and a placeholder just created takes the
-    /// _lastCreated fast path first.
-    /// </remarks>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private bool TryGetDeferredBatch(Entity placeholder, out int batchIdx)
+    private int FindReal(Entity entity)
     {
-        var seq = placeholder.Version;
-        if ((uint)seq < (uint)_deferredSeq)
-        {
-            batchIdx = _pendingBatchDeferredArr[seq];
-            Debug.Assert(batchIdx < 0 || !_batches[batchIdx].Canceled, "A mapped placeholder seq points at a cancelled batch.");
-            return batchIdx >= 0;
-        }
-        batchIdx = -1;
-        return false;
+        // Entries survive Clear: check the whole handle, including version.
+        var i = _pendingBatch[entity.Id];
+        if ((uint)i >= (uint)_pendingBatchCount) return -1;
+        ref var batch = ref _batches[i];
+        return !batch.Canceled && batch.Entity.Id == entity.Id && batch.Entity.Version == entity.Version ? i : -1;
+    }
+
+    // In deferred mode the sequence number is the batch index. Cancellation
+    // does not reuse slots, and a stream never mixes the two modes.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int DeferredIndex(Entity placeholder)
+    {
+        var i = placeholder.Version;
+        return _deferredEntities && placeholder.Id == -1 && (uint)i < (uint)_pendingBatchCount
+            && !_batches[i].Canceled ? i : -1;
     }
 
     /// <summary>
     /// Cancels the live pending batch <paramref name="batchIdx"/> that
-    /// <see cref="TryGetPendingBatch"/> found for <paramref name="entity"/>.
+    /// <see cref="PendingIndex"/> found for <paramref name="entity"/>.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void CancelPendingEntity(Entity entity, int batchIdx)
@@ -309,13 +269,7 @@ public sealed partial class CommandStream
             if (epochInSync)
                 _submitEpoch = _world.ReservedReleaseEpoch;
         }
-        else
-        {
-            // TryGetDeferredBatch trusts a mapped seq, so unmap it.
-            _pendingBatchDeferredArr[entity.Version] = -1;
-        }
 
-        _batches[batchIdx].Head = -1;
         _batches[batchIdx].Count = 0;
         _batches[batchIdx].Canceled = true;
         _cancelledBatchCount++;
@@ -324,7 +278,7 @@ public sealed partial class CommandStream
     // ── Batch buffer helpers ──────────────────────────────────────────
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void WritePendingComponent<T>(int batchIdx, T component) where T : unmanaged
+    private void WritePendingComponent<T>(int batchIdx, in T component) where T : unmanaged
     {
         // Record-path probe: flag the frame if this value may contain a
         // placeholder ref (per-type static verdict; probe never throws). The
@@ -334,20 +288,19 @@ public sealed partial class CommandStream
     }
 
     /// <summary>
-    /// Sets the batch's value for <typeparamref name="T"/>: overwrites the
-    /// type's node in place (last write wins) or appends a new one.
+    /// Overwrites the existing value (last write wins) or appends a new one.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void WriteBatchComponent<T>(int batchIdx, in T component) where T : unmanaged
     {
-        var type = Component<T>.ComponentType;
+        var type = new ComponentType(StoreId<T>.Value);
         if ((_batches[batchIdx].TypeBits & (1UL << type.Value)) != 0)
         {
-            var node = FindBatchComponent(batchIdx, type);
-            if (node >= 0)
+            var index = FindBatchComponent(batchIdx, type);
+            if (index >= 0)
             {
                 // Last write wins: overwrite the type's value in place.
-                Unsafe.WriteUnaligned(ref _batchBuf[_batchComps[node].Offset], component);
+                Unsafe.WriteUnaligned(ref _batchBuf[_batchComps[index].Offset], component);
                 return;
             }
         }
@@ -360,14 +313,9 @@ public sealed partial class CommandStream
 
     private int FindBatchComponent(int batchIdx, ComponentType type)
     {
-        var current = _batches[batchIdx].Head;
-        while (current >= 0)
-        {
-            ref var component = ref _batchComps[current];
-            if (component.Type == type)
-                return current;
-            current = component.Next;
-        }
+        ref var batch = ref _batches[batchIdx];
+        for (var i = batch.Start + batch.Count - 1; i >= batch.Start; i--)
+            if (_batchComps[i].Type == type) return i;
         return -1;
     }
 
@@ -385,39 +333,52 @@ public sealed partial class CommandStream
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void CommitBatchComponent(int batchIdx, ComponentType type, int offset, int size)
     {
-        ArrayGrowth.EnsureLength(ref _batchComps, _batchCompTotal + 1, 256);
-        ref var chain = ref _batches[batchIdx];
-        _batchComps[_batchCompTotal] = new BatchedComponent
+        ref var batch = ref _batches[batchIdx];
+        var index = batch.Start + batch.Count;
+        if (index >= batch.Limit)
         {
-            Type = type,
-            Offset = offset,
-            Size = size,
-            Next = chain.Head,
-        };
-        chain.Head = _batchCompTotal;
-        chain.Count++;
-        chain.TypeBits |= 1UL << type.Value;
-        _batchCompTotal++;
+            // Grow the newest batch one slot at a time. Older batches
+            // (e.g. column-at-a-time writes) reserve room for more writes.
+            if (index == _sliceEnd && batchIdx == _lastCreatedBatch)
+            {
+                ArrayGrowth.EnsureLength(ref _batchComps, index + 1, 256);
+                _sliceEnd = index + 1;
+            }
+            else
+            {
+                index = ExtendRange(ref batch);
+            }
+        }
+        _batchComps[index] = new ComponentSlice(type, offset, size);
+        batch.Count++;
+        batch.TypeBits |= 1UL << type.Value;
+    }
+
+    // An interleaved write has no room to grow in place. Reserve geometric
+    // slack so even column-at-a-time recording is amortized linear.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private int ExtendRange(ref Batch batch)
+    {
+        var capacity = ArrayGrowth.NextLength(batch.Count, batch.Count + 1, 4);
+        var start = _sliceEnd;
+        var end = checked(start + capacity);
+        ArrayGrowth.EnsureLength(ref _batchComps, end, 256);
+        if (batch.Count != 0)
+            Array.Copy(_batchComps, batch.Start, _batchComps, start, batch.Count);
+        batch.Start = start;
+        batch.Limit = end;
+        _sliceEnd = end;
+        return start + batch.Count;
     }
 
     private void RemoveBatchComponent(int batchIdx, ComponentType type)
     {
-        var previous = -1;
-        var current = _batches[batchIdx].Head;
-        while (current >= 0)
-        {
-            ref var component = ref _batchComps[current];
-            if (component.Type == type)
-            {
-                if (previous < 0)
-                    _batches[batchIdx].Head = component.Next;
-                else
-                    _batchComps[previous].Next = component.Next;
-                _batches[batchIdx].Count--;
-                return;
-            }
-            previous = current;
-            current = component.Next;
-        }
+        var index = FindBatchComponent(batchIdx, type);
+        if (index < 0) return;
+        ref var batch = ref _batches[batchIdx];
+        batch.Count--;
+        var last = batch.Start + batch.Count;
+        Array.Copy(_batchComps, index + 1, _batchComps, index, last - index);
+        batch.Limit = Math.Max(batch.Limit, last + 1);
     }
 }
