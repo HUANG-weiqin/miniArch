@@ -21,7 +21,7 @@ updated: 2026-12-13
    - **World partial 文件族（5 个）**：详见 `kb-architecture-review.md` §10
   - **Archetype partial 文件族（3 个）**：
     - `Archetype.cs`：字段声明、构造函数（容量夹到一段、`ComputeElementSizes` 一次性校验组件类型）、metadata 属性（EntityCount/Capacity/ComponentTypes）、edge cache（`CacheEdge` 一次写 add/remove 双向）、component index resolution
-    - `Archetype.Storage.cs`：存储操作（chunk 访问 `ChunkCount`/`GetChunk*`、EnsureCapacity、GrowFlat、`PromoteToChunked`（零拷贝）、GrowChunked、AddEntity、AllocateRows、WriteEntityAt、`RemoveAt(row, records)`、`CompactRemoveRows`、component read/write、`CopyRowAcrossEdge`、`CopyRows`/`CopyRowsFrom`/`CopyRow`、packed backup、CopySmall）
+    - `Archetype.Storage.cs`：存储操作（chunk 访问 `ChunkCount`/`GetChunk*`、EnsureCapacity、GrowFlat、`PromoteToChunked`（零拷贝）、GrowChunked、AddEntity、AllocateRows、WriteEntityAt、`RemoveAt(row, records)`、`CompactRemoveRows`、component read/write、`CopyRowsAcrossEdge`、`CopyRows`/`CopyRowsFrom`/`CopyRow`、packed backup、CopySmall）
     - `Archetype.TestHooks.cs`：`*ForTesting` 内部方法（ForceChunked、AddSegment），与生产职责分离
   - `ChunkView.cs`：**public** readonly struct，一个 chunk 的视图（flat 原型是 chunk 0；给用户 batch API 用）
   - `Signature.cs`：组件集合键（排序 `ComponentType[]` + `ComponentMask` 512-bit bitmask）；不实现 `IEnumerable`，遍历用 `AsSpan()`
@@ -59,7 +59,7 @@ updated: 2026-12-13
 - **Archetype 支持单块和分段两种存储模式**（详见 `kb-chunk-storage.md`）：存储为 Archetype 直持的 `_data: byte[]`（单块）或 `_segments: Segment[]`（分段），通过 `_columnByteOffsets[column] + row * _elementSizes[column]` 定位元素
 - Archetype 按需增长：flat 模式翻倍直到一段（`GrowFlat` 每列 `CopyBlockUnaligned` 整列搬移），超过一段即晋升为分段：flat 先长到恰好一段，再直接成为 segment 0，晋升本身不拷行（`EnsureCapacity` → `PromoteToChunked`，`Archetype.Storage.cs`）；flat 存储就是 chunk 0，细节与"非空 chunk 行数序列只取决于当前行数与段容量（只有空尾段个数取决于峰值）"见 `kb-chunk-storage.md`
 - **World 没有任何内部同步**：`Create/Destroy`、CommandStream 的 reserve 都在单一写线程上运行。entity 分配器的操作只有一个 owner（`World.EntityLifecycle.cs`）：`ReserveEntity`（原 `ReserveDeferredEntityUnsafe`；带锁的 `ReserveDeferredEntity` 与 `_entityIdLock` 已于 2026-11-30 删除）、`AcquireEntityId`、`KillEntityRecord(s)`、`TryReleaseReserved`、`TryTakeFreeId`、`CompactFreeIds`、`RepushFreeIds`；这些分配器操作只经 `EnsureFreeIdCapacity` 增长 free-list，Load/Clone 的 snapshot bridge（`InitializeSnapshotSlots`、`SetSnapshotFreeList`）在新建 World 上自行 `Array.Resize` `_freeIds`
-- **liveness 只有一个谓词**：`TryGetLocation(entity, out record)`（uint 范围检查 + unchecked `Unsafe.Add` 读 `_records`）。`IsAlive`、`Has<T>` 直接用它；`Get`/`GetRef`/`Set`/`Access`/`Destroy`/`Clone`/`Add`/`Remove` 经 `RequireLocation`，失败时走冷路径 `[DoesNotReturn] ThrowNotAlive`，三分诊断：id 从未创建 / slot 为空（已销毁或未提交的 CommandStream reservation）/ slot 已是更新的 version。`AssertAlive`、`AssertValidEntityId`、`ApplyTypedSetFast` 已删除
+- **liveness 只有一个谓词**：`TryGetLocation(entity, out record)`（uint 范围检查 + unchecked `Unsafe.Add` 读 `_records`）。`IsAlive`、`Has<T>` 直接用它；`Get`/`GetRef`/`Set`/`Access`/`Destroy`/`Clone`/`Add`/`Remove` 经 `RequireLocation`，失败时走冷路径 `throw NotAlive(entity)`，三分诊断：id 从未创建 / slot 为空（已销毁或未提交的 CommandStream reservation）/ slot 已是更新的 version。`AssertAlive`、`AssertValidEntityId`、`ApplyTypedSetFast` 已删除
 - `World.Destroy(ReadOnlySpan<Entity>)` 先收集与 guarded `for Destroy` 等价的显式目标（dead/stale handle skip、重复输入去重），再按 archetype 批量移除 storage。存储策略按密度 R/M 分三路：
   - R ≤ 8（SmallDestroyThreshold）：直接走逐个 `Destroy`（batch 机制固定开销 ~0.4μs 不值得）。测试要打到下面的 batch 路径必须传 > 8 个 handle（`kb-test-workflow.md` 坑点）
   - R == M：`ResetCount()` O(1)
@@ -113,10 +113,33 @@ updated: 2026-12-13
 - `MiniArch.Query` 是 struct wrapper，不能用于 identity 断言
 - `EachSpan` 引用会编译失败——改用 `chunk.GetSpan<T>()`
 - `GetChunks()` 返回的 `ChunkView` 是 readonly struct，不能跨结构变更长期持有
-- `GetSpan<T>()` 在 Release 不检查 `T` 是否在该 chunk 的原型里：两种存储模式下缺 T 都抛 `IndexOutOfRangeException`（Debug 先断言）。查询的 required 组件可以直接 `GetSpan`；只在部分原型里有的组件用 `TryGetSpan<T>`
+- `GetSpan<T>()` 在 Release 由列偏移的数组下标检查拒绝缺失组件：两种存储模式下缺 T 都抛 `IndexOutOfRangeException`（Debug 先断言）。查询的 required 组件可以直接 `GetSpan`；只在部分原型里有的组件用 `TryGetSpan<T>`
 - `GetSingleton<T>()` 是 O(archetypes) 全量扫描，仅用于"全局唯一组件"（设置/状态），不适合热路径；多实体访问走 Query
 
 ## 决策
+
+### 2026-12-13 World 访问、常数时间 Query 热检查与整原型迁移
+
+**结论**：对 `120020c`，24 项乱序读写吞吐几何平均 **+24.97%**，不是整帧收益。完整遍历分散的 64 个原型最多 +14.3%，未到 20%；顺序大循环已接近使用同一循环的数组对照。批量迁移只优化有序整组前缀，详见 `kb-command-stream.md`。
+
+- `Archetype._columns` 按组件 id 存 `(Index, Offset)`。结构操作用稳定列号；`OffsetOf` 一次取当前字节偏移，空洞和越界都返回 −1。`IndexColumns()` 在构造与每次 `GrowFlat` 重填；晋升复用最终布局，后续各段同布局。`_columnByteOffsets` 仍服务于按列号复制。偏移和 ref 均不可跨结构变更保存。
+- `Get/Set` 共用 `GetRef`，`TryGet`、`Has`、`EntityAccessor`、typed 创建和 `ChunkView` 直接取偏移。保留版本、存活与缺组件检查。尤其单 cell 必须在加 `row * size` **前**拒绝 −1，否则非首行可能静默访问相邻数据。`EntityAccessor` 仍只借用原型与行号，不缓存数组。
+- 空间代价：旧映射每槽 4 B，现在 8 B；非空原型多约 `4 × (最高组件 id + 1)` B，高 id 稀疏签名也付费，非按实体收费。每 World 多一个共享计数对象，原型多一个引用；每 query 删除按匹配数增长的计数数组，不能保证总内存一定下降。见 `kb-query-invalidation.md`。
+
+Release 同一程序，6 对 AB/BA，各侧中位数之比。以下为 ns/实体，双组件也是按实体计。原始数据 `docs/reports/2026-12-13-world-access.csv`，复现见 `kb-perf-harnesses.md`。
+
+| 10 万单原型，乱序 | 旧 | 新 | 吞吐 |
+|---|---:|---:|---:|
+| Get | 7.300 | 5.748 | +27.0% |
+| GetRef | 7.281 | 5.748 | +26.7% |
+| TryGet | 7.201 | 5.816 | +23.8% |
+| 两次 GetRef | 13.488 | 9.951 | +35.5% |
+| Access 取两列 | 9.486 | 7.719 | +22.9% |
+| Set | 8.077 | 6.824 | +18.4% |
+
+- 上述六项按场景分别为：4096 热集 +28.36%，10 万单原型 +25.61%，10 万 64 原型 +25.57%，262144 跨两段 +20.48%。10 万单原型新版对照：纯 id 查数组 0.766、带 Version/Row 3.580；两者都不做 ECS 类型和存活定位，不能宣称随机读已到数组水平。
+- 10 万单原型移动：数组 0.624、新 ECS 0.626（旧 0.623），共用带长度检查的 Span 循环。优先按 chunk 取两列后循环，同一实体随机取多列再考虑 `Access`。64 原型仅取 views 从约 57–63 降至 2.5–3.0 **ns/次**，但每块仍要取列并执行循环。完整移动 1024 实体 1.365 → 1.194（+14.3%），其中改成 63 空原型时 0.994 → 0.904（+10.0%），8192 实体 0.800 → 0.784（+2.0%），10 万仅 +0.8%。不为此改变空块可见性或新增查询 API。
+- **未采用 12 B EntityRecord**：独立两原型模拟，三次中位数。把 16 B 中的引用改为整数 id，重绑定单字段虽快，但读取多一跳；10 万随机读 5.29 → 6.31，100 万 11.64 → 14.10 ns。单字段写不代表完整迁移，保留原布局。
 
 ### 2026-12-13 World 生命周期：free-id 批量移除与结构迁移
 
@@ -152,13 +175,13 @@ updated: 2026-12-13
 
 - 用 `ComponentType` 而不是直接用 `Type` 作为运行时 key
 - 用 `Signature` 作为 archetype key，保证等价组件集合落在同一个 storage family
-- Set/Add 的原地写入路径优先走 flat byte storage + component id → 列索引 direct map
+- Set/Add 的原地写入路径优先走 flat byte storage + component id → (列号, 字节偏移) direct map
 - `World.Add<T>` 是 strict Add（组件不存在时添加，已存在时抛异常）；`World.Set<T>` 是严格 Set（组件不存在时抛异常）；`World.Remove<T>` 对缺失组件 no-op。重复写已有组件必须走 `Set<T>`。当前契约由 `TrickyEdgeCaseTests.Add_component_that_already_exists_throws` 覆盖。
 - `World` 的 entity metadata 需要显式容量管理，不依赖 `List<T>` 自然扩容
 - `default(Entity)` 不合法；真实实体从 `Version = 1` 起步
 - 单实体带组件创建直接落到目标签名 archetype，不经过 `Create → Add` 迁移链
 - Query 并发读优先用 copy-on-write 快照发布，而不是加锁
-- Query snapshot 直接内联在 `QueryCache` 上（`_snapshotArchetypes`、`_snapshotChunkViews`、`_lastArchetypeCount`、`_archetypeChunkCounts`）
+- Query snapshot 直接内联在 `QueryCache` 上（`_snapshotArchetypes`、`_snapshotChunkViews`、`_lastArchetypeCount`、`_lastGrowth`）
 - **追加型缓冲只有一种增长策略**（2026-11-30）：`ArrayGrowth.EnsureLength(ref arr, length, min)` / `NextLength(current, length, min)` = `max(length, min, min(2·current, Array.MaxLength))`，检查内联、增长 `NoInlining`。CommandStream 的 stores/batch/pending/destroy/preflight 缓冲、ComponentStore、World 的 records/free ids/destroy scratch/replay map/Create 缓存、QueryCache、watch 与 `EntityVersionSet`、`EntityFieldResolver` 都用它（取代 `CommandStream.EnsureCapacity<T>` 与各处 `0x7FFFFFC7`/`0x40000000`/`maxArray` 魔数）。刻意不用它的：精确尺寸缓冲（`WorldStateSnapshot` 捕获/恢复目标、`_destroyRowMarks`）、`FrameDelta` 增长（禁改区）、`FrameLookup` 哈希表 rehash、Archetype 存储与段数组（增长形状决定 chunk 布局）
 - **Archetype 支持单块/分段双模式**：单块模式下 Archetype = 1 个连续存储块；分段模式下 Archetype = N 个固定大小 Segment，详见 `kb-chunk-storage.md`
 - **World 拆分为 partial 文件**（按职责分组），详见 `kb-architecture-review.md` §10。主文件保留字段声明、component 读写、Clone、Replay
@@ -166,7 +189,7 @@ updated: 2026-12-13
 - **DebugMetrics 已删除**：YAGNI 清理，不再维护 debug 计数器和报告 API。替代方案：`ArchetypeStats` 纯快照式诊断（`World.GetArchetypeStats()`），零新增状态、零热路径开销。曾经的 `WorldStats`/`World.GetStats()` 只是 `EntityCount`/`EntityCapacity`/原型数的第二份表示，2026-11-30 删除（破坏性变更）
 - ~~**ICommandRecorder 保留**~~ — 已删除（YAGNI）。测试层直接使用 `CommandStream`
 - **Edge cache 内联**：增删目标缓存直接挂在 Archetype 上（`Archetype?[]` 按 componentId 直索引），无需独立 ArchetypeEdges 对象
-- **迁移拷贝内联**：`CopyRowAcrossEdge` 直接在 Archetype 上实现，无需 MigrationPlan class。两侧列都按签名排序，单组件边上只差一列：多出那一列之前列号相同，之后差 1，所以按列号逐列拷贝，不再按类型查列（2026-12-01 取代 `CopySharedComponentsFrom`）
+- **迁移拷贝内联**：`CopyRowsAcrossEdge` 直接在 Archetype 上实现，无需 MigrationPlan class。两侧列都按签名排序，单组件边上只差一列：多出那一列之前列号相同，之后差 1，所以按列号逐列拷贝，不再按类型查列（2026-12-01 取代 `CopySharedComponentsFrom`）
 - `EntityCount` 在所有构建配置下都只统计 **alive entity**；reserved pending id 不计入结果
 - **Query 迭代顺序契约**（2026-07-19 由"创建顺序"升级为"签名排序"；2026-10-06 改用稳定类型身份，消除跨 World 注册顺序干扰）：
   - **Archetype 顺序** = 将每个签名内的组件类型身份按 ordinal 排序，再对身份序列做字典序比较，前缀相同则短签名在前。v5 可持久化类型的身份为精确 `AssemblyQualifiedName`；不得直接比较按运行时 `ComponentType.Value` 排列的成员。`PublishArchetypeSnapshot` 在新 archetype 发布时排序插入；原 `Signature`、组件列和 FrameDelta wire 仍使用运行时 ID。
@@ -228,15 +251,15 @@ world.Destroy(e);
 - 第一次读：`World.cs`（字段声明+component 读写）→ `World.EntityLifecycle.cs`（Create/Destroy）→ `World.StructuralChange.cs`（Add/Set/Remove）→ `Archetype.cs`（metadata+edge cache）→ `Archetype.Storage.cs`（存储操作）→ `ChunkView.cs`（公共视图）
 - 用户 API 层：`ChunkView.cs`（公共 batch 视图）、`Query.cs`（用户 Query struct）
 - EntityAccessor：`EntityAccessor.cs`（ref struct，单实体多组件直读）
-- 修 bug：`World.EntityLifecycle.cs`（实体版本校验）→ `World.StructuralChange.cs`（迁移逻辑）→ `Query.cs`（快照刷新逻辑）
+- 修 bug：`World.EntityLifecycle.cs`（实体版本校验）→ `World.StructuralChange.cs`（迁移逻辑）→ `QueryCache.cs`（快照刷新逻辑）
 
 ## 坑点
 
-- 迁移由唯一的 `MoveEntity(entity, sourceInfo, destination, extraColumn, isAdd)`（`World.StructuralChange.cs`，AggressiveInlining，返回目标行）完成：分配目标行、更新 record、沿窄侧签名拷贝共享列（宽侧跳过 `extraColumn`）、源行 swap-remove。`sourceInfo` 按值传入，仍持有旧位置，期间不执行用户代码。没有 try/catch 回滚——列号在移动前已解析，剩下的只是新行上的算术与 memcpy；异常区还会阻止内联（2026-11-30 删除，原 `MoveEntityCore`/`FinishMoveEntity`/`MoveEntityFromBytes` 合并）
+- 单行迁移由 `MoveEntity(entity, sourceInfo, destination, extraColumn, isAdd)`（`World.StructuralChange.cs`，AggressiveInlining，返回目标行）完成：分配目标行、更新 record、沿窄侧签名拷贝共享列（宽侧跳过 `extraColumn`）、源行 swap-remove。`sourceInfo` 按值传入，仍持有旧位置，期间不执行用户代码。没有 try/catch 回滚——列号在移动前已解析，剩下的只是新行上的算术与 memcpy；异常区还会阻止内联（2026-11-30 删除，原 `MoveEntityCore`/`FinishMoveEntity`/`MoveEntityFromBytes` 合并）
 - swap-remove 必须同时移动 entity 和每个组件列的对应 byte block（`Archetype.Storage.cs: RemoveAt(row, records)`，它自己修正被移动实体的 `RowIndex`）
 - `RemoveAt(row, records, moveData: false)` 只移动 entity 列和 record，组件字节由调用方补：目前只有 `World.DestroyEachIfAlive`（CommandStream Submit 的 Destroy 阶段）这样用，它在最后从被搬动实体最初的行拷一次。别的调用方不要传 false，除非也能证明源行在补拷前不会被写（见 `kb-command-stream.md`“Submit 热点第二轮”）
-- Archetype 扩容后 `_columnByteOffsets` 重新计算；`CopyRowAcrossEdge` 在调用方 `AddEntity` 之后才解析两行各自的 chunk 数据基址与列偏移（每行一次），拷贝期间两侧都不会再分配，因此安全
-- `CopyRowAcrossEdge` 必须保持 `AggressiveInlining`（2026-12-02）：每行解析一次 chunk 基址后 IL 变大，不加标记时 JIT 不再把它内联进 `ApplyMixed`/`ApplyTypedAdd`，3 列的 addremove Submit 反而慢 7%；加上后 addtag8 −13%、addremove −3%。数字见 `kb-command-stream.md`“第三轮”
+- Archetype 扩容后 `_columnByteOffsets` 重新计算；`CopyRowsAcrossEdge` 在调用方 `AddEntity` 之后才解析两行各自的 chunk 数据基址与列偏移（每行一次），拷贝期间两侧都不会再分配，因此安全
+- `CopyRowsAcrossEdge` 必须保持 `AggressiveInlining`（2026-12-02）：每行解析一次 chunk 基址后 IL 变大，不加标记时 JIT 不再把它内联进 `ApplyMixed`/`ApplyTypedAdd`，3 列的 addremove Submit 反而慢 7%；加上后 addtag8 −13%、addremove −3%。数字见 `kb-command-stream.md`“第三轮”
 - `KillEntityRecords`（`Destroy(query)` 与 `Destroy(span)` 的批量记录回收）把 `_records`/`_freeIds`/`_freeIdCount` 读进局部变量再循环：record 写经过 byref，JIT 之后会重读所有字段。`Destroy(query)` 快约 10%；逐个路径 `KillEntityRecord` 共用同一个 `KillRecord` 体
 - `Create<T...>` 如果复用 `Add` 迁移路径，会留下中间态 archetype
 - Edge cache 用 `Archetype?[]` 按 componentId 直索引，当组件 ID 稀疏时数组可能膨胀

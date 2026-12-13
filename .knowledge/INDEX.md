@@ -17,9 +17,9 @@ updated: 2026-12-13
 |---|---|
 | **入门 / 导航** | `kb-design-rationale.md`（**新人必读**：为什么是这样而不是那样）、`kb-glossary.md`（术语表）、`kb-perf-harnesses.md`（perf harness 消歧；机器忙时的固定核交错 A/B）、`kb-lockstep-playbook.md`（帧同步端到端 spine）、`kb-code-review-findings.md`（**审阅前必读**：已修复 bug 索引 + 按模块分段的已排除非 bug 猜想） |
 | Workspace（仓库导航/脚本/流程） | `kb-repo-overview.md`、`kb-profiling-workflow.md`、`kb-throughput-workflow.md` |
-| MiniArch.Core（ECS 运行时） | `kb-core-ecs.md`（free-id、结构迁移与生命周期 A/B）、`kb-architecture-review.md`、`kb-chunk-storage.md`（一种 chunk 表示：flat 存储即 chunk 0，零拷贝晋升）、`kb-cache-optimization.md`、`kb-partition-prototype-report.md` |
+| MiniArch.Core（ECS 运行时） | `kb-core-ecs.md`（列偏移、数组对照、free-id、整组迁移与生命周期 A/B）、`kb-architecture-review.md`、`kb-chunk-storage.md`（一种 chunk 表示：flat 存储即 chunk 0，零拷贝晋升）、`kb-cache-optimization.md`、`kb-partition-prototype-report.md` |
 | MiniArch.Core CommandStream | `kb-command-stream.md`（2026-12-13 重写：连续切片、单遍直接提交、Clone 索引与 12 场景 A/B；typed/wire 共用规则、录制期折叠、写出期预算、回滚时间线、接收路径分段测量与 `FrameDelta` 编解码 JIT 坑点；2026-12-05 可读性清理：`ReplayCore` 四种重构全部变慢的实测）、`kb-deferred-create-design.md` |
-| MiniArch.Core Query | `kb-query-invalidation.md`、`kb-parallel-query.md` |
+| MiniArch.Core Query | `kb-query-invalidation.md`（原型数 + World 段追加计数，热检查 O(1)）、`kb-parallel-query.md` |
 | 声明式查询层价值验证（非语言实现） | `kb-query-language-value.md`（QueryPlan.ValueLab 正反例 + GodBrave 实际查询、既有规则 IR 与编译摊销；区分优化层价值与 SQL 文本必要性） |
 | MiniArch.Core ChangeTracking | `kb-change-tracking.md`（World.Watch pull-event 模型：唯一值 watch `ChangeWatch<TComponent,TValue,THandler>` + TransitionWatch，Snapshot+Diff，共用 EntityVersionSet；为什么不是 push event） |
 | MiniArch.Core Snapshot | `kb-snapshot-persistence.md`（按列双校验与 A/B、保行序 Checkpoint v1 / v5 canonical wire + V5FormatSentinelTests 字节哨兵、严格 Load、双 checksum（仅 `World.Checksum`/`CanonicalChecksum` 入口；AQN 含程序集版本，发版即改 checksum）、版本单源 free-list 与 Capture/Restore 时间线） |
@@ -27,7 +27,7 @@ updated: 2026-12-13
 | MiniArch.Diagnostics（诊断工具） | `kb-ecs-diagnostics.md`（WorldDiff、WorldValidator、EntityDump、WorldDigest） |
 | MiniArch（用户 API 分层） | `kb-component-bucket-index-mvp-report.md`（ComponentBucketQuery MVP 最终报告——确定性 per-key scan、调用者提供 span 模式、零 core 入侵、正确性模型与性能矩阵）、`kb-frame-read-models.md`（Frame Read Models ValueLab / **FrameLookup&lt;TKey&gt; 已发布**：compact CSR 最小形态可用；逐 row DirectForEach、chunk-run、LinkedRow、DenseInt、EntityArray 均 No-Go；hot bucket/entity-only 禁用区间）、`kb-managed-entity-sidecar-evaluation.md`（Entity -> managed object sidecar 价值验证 No-Go：打败 dictionary 但未优于 competent dense user，serialization 不进 v1） |
 | MiniArch.Tests（测试组织） | `kb-test-workflow.md`（只引用 `src/MiniArch`；测试地图、sln 成员强制、`deadcode.ps1`、PublicApiSentinel 含构造函数；span 批量删除测试须 > 8 个 handle） |
-| MiniArch.Benchmarks（对比数据 + throughput/profile-query/command-buffer 运行模式） | `kb-ecs-comparison.md`、`kb-perf-harnesses.md`、`kb-throughput-workflow.md` |
+| MiniArch.Benchmarks（对比数据 + throughput/profile-query/command-buffer/world-access 运行模式） | `kb-ecs-comparison.md`、`kb-perf-harnesses.md`、`kb-throughput-workflow.md` |
 | HeroPipeline.Tests | `kb-hero-pipeline-regression.md`（只剩 HeroComing.Perf 用的 pipeline 代码 + `ActionOwnerTests`；`PipelineBenchmarkTests` 已于 2026-11-30 删除） |
 | HeroComing.Perf（回归门禁） | `kb-hero-pipeline-regression.md` |
 | **浸没测试（必读）** | **`kb-soak-test.md`**（**🚨 这个测试存在！所有 miniArch 改动后应运行** — 长周期随机操作正确性验证器，已发现 6 个 Submit/Replay 不一致 bug（B1-B6），另有 B7-B17 来自代码审阅 / 用户报告） |

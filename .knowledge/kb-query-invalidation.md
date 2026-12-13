@@ -1,8 +1,8 @@
 ---
 title: Query Invalidation System
 module: MiniArch.Core Query
-description: Sorted archetype snapshot + full-scan cache rebuild on count change, per-archetype ChunkCount refresh for chunked growth
-updated: 2026-11-30
+description: Constant-time hot check via world archetype count and physical segment appends; sorted rematch or view-only refresh
+updated: 2026-12-13
 ---
 # Query Invalidation System
 
@@ -10,7 +10,7 @@ updated: 2026-11-30
 
 - 检测 Query 匹配的 archetype 集合是否发生变化
 - 决定何时刷新 Query 的快照（archetype + chunk view 列表）
-- 变化时**全量重建**而非增量 append（archetype 创建是冷路径，全量扫描可接受）
+- 热路径 O(1)；新原型全量匹配，已有原型追加段时按需只重建 views
 
 ## 架构
 
@@ -23,26 +23,13 @@ updated: 2026-11-30
 
 ### QueryCache 内的结果失效
 
-- 核心组成：
-  - **`World.ArchetypeCount`**：当前 archetype 数组长度（archetype 创建时只增不减）
-  - **`QueryCache._lastArchetypeCount`**：上次刷新时记录的 archetype 数量
-  - **`QueryCache._requiredMask/_excludedMask/_anyMask`**：构造时预计算的 filter bitmask，不可变
-  - **`QueryCache._refreshLock`**：double-check locking 用于并发只读场景
-  - **`QueryCache._archetypeChunkCounts[]`**：每个匹配 archetype 在建 view 时的 `Archetype.ChunkCount`（与 `_snapshotArchetypes` 平行），检测追加段。flat 是 chunk 0，晋升后 chunk 0 就是 segment 0，所以晋升本身不改变计数，view 也仍然有效
+`GetArchetypeSpan`、`GetArchetypeArray`、`GetChunkViewSpan` 都先经 `EnsureRefreshed()`。Debug 先 `AssertNoStructChange()`。热路径比较 `World.ArchetypeCount` 和 `World.SegmentAppends.Count` 与 `Volatile.Read` 的 `_lastArchetypeCount`、`_lastGrowth`；一致就返回，不逐个检查匹配原型。
 
-- **两段式失效**（`src/MiniArch/Core/QueryCache.cs` `EnsureRefreshed`；每个访问器都经它，开头 `_world.AssertNoStructChange()` 在 Debug 下检查借用期结构变更）：
-  1. 快路径：`_world.ArchetypeCount == _lastArchetypeCount` → 跳过 archetype 匹配阶段
-  2. 慢路径 A：archetype 数量变 → `Refresh()` → `RebuildCache()`（**全量扫描 0..N**，archetype 排序插入可能出现在任何位置，不再支持 append-only），末尾调用 `RebuildChunkViews()`
-  3. 慢路径 B：已有匹配 archetype 的 `ChunkCount` 变（chunked 追加段）→ `RefreshViewsOnly()` → `RebuildChunkViews()`（不重做 match，只重建 ChunkView）
+发生变化才进 `Refresh()`，锁内 double-check：
 
-- 数据流：
-  1. 新 Archetype 创建时 `PublishArchetypeSnapshot()` 按稳定组件类型身份集合排序插入（`FindInsertIndex` 二分查找 + 分段 `Array.Copy`），原子替换更大的 archetype 数组
-  2. QueryCache 的访问器（`GetArchetypeSpan()` / `GetArchetypeArray()` / `GetChunkViewSpan()`）都先调用 `EnsureRefreshed()`
-  3. `if (_world.ArchetypeCount != _lastArchetypeCount)` 数量变化则进入 `Refresh()`
-  4. 已有匹配 archetype 的 `ChunkCount` 变化触发 `RefreshViewsOnly()`；flat→chunked 晋升不改变计数（都是 1），view 指向的 chunk 0 晋升后就是 segment 0，无需刷新
-  5. `Refresh()` 下用 lock double-check → `RebuildCache()`（全量扫描 0..N：一次 pass 计数，二次 pass 填充快照，clear trailing，再 `RebuildChunkViews()`）
-
-- Chunk 快照：每个匹配 archetype 的每个 chunk 一个 ChunkView（flat 原型 1 个，分段原型每段 1 个），见 `kb-chunk-storage.md`。
+1. 原型数变（含首次）：`PublishArchetypeSnapshot` 按稳定组件身份集合排序插入，`RebuildCache()` 全量匹配两遍（计数、填充并清尾），再重建 views。
+2. 仅发生物理追加：对已匹配原型求 `ChunkCount` 总和。段只增不减，和等于 `_chunkViewCount` 就证明追加在查询之外，不分配、不重建、不增 `RefreshCount`。否则只重建 views，不重做匹配。
+3. `RebuildChunkViews` 按原型、chunk 顺序填充，每个物理 chunk 一个 view（含空段）。快照就绪后才 `Volatile.Write` 发布 `_lastGrowth` 再 `_lastArchetypeCount`。
 
 ## 决策
 
@@ -51,19 +38,17 @@ updated: 2026-11-30
 - **archetype 数量代替全局版本号**：`ArchetypeCount` 直接用 archetype 数组长度，语义更清晰。
 - **filter mask 预计算到构造时**：`_requiredMask`/`_excludedMask`/`_anyMask` 在 Query 构造时一次性计算为 readonly 字段，匹配时直接使用。
 - **512-bit ComponentMask 手动展开**：8×ulong 逐个比较，手动展开无循环。在 <64 组件的典型场景下只需 1 条 AND 指令。
-- **分段变化检测只看 `ChunkCount`**（2026-11-30）：flat 存储是 chunk 0，ChunkView 只存 chunk index（恒 ≥ 0），所以不再需要 mode-aware 的 view shape（`ExpectedViewShape`/`NonChunkedShape`/`_archetypeExpectedViews` 已删除）。追加段时只重建 ChunkView，不重做 archetype match。
+- **只记录物理追加**（2026-12-13）：World 创建的所有原型共享一个 `Archetype.SegmentGrowth`，不反向持有整个 World；独立测试原型可不传。`GrowChunked` 每成功追加一段立即递增，后续段分配失败也不会漏报。flat 扩容不计，晋升本身仍为 chunk 0，不计。无需给每次结构操作打版本，也不再保存每 query 的平行计数数组。
 
 ## 认知模型
 
-- 先按描述复用一个 QueryCache，再由该 cache 决定结果是否过期；“找到同一查询”和“刷新查询结果”是两个不同职责，不需要两张身份缓存。
-- 结果失效仍有两段：
-  - 第一段：archetype 数量没变 → 直接进入第二段；数量改变 → 全量重建匹配和 views。
-  - 第二段：每个已匹配 archetype 的 `ChunkCount` 没变 → 跳过刷新；变了 → 仅重建 views。
+按描述复用 QueryCache，按原型数确定是否重新匹配，按追加计数确定是否需要复核视图。只有**无变化的检查**是常数时间，消费 views 仍要逐块取列、遍历实体；测量见 `kb-core-ecs.md`。
 
 ## 入口
 
-- `src/MiniArch/Core/QueryCache.cs`：`EnsureRefreshed()`、`Refresh()`、`RebuildCache()`、`RefreshViewsOnly()`、`RebuildChunkViews()`；`Matches` 是 private
+- `src/MiniArch/Core/QueryCache.cs`：`EnsureRefreshed()`、`Refresh()`、`RebuildCache()`、`RebuildChunkViews()`；`Matches` 是 private
 - `src/MiniArch/Core/World.QueryCache.cs`：`GetOrCreateQueryCache` 的单缓存发布、archetype snapshot 发布
+- `src/MiniArch/Core/Archetype.Storage.cs`：`GrowChunked` 记录物理段追加；`WorldAccessTests` 覆盖并发只读刷新与不相关追加
 - `src/MiniArch/Core/World.cs`：缓存字段/清理、fresh-world slot guard、`ArchetypeCount` 属性
 - `tests/MiniArch.Tests/Core/QueryTests.cs`：热缓存复用/零分配、冷启动并发等价描述共享、仅有 query 的 World 初始化拒绝
 - `tests/MiniArch.Tests/Core/QueryFilterTests.cs`：类型集合规范化、Any 顺序、Exact 隔离、等价描述共享同一 cache
@@ -71,17 +56,14 @@ updated: 2026-11-30
 ## 坑点
 
 - 不要把有序 archetype snapshot 当成 append-only 数组；旧文档中的增量尾扫不适用于当前 `RebuildCache`
-- `Refresh` / `RefreshViewsOnly` 都用 `lock (_refreshLock)` + volatile publish，并发只读场景安全
-- `_archetypeChunkCounts[]` 是 reader 快路径的"ChunkView 已刷新"信号，必须在 `_snapshotChunkViews` 和 `_chunkViewCount` 发布之后再 `Volatile.Write`；否则另一个 reader 可能看到计数已匹配但仍读到旧 `ChunkView`
-- Query 缓存代码在 `World.QueryCache.cs` partial 文件中，修改时要注意 partial 类的编译范围
-- chunk view 数量 = 所有匹配 archetype 的 `ChunkCount` 之和，不等于 archetype 数量
-- （历史）2026-11-30 前 flat view 存 segment index `-1`，晋升后会访问 segment `-1`，所以当时必须比较 mode-aware shape；flat 成为 chunk 0 后这个坑不存在了
-- `EnsureRefreshed` 每次访问结果都会调用：先比较一个 archetype count，再逐个检查已匹配 archetype 的 `ChunkCount`；不能把它描述成固定两次 int 比较
+- `Refresh` 支持并发只读；结构写入必须独占，不能和读取并发。计数不能早于快照发布，否则另一个 reader 会误用旧 views。
+- `RestoreState` 回滚逻辑行，不移除原型或物理段，不回滚追加计数。若将来允许缩段，匹配段总数不变就不能再证明每个原型都没变。
+- flat 晋升保留 chunk 0 的含义，不表示用户可跨结构操作借用 ChunkView 或 Span。详见 `kb-chunk-storage.md`。
 
 ## 竞品对比
 
 | | miniArch | Arch | Friflo |
 |---|---|---|---|
-| 失效检测 | archetype 数量 + per-archetype `ChunkCount`（两段式） | Archetypes 集合 hash code | archetype 数量比较 |
+| 失效检测 | 原型数 + World 段追加计数 | Archetypes 集合 hash code | archetype 数量比较 |
 | 重建策略 | 数量变化时全量匹配；chunk 数变化时仅重建 views | 全量重建 | 增量 append |
 | 匹配算法 | 8×ulong 手动展开 | uint[] + SIMD Vector | Vector256 / 4×long fallback |

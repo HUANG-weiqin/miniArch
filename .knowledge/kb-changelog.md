@@ -34,6 +34,13 @@ updated: 2026-12-13
 
 - 旧条目里的符号、测试数和性能数字是当时的快照，可能已改名、删除或被后来的测量推翻；引用前先到模块页或代码里确认。
 
+## 2026-12-13 World 随机访问、Query 热检查与有序整组迁移（基于 `120020c`）
+
+- 按组件 id 同表取列号和偏移；Query 热检查只看原型数和物理追加计数；typed Submit 验证完整有序前缀后按列搬迁，未命中退回标量。运行时净减 17 行，未改公共 API、存档或 wire。保留 16 B EntityRecord。
+- 同一 Release 程序 6 对 A/B：24 项乱序读写综合吞吐 +24.97%，64 原型 1024 实体完整移动 +14.3%，有序整组迁移 2.53–2.62×，乱序 −0.4%。原命令流 12 项 4 对综合 −0.13%，`snapshot-only` 独立 12 对复核 −1.91%。数据与边界见 `kb-core-ecs.md`、`kb-command-stream.md`，原理及复现见 `kb-query-invalidation.md`、`kb-perf-harnesses.md`。
+- `WorldAccessTests` 新增 8 例，新旧版均通过；隔离变异分别漏掉扩容后的偏移重建、段追加计数、版本比较或末两行校验，均被捕获。Release 1116+2，Debug 1129+2，均一次通过，构建 0 警告。Hero Movement 3966.7、Attack 2495.4 rounds/s，内存 OK。
+- 16000 帧跨版差分输出逐字节一致。单端 soak 2 万帧、4 host soak 1 万帧、双 determinism、BulletLockstep Slice 2–10、8/16 帧回滚 smoke 均通过；`RollbackState.Perf` 6 项稳态 0 B。
+
 ## 2026-12-13 Checksum 与快照按列编码（基于 `22328ec`）
 
 - 两种 SHA-256 校验、v5 与 Checkpoint 共用行列写出。兼容布局按 chunk 取活行，其他布局按字段编码；v5 仅为乱序原型租行号数组，按 slot 生成排列。双校验的观察范围、文件格式和公开 API 不变。

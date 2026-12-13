@@ -31,7 +31,7 @@ Archetype (单块 byte[] 或多 Segment，按列排布所有组件数据)
   ├── 内联 edge cache: _addDestinationCache / _removeDestinationCache (Archetype?[] 直索引)
   └── ChunkView (public readonly struct 视图，屏蔽单块/多 Segment 差异)
   ↓
-QueryCache (archetype/chunk 快照 + 两段式失效: archetypeCount + per-archetype ChunkCount)
+QueryCache (archetype/chunk 快照 + 两段式失效: archetypeCount + World 段追加计数)
   ↓
 World (拆分为 5 个 partial 文件，三层 archetype 查找，编排一切)
   ↓
@@ -45,13 +45,13 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 - `Entity = (id, version)` 二元组；World 维护 `_records: EntityRecord[]`（唯一 version 权威）与 `_freeIds: int[]`（有序 LIFO id 栈）。不再存冗余 `RecycledEntity`/`FreeEntityEntry` version。
 - 分配：free-list pop 后从 record 读 version，或 `_entitySlotCount++`。销毁：推进 version、清空 Archetype，RowIndex 改记压栈位置。`TryTakeFreeId` 核对版本和双向映射，stale 取消不得扰动新代 id。
 - 分配器操作只有一个 owner，且全部在单一写线程上运行（World 无内部同步）：`AcquireEntityId`（Create 路径）、`ReserveEntity`（CommandStream 预留与 placeholder Replay）、`KillEntityRecord(s)`、`TryReleaseReserved`、`TryTakeFreeId`、`CompactFreeIds`、`RepushFreeIds`；这些分配器操作只经 `EnsureFreeIdCapacity` 增长 free-list；Load/Clone 的 snapshot bridge（`InitializeSnapshotSlots`、`SetSnapshotFreeList`）在新建 World 上自行 `Array.Resize` `_freeIds`。带锁的 `ReserveDeferredEntity` 与 `_entityIdLock` 于 2026-11-30 删除（无生产调用者）
-- liveness 只有一个谓词 `TryGetLocation`；需要抛错的入口经 `RequireLocation` → 冷路径 `ThrowNotAlive`（从未创建 / slot 空 / 版本已更新三分诊断）
+- liveness 只有一个谓词 `TryGetLocation`；需要抛错的入口经 `RequireLocation` → 冷路径 `throw NotAlive(entity)`（从未创建 / slot 空 / 版本已更新三分诊断）
 - 代码位置：`World.EntityLifecycle.cs`
 
 ### 2. 存储 (Archetype)
 - 按列排布所有组件数据，swap-remove 删除行
 - 读取/写入：`Unsafe.As<byte, T>(ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_data), columnOffset + row * elementSize))`
-- `_componentIdToColumnIndex: int[]`：component id → 列索引 direct map
+- `_columns: Column[]`：组件 id → (列号, 当前字节偏移)，flat 扩容后更新
 - **双存储模式**（详见 `kb-chunk-storage.md`）：
   - 非 chunked：单 `_data: byte[]` + `_entities: Entity[]`，容量恒 ≤ 一段（ctor 夹取）；翻倍目标 `max(required, 2·cap)` 超过一段即晋升（2026-11-30），因此非空 chunk 行数序列只取决于当前行数（`EntityCount`）与段容量（`GetChunkRowCount = clamp(_count − i·segCap, 0, segCap)`）；只有 `ChunkCount`（空尾段个数）取决于峰值/历史
   - chunked：`Segment[] _segments`，每 segment 固定容量（目标 ~2 MB/segment），单向晋升不回退
@@ -98,9 +98,9 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 ### 6. Query 系统
 - World 用唯一的 `Dictionary<QueryDescription, QueryCache>` 复用查询；miss 时才将 `Type` 集合编译为 `QueryFilter`，由 `QueryCache` 保存匹配数据及 archetype/chunk view 结果。发布与失效细节见 `kb-query-invalidation.md`。
 - **两段式失效**（`Core/QueryCache.cs` `EnsureRefreshed`）：
-  - 快路径：`World.ArchetypeCount == _lastArchetypeCount` → 不扫
+  - 快路径：原型数与物理追加计数均未变化 → 不扫
   - 慢路径 A：archetype 数量变 → `Refresh` / `RebuildCache`（全量匹配；World 的有序 archetype snapshot 会在中间插入，不能只扫尾部）
-  - 慢路径 B：matched archetype 的 `ChunkCount` 变（chunked 追加段）→ `RefreshViewsOnly`（不重做 match，只重建 ChunkView）；晋升不改变 `ChunkCount`，flat view 指向的 chunk 0 晋升后仍有效
+  - 慢路径 B：仅段追加计数变 → `Refresh` 核对匹配段总数，有变才重建 ChunkView；晋升不改变 `ChunkCount`，flat view 指向的 chunk 0 晋升后仍有效
 - `Matches`：mask 预过滤 + `Signature.Contains` fallback for id ≥ 512
 - 用户层 `MiniArch.Query` 是 struct facade：`GetChunks()` 零拷贝、`ForEachChunk` / `ForEachChunkParallel`；`OrderByComponent<T>` 每次枚举从 `ArrayPool` 租 `(值, Entity)` 缓冲，相等键按 `Entity.Id` 排；`OrderByEntityId` 不用池，而是在 `QueryCache` 上缓存排好的数组，以长度 + 按 chunk 算的 fingerprint 校验（未命中分配新数组）
 - 两类 chunk 迭代入口：
@@ -224,7 +224,7 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 ## 做得好的地方
 
 - **两层 archetype lookup**：Signature dict（权威）+ Mask dict（canonical-only，零分配 Replay 路径），每层职责单一
-- **两段式 query 失效**：archetypeCount 粗扫 + per-archetype `ChunkCount` 细扫
+- **两段式 query 失效**：原型数 + World 段追加计数，热检查 O(1)
 - **CommandStream typed store**：替代旧 entry stream 后反超 Friflo，详见 `kb-command-stream.md` vs Friflo 段
 - **FrameDelta packed byte format**：单一 buffer + varint + tag，零拷贝网络发送
 - **唯一的 `MoveEntity`**：无异常区、可内联，Add/Remove/raw Add 共用；`RemoveAt(row, records)` 自己修正被移动 record，调用方不再各自修正

@@ -26,7 +26,8 @@ updated: 2026-12-13
 | **LockstepFrame.Perf** | `tools/perf/LockstepFrame.Perf` | 本地单端 10 阶段、wire 字节与 8/16 帧回滚追帧；另有 `--checksums` 矩阵；不是实际网络计时 | µs、B/frame | 无固定 baseline | ❌ 双校验收敛检查 | `kb-lockstep-playbook.md` |
 | **RollbackState.Perf** | `tools/perf/RollbackState.Perf` | `CaptureState` / `CaptureState+RestoreState` 每帧耗时（7 次取最小）与每帧分配；场景：steady 1k/100k、flat/chunked 原型峰值后回落、原型每帧空/非空切换、回滚 + placeholder Replay。另有 `--scale` 大世界活列变化与窗口保留（不跑分配门） | us/frame、B/frame | 2026-11-30 改后：steady 1k 1.1/2.2；steady 100k 88/176；flat 峰值 30/51；chunked 峰值 191/418（capture / capture+restore µs）。耗时仅看趋势 | ⚠️ 分配门：任一场景稳态分配 >0 则退出码 1；耗时不设门 | `kb-snapshot-persistence.md` |
 | **WatchApi.Perf** | `tools/perf/WatchApi.Perf` | Watch API 专项：ChangeWatch（恒等/投影）与 TransitionWatch 秒级吞吐、steady-state allocation、发布验证 | ops/s | 见 `kb-change-tracking.md` WatchApi.Perf 段 | ❌ API 发布/优化验证 | `kb-change-tracking.md` |
-| **CommandStream.Profile** | `tools/perf/CommandStream.Profile` | 默认 7 场景专剖；`--matrix` 固定工作量 12 项，含 record/submit/snapshot/clear 分阶段 | ticks/s 或 µs/帧 | `compare.py` 指定两版 | ❌ CPU sampling 与 A/B | `kb-command-stream.md` |
+| **MiniArch.Benchmarks world-access** | `tests/MiniArch.Benchmarks` | 57 项访问、视图、完整移动及数组对照 | ns/实体或次、B/pass | `120020c` | ❌ A/B | `kb-core-ecs.md` |
+| **CommandStream.Profile** | `tools/perf/CommandStream.Profile` | 默认 7 场景专剖；`--matrix` 固定工作量 12 项，含 record/submit/snapshot/clear 分阶段；`--lifecycle` 14 项（含整组、乱序） | ticks/s 或 µs/帧 | `compare.py` 指定两版 | ❌ CPU sampling 与 A/B | `kb-command-stream.md` |
 | **CommandBufferGame.Perf** | `tools/perf/CommandBufferGame.Perf` | 稳态游戏 tick：query → record → Submit/Playback 到复用 world，MiniArch CommandStream vs Friflo vs Arch；含 query/record/apply 阶段占比、GC、heap delta | ticks/s | 见 `kb-commandstream-game-perf.md` | ❌ 竞品对比 | `kb-commandstream-game-perf.md` |
 | **GameTickSim.Perf** | `tools/perf/GameTickSim.Perf` | 场景化三方对比（MiniArch vs Arch vs DefaultEcs） | ticks/s | 见各场景 | ❌ 竞品对比 | `kb-gameticksim-scenarios.md` |
 | **FrifloGameScenarios.Perf** | `tools/perf/FrifloGameScenarios.Perf` | 15 场景跨 ECS 对比（MiniArch vs Friflo 3.x vs Arch 2.x），含子弹地狱/MMO/RPG/AI 等；另有 `--leader-projection`（单库 S12 复用率）、S16-ParallelSkew（2026-11-30 新增，仅测 MiniArch 并行分区倾斜） | ticks/s | 见各场景 | ❌ 竞品对比 | `kb-ecs-comparison.md` |
@@ -221,6 +222,23 @@ PY
 
 - 同一进程固定顺序跑 7 个世界，每个世界 5 项。先用独立世界覆盖有序、乱序、小世界与字段慢路径，避免快版只跑到 Tier 0。正式每项预热 5 块，量 9 块，取块耗时中位数；每块次数看 `ChecksumMatrix.cs`。建世界、校验、首次分配流容量不计时，Save 与 Checkpoint 都写复用的 MemoryStream；`SHA256-v5` 只哈希预制的不含 CRC 的 v5 payload。每个测项分别取两侧进程中位数，再用旧耗时除以新耗时，见 `kb-snapshot-persistence.md`。
 - 同样的两个目录不传 `--checksums` 则跑默认完整锁步帧。正式报告另跑 4 对，按规模对每进程总帧 p50、p99、Verify 等分别取中位数，见 `kb-lockstep-playbook.md`。
+
+### World 访问 A/B（2026-12-13）
+
+单跑 `dotnet run -c Release --project tests/MiniArch.Benchmarks -- world-access`。跨版按上面 CommandStream 配方准备独立目录：基线 `120020c`，构建项目和复制目录改为 `tests/MiniArch.Benchmarks`，两侧共用同一新版 harness，只替换 old 的 `MiniArch.dll`。以下代替最后的 `compare.py` 调用：
+
+```bash
+for i in 0 1 2 3 4 5; do
+  order='old new'; if ((i % 2)); then order='new old'; fi
+  for v in $order; do
+    dotnet "$d/$v/MiniArch.Benchmarks.dll" world-access >"$d/$v/$i.csv"
+  done
+done
+```
+
+- 正式测量父进程绑核 `0x5500`（按机器调整）。每进程先 prime 三轮，再测 7 个世界，各项热身 5 块、计时 9 块取中位数。仅 `views` 为 ns/次，其余 ns/实体；`B/pass` 为当前线程每轮分配。逐文件比较 57 行的 case、operation、entities、chunks、result 一致及分配为零；程序内核对求和及最终每个实体位置。
+- 各侧对 6 个独立进程取中位数，吞吐比 = old/new。仅 `get/ref/try/ref-two/access-two/set` × hot/flat/mixed/chunked 取等权几何平均。`ordered-get` 是创建序，不保证物理序；`array-id` 与 `version-row` 是简化参照。`move` 包含每次获取 views 和每块取两列，`array-move` 走相同 Span 循环，不等于手写数组极限。
+- 生命周期与命令流对照仍用上方 `CommandStream.Profile` 配方，基线同为 `120020c`，分别 `--lifecycle --pairs 6` 和 `--pairs 4`。`move-stream-shuffle` 的 Add 和 Remove 使用不同排列；两者若都用同一洗牌，下帧恰好又是物理序。
 
 ## 坑点
 

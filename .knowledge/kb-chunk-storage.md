@@ -79,7 +79,7 @@ EnsureCapacity(required):
 ### 2.3 行号映射
 
 - `GetChunkAndLocal(globalRow) = (globalRow >> _segmentBitShift, globalRow & _segmentMask)`，两种模式通用（flat 行恒 `< segCap`，所以落在 chunk 0）。段容量是 2 的幂，用 shift/mask，不是除法
-- 单 cell 热路径（`GetColumnRef`、`GetEntity`、`WriteEntityAt`）仍先判 `IsChunked`：flat 分支直接按行索引，省掉一次 shift/mask
+- 单 cell 热路径（`Cell`、`GetEntity`、`WriteEntityAt`）仍先判 `IsChunked`：flat 分支直接按行索引，省掉一次 shift/mask
 - `EntityRecord.RowIndex` 始终存全局行号，不变
 
 ### 2.4 存储相关文件
@@ -95,17 +95,17 @@ EnsureCapacity(required):
 // 简化示意；真实实现含切片重载与 DEBUG 断言，见 ChunkView.cs
 internal ChunkView(Archetype archetype, int chunkIndex)        // chunkIndex 恒 >= 0
 public int Count => _rowCount >= 0 ? _rowCount : _archetype.GetChunkRowCount(_chunkIndex);
-public Span<T> GetSpan<T>()                                    // Release 不检查 T 是否存在
-    => SpanAt<T>(_archetype.GetComponentIndexFast(Component<T>.ComponentType));
+public Span<T> GetSpan<T>()                                    // Release 由数组索引拒绝 −1
+    => SpanAt<T>(_archetype.OffsetOf(Component<T>.ComponentType));
 public bool TryGetSpan<T>(out Span<T> span)                    // 可选组件：缺 T 时返回 false + 空 span
-private Span<T> SpanAt<T>(int col)
+private Span<T> SpanAt<T>(int offset)
 {
-    var full = _archetype.GetChunkComponentSpan<T>(_chunkIndex, col);
+    var full = _archetype.SpanAtOffset<T>(_chunkIndex, offset);
     return _rowCount >= 0 ? full.Slice(_startRow, _rowCount) : full;
 }
 ```
 
-- `GetSpan<T>` 在 Release 下两种模式都不检查：chunk 的原型缺 `T` 时抛 `IndexOutOfRangeException`（2026-11-30 前 flat 原型抛 `ArgumentException`）；Debug 先断言并提示用 `TryGetSpan`。钉住：`ChunkColumnIndexTests.GetSpan_of_a_missing_component_throws_IndexOutOfRange_in_both_storage_modes`（`#if !DEBUG`）。
+- `GetSpan<T>` 在 Release 下两种模式都由数组索引检查拒绝 −1：chunk 的原型缺 `T` 时抛 `IndexOutOfRangeException`（2026-11-30 前 flat 原型抛 `ArgumentException`）；Debug 先断言并提示用 `TryGetSpan`。钉住：`ChunkColumnIndexTests.GetSpan_of_a_missing_component_throws_IndexOutOfRange_in_both_storage_modes`（`#if !DEBUG`）。
 - `TryGetSpan<T>(out Span<T>)` 取代了旧的公开 `TryGetComponentIndex<T>` + `UnsafeGetComponentSpanAt<T>(index)` 组合：同一件事（可选组件取列）只留一个公开入口，且不再允许把一个原型的列号用到另一个原型上。`GetSpan`/`TryGetSpan` 共用私有 `SpanAt<T>`。
 - flat 原型晋升后，指向 chunk 0 的旧 view 仍然有效（flat 数组就是 segment 0），所以 Query 只在原型的 `ChunkCount` 变化时重建 view（`kb-query-invalidation.md`）。
 
@@ -141,7 +141,7 @@ PromoteToChunked():
 | `CopyRows(src, srcOffsets, srcRow, dst, dstOffsets, dstRow, rows)` | 在两个存储块之间拷连续行（实体 + 全部列，各自的列偏移）；块 = chunk 或 packed backup | `GrowFlat`、`CopyRowsFrom`、`CopyToPackedBackup`、`RestorePackedBackup` |
 | `CopyRowsFrom(source)` | 把同签名原型的全部活行追加到本空原型（取代 `CopyColumnsFrom` 与 Clone 里逐行的实体修正）；非空目标抛 `InvalidOperationException` | `WorldClone` |
 | `CopyRow(src, dst)` | 一行的全部列（不碰实体列；取代 `CopyRemovedRow`/`CopySegmentColumn`） | `CompactRemoveRows`、`World.Clone(Entity)`（同原型克隆不再有 `ReferenceEquals` 特例） |
-| `CopyRowData` / `GetColumnRef` | 两个 chunk 数据数组间拷一行 / 单 cell 引用 | `RemoveAt`、`CopyRow` / `CopyComponent`、`GetComponentRefAt`（传 `Unsafe.SizeOf<T>()`）、raw 读写、`GetWritableComponentBytes` |
+| `CopyRowData` / `Cell` | 两个 chunk 数据数组间拷一行 / 单 cell 引用 | `RemoveAt`、`CopyRow` / `RefAtOffset`（传 `Unsafe.SizeOf<T>()`）、raw 读写、`GetWritableComponentBytes` |
 
 `RemoveAt` 先 `last = --_count`，删除末行直接返回 default。否则把原末行实体填入洞，修正其 record，按 `moveData` 决定是否 `CopyRowData`。flat 直接索引；`MoveLastChunked` 在行外处理跨段。死槽中的 Entity 是纯值，下次追加会覆盖，无需清零；不要把容量当活行数。
 
@@ -153,7 +153,7 @@ PromoteToChunked():
 
 `QueryCache.EnsureRefreshed()` 检测：
 1. 全局 Archetype 数量变化 → `Refresh()` → `RebuildCache()`（**全量扫描 0..N**；archetype 按签名排序插入，不支持 append-only 尾扫），随后 `RebuildChunkViews()`
-2. 已有匹配 Archetype 的 `ChunkCount` 变化（追加了段）→ `RefreshViewsOnly()`，不重做匹配
+2. 仅 World 段追加计数变化 → `Refresh()` 核对匹配段总数，有变才重建 views，不重做匹配
 
 每个匹配原型的每个 chunk 被包装为一个独立的 ChunkView。flat→chunked 晋升不改变 `ChunkCount`（都是 1），view 也不需要重建（§2.5）。
 
@@ -203,7 +203,7 @@ PromoteToChunked():
 ## 入口
 
 - **核心逻辑**：`Archetype.Storage.cs` 的 `EnsureCapacity()` / `PromoteToChunked()` / `AllocateRows()` / `RemoveAt()` / `CompactRemoveRows()` / `CopyRows()`
-- **查询适配**：`QueryCache.cs` 的 `RebuildCache()` / `RebuildChunkViews()` / `RefreshViewsOnly()` + `ChunkView.cs`
+- **查询适配**：`QueryCache.cs` 的 `RebuildCache()` / `RebuildChunkViews()` / `Refresh()` + `ChunkView.cs`
 - **测试**：`ArchetypeTests.cs`（`Chunked_mode_*`、`CopyRowsFrom_*`、并行读者）；容量/晋升回归 `ArchetypeCapacityTests.cs`；跨路径布局一致性 `ChunkLayoutParityTests.cs`；`GetSpan`/列索引 `ChunkColumnIndexTests.cs`；chunked 跨 chunk 行移动（dense 批量删除、晋升中的单实体 Clone）`ChunkedRowMoveTests.cs`
 
 ## Storage Invariants（集中参考）
@@ -231,7 +231,7 @@ PromoteToChunked():
 - `ChunkView.Count` 不能用字段缓存实体计数：普通视图必须实时读取（结构变更后缓存会大于实际 span → `IndexOutOfRangeException`），切片视图读自己的 `_rowCount`
 - `GetChunkAndLocal` 假设所有段**容量**等长、flat 不超过一段。不要再给段加独立的行数字段（行数是 `_count` 的派生量，§3.6），也不要让 flat 长过一段（chunk 0 的映射会失效）
 - 不要重新引入"全部实体的平坦数组"缓存：读者按 chunk 读即可，缓存需要失效点与并行发布锁（§3.5）
-- `ChunkView.GetSpan<T>` 在 Release 不检查 `T` 是否在该 chunk 的原型里；可选组件用 `TryGetSpan<T>`
+- `ChunkView.GetSpan<T>` 在 Release 缺 `T` 时抛 `IndexOutOfRangeException`；可选组件用 `TryGetSpan<T>`
 
 ### DEBUG 不变式断言
 

@@ -43,7 +43,7 @@ Archetype (3 partial files — 详见 kb-core-ecs.md)
 ├── _entities: Entity[]        // 8B/row, parallel to data (non-chunked)
 ├── _columnByteOffsets: int[]  // per-column byte offset into _data
 ├── _elementSizes: int[]       // per-column element size
-├── _componentIdToColumnIndex: int[]  // component id → column index
+├── _columns: Column[]  // component id → (index, offset), 8 B/槽（原 4 B）
 ├── _addDestinationCache: Archetype?[]      // 直索引，component id → 目标 archetype
 └── _removeDestinationCache: Archetype?[]   // 直索引，component id → 目标 archetype
            ↓
@@ -58,8 +58,8 @@ ChunkView (public readonly struct view, 直接包裹 Archetype 或其 Segment)
 | chunk transition | 数千次 | ✅ 3-5 次数组查找，可忽略 |
 | Entity Get/Set/Has | 取决于游戏逻辑 | ⚠️ `_records[id]` → 随机访问 |
 | Entity Create/Destroy | 取决于游戏逻辑 | ⚠️ 2 数组 × 2-4 次随机访问 |
-| Add/Remove component | 少见 | ⚠️ `Archetype.CopyRowAcrossEdge`（按“多出的一列”逐列拷贝，不再按类型查列） |
-| Query invalidation check | 每查询每帧 1 次 | ✅ 快路径: archetypeCount int-compare；未变时再逐个已匹配 archetype 比较 `ChunkCount`（flat 是 1）。不是固定两次 int 比较，详见 `kb-query-invalidation.md` |
+| Add/Remove component | 少见 | ⚠️ `Archetype.CopyRowsAcrossEdge`（按“多出的一列”逐列拷贝，不再按类型查列） |
+| Query invalidation check | 每次获取快照 | ✅ 热检查 O(1)：原型数 + World 段追加计数；仅冷路径核对匹配段总数，详见 `kb-query-invalidation.md` |
 
 ## 已应用的优化
 
@@ -134,10 +134,10 @@ struct EntityRecord {
 |------|------|------|
 | 列对齐 SIMD | **暂不做** | 热路径不用 SIMD；有需求时一行改 `_columnByteOffsets` 对齐 |
 | `MoveNext` per-row 值拷贝 | **测量后决定** | C# struct 返回通常优化为寄存器传递 |
-| 迁移拷贝顺序 | **已解决（2026-12-01）** | `CopyRowAcrossEdge` 按列号顺序拷贝；两侧列都按签名排序，单组件边上列号只差“跳过一列” |
+| 迁移拷贝顺序 | **已解决（2026-12-01）** | `CopyRowsAcrossEdge` 按列号顺序拷贝；两侧列都按签名排序，单组件边上列号只差“跳过一列” |
 | `EntityRecord` 压缩为无引用 metadata | **探索中** | 消除 8B Archetype 引用，但需间接寻址 |
 | NativeMemory + 64B alignment | **高天花板** | 单独替换 `byte[]` 不保证收益 |
-| ~~MigrationPlan 小优化~~ | **不存在** | 迁移拷贝已内联在 `Archetype.CopyRowAcrossEdge`，没有 MigrationPlan class |
+| ~~MigrationPlan 小优化~~ | **不存在** | 迁移拷贝已内联在 `Archetype.CopyRowsAcrossEdge`，没有 MigrationPlan class |
 
 ## 坑点
 
@@ -148,9 +148,9 @@ struct EntityRecord {
 
 ## 入口
 
-- **看迭代热路径**：`Core/QueryCache.cs` 的 `EnsureRefreshed()` / `RebuildCache()` / `RefreshViewsOnly()`
+- **看迭代热路径**：`Core/QueryCache.cs` 的 `EnsureRefreshed()` / `RebuildCache()` / `Refresh()`
 - **看实体随机访问**：`World.cs` 的 `TryGetLocation()`、`World.StructuralChange.cs` 的 `MoveEntity()`（唯一的行迁移实现）
-- **看 storage 布局**：`Archetype.Storage.cs` 的 `EnsureCapacity()`、`GetComponentRefAt<T>()`
-- **看迁移拷贝**：`Archetype.Storage.cs` 的 `CopyRowAcrossEdge()`、`CopySmall()`
+- **看 storage 布局**：`Archetype.Storage.cs` 的 `EnsureCapacity()`、`RefAtOffset<T>()`
+- **看迁移拷贝**：`Archetype.Storage.cs` 的 `CopyRowsAcrossEdge()`、`CopySmall()`
 - **看 Create cache**：`World.Create.cs` 的 `CreateArchetypeCache<T...>.Id` / `GetCachedCreateArchetype()`；交替 World 零分配回归见 `MultiWorldCreateArchetypeCacheTests`
 - **看 edge cache**：`Archetype.cs` 的 `_addDestinationCache` / `_removeDestinationCache`

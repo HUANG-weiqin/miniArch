@@ -41,6 +41,16 @@ Submit 的 typed apply (`ApplyPrepared`) 与 Snapshot 的 wire emit (`EmitPrepar
 
 ## 决策
 
+### 整原型迁移与标量回退（2026-12-13）
+
+`ComponentStore<T>.ApplyToWorld` 对首条非 Set 且至少两条的 store 尝试 `MoveWholeArchetypes`。仅消费连续的整组前缀，不排序、不建迁移计划。每组必须从存活的第 0 行开始，已有对应 Add/Remove edge，源和目标均 flat，目标无需扩容。先逐项对齐所有源行的操作和完整句柄（含 Version）。
+
+整组验证通过才按原序 `PlaceEntityInArchetype`，与单行共用 `CopyRowsAcrossEdge`，Add 再写新列，最后清空源计数。标量路径也会依次追加这些行，源端无幸存者，故不需要模拟中途 swap。任何条件不满足就从未处理位置按原循环执行，不再尝试后缀；stale、重复 Add 的失败点和已施加前缀不变。Replay 仍按原语义执行；`WorldAccessTests` 比对两种 checksum、逐行值、逆序尾部、slot 复用和异常前缀。
+
+`120020c` → 新版，4096 个实体交替 Add/Remove，6 对中位数，录制 + Submit（µs/帧）：单原型 `move-stream` 83.848 → 33.131（2.53×），两个有序组 87.607 → 33.484（2.62×）。交替不同排列以免下帧恰好按物理序时 98.455 → 98.887（−0.4%）；直接逐行迁移三项 +0.0%～+0.3%。旧命令流 12 项 4 对几何平均 −0.13%，其中 `snapshot-only` −3.0%（四对均慢），不能把整组收益推广到任意混合帧。原始数据 `docs/reports/2026-12-13-world-access-lifecycle.csv`、`docs/reports/2026-12-13-world-access-stream.csv`。
+
+额外单测 `--matrix snapshot-only` 12 对 AB/BA（同程序和核，独立进程，`docs/reports/2026-12-13-world-access-snapshot-recheck.csv`）：11 对变慢，整帧中位数 9.851 → 10.043 µs（吞吐 −1.91%），分段中 Snapshot 6.345 → 6.573 µs，分配仍为 16056 B/帧。此场景是 1000 次 Set + 新建 delta + Clear，不执行 Submit；不能归因于整组移动，未确定具体原因。
+
 ### real-id 取消与 Replay（2026-12-13）
 
 录制时立即按取消序释放，wire 按创建序 Release。`AlignCancelledBatchFreeListOrder` 只取仍处于取消后版本且仍空闲的 id，暂存在预检后不再查询的 `_pendingBatch` 前缀；每个 id 最多匹配一次。`RepushFreeIds` 稳定压缩后按创建序追加，不需扩容。deferred 无此步骤。Replay 即使中途失败也在 finally 压缩，保留已施加的前缀。原理、性能及内存边界见 `kb-core-ecs.md`。
