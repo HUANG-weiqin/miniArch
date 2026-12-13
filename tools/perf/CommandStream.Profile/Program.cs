@@ -63,6 +63,8 @@ internal interface IScenario : IDisposable
     string Description { get; }
     int LiveCount { get; }
     long Checksum { get; }
+    World World { get; }
+    FrameDelta? Delta => null;
     /// <summary>Run one tick. Returns cumulative nanosecond counters for each phase.</summary>
     (long recordNs, long submitNs, long snapshotNs, long clearNs) RunTick();
 }
@@ -197,6 +199,7 @@ internal sealed class ExistingSetScenario : IScenario
 {
     private const int EntityCount = 10_000;
 
+    public World World => _world;
     private readonly World _world;
     private readonly CommandStream _stream;
     private readonly Entity[] _entities;
@@ -258,6 +261,7 @@ internal sealed class ExistingSetMultiScenario : IScenario
 {
     private const int EntityCount = 10_000;
 
+    public World World => _world;
     private readonly World _world;
     private readonly CommandStream _stream;
     private readonly Entity[] _entities;
@@ -324,6 +328,7 @@ internal sealed class ExistingAddRemoveScenario : IScenario
 {
     private const int EntityCount = 10_000;
 
+    public World World => _world;
     private readonly World _world;
     private readonly CommandStream _stream;
     private readonly Entity[] _entities;
@@ -403,6 +408,7 @@ internal sealed class CreateSmall4Scenario : IScenario
     private const int EntityPool = 2_000;
     private const int BatchSize = 500;
 
+    public World World => _world;
     private readonly World _world;
     private readonly CommandStream _stream;
     private readonly Entity[] _pool;
@@ -489,6 +495,7 @@ internal sealed class CreateDuplicatesScenario : IScenario
     private const int EntityPool = 2_000;
     private const int BatchSize = 500;
 
+    public World World => _world;
     private readonly World _world;
     private readonly CommandStream _stream;
     private readonly Entity[] _pool;
@@ -567,6 +574,7 @@ internal sealed class CreateDestroyScenario : IScenario
     private const int EntityPool = 2_000;
     private const int BatchSize = 500;
 
+    public World World => _world;
     private readonly World _world;
     private readonly CommandStream _stream;
     private readonly Entity[] _pool;
@@ -645,9 +653,11 @@ internal sealed class SnapshotOnlyScenario : IScenario
     private const int EntityCount = 10_000;
     private const int OpsPerTick = 1_000;
 
+    public World World => _world;
     private readonly World _world;
     private readonly CommandStream _stream;
     private readonly Entity[] _entities;
+    public FrameDelta Delta => _lastSnapshot;
     private FrameDelta _lastSnapshot = new();
     private int _tick;
 
@@ -704,6 +714,12 @@ public static class Program
 {
     public static void Main(string[] args)
     {
+        if (args is ["--matrix", ..])
+        {
+            Matrix.Run(args[1..]);
+            return;
+        }
+
         var opts = Options.Parse(args);
 
         if (opts.List)
