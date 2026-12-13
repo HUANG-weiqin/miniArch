@@ -40,7 +40,7 @@ updated: 2026-12-13
 
 `SaveCore` / `LoadCore` 复用 v5 的 schema、字段编码、slot version、原型签名顺序、ordered free list、CRC32 与先验证后构造流程。差别：
 
-- 起始 LE32 为 `0x4D414350`、版本 1，两种 reader 互拒。`BuildCanonicalLayout(sortRows: false)` 不生成行排序索引；每个非空原型按物理顺序写 ID 与各列，读端验证 ID 范围和全局唯一而不要求递增。v5 仍要求严格递增。
+- 起始 LE32 为 `0x4D414350`、版本 1，两种 reader 互拒。checkpoint 跳过 `CanonicalLayout.OrderById`，不生成行排序索引；每个非空原型按物理顺序写 ID 与各列，读端验证 ID 范围和全局唯一而不要求递增。v5 仍要求严格递增。
 - 只用于已完成帧：`SaveCheckpoint` 在写流前拒绝 outstanding real-ID reservation；`LoadCheckpoint` 拒绝空原型以及没有归入活行或 free-list 的槽。空世界合法。两套 reader 都复制到 EOF，必须在传输层先限长；CRC 不是身份认证。
 - checkpoint 不是 canonical 字节域，不能直接拿 payload SHA-256 当 `CanonicalChecksum`。为何需要它、外部状态/注册顺序、双校验与接管流程见 `kb-lockstep-playbook.md`、`docs/api.md` 的 Catching up a replica。回归：`LockstepCheckpointTests`、BulletLockstep Slice 10。
 
@@ -131,7 +131,7 @@ Load 解析 identity 后为本地 `Type` 构建同一个 plan，并要求 identi
 
 ### 16 KiB 输出缓冲（2026-12-12）
 
-`BufferedSink<TInner>` 在字段编码后合并小写入，**不改 v5、排序和校验范围**。每次调用独占 `OutputBuffer` 池租数组，正常结束显式冲出尾块再取 hash 或写 CRC；异常只归还，不重试。超大写入冲出前缀后直通。覆盖两种 Save 与两种 checksum，不改诊断 `WorldDigest`。下表为 `a81e3bb` → 本轮，单位 µs/次：
+`BufferedSink<TInner>` 在字段编码后合并小写入，**不改 v5、排序和校验范围**。每次调用独占 `OutputBuffer` 池租数组，正常结束显式冲出尾块再取 hash 或写 CRC；异常只归还，不重试。当时超大写入冲出前缀后直通，未涉及 `WorldDigest`；12-13 起仅内部哈希可直通，诊断也复用字段编码。下表为 `a81e3bb` → 12-12 版，单位 µs/次：
 
 | 单原型 10k 实体 | Checksum | CanonicalChecksum | Save 到复用 MemoryStream |
 |---|---:|---:|---:|
@@ -139,7 +139,31 @@ Load 解析 identity 后为本地 `Type` 构建同一个 plan，并要求 identi
 | 打乱后销毁一半再补满 | 1894 → 531 | 2585 → 1180 | 1408 → 1072 |
 
 - 本机 .NET SDK 8.0.428，Release，affinity `0x5500`；两个组件各两个 int，打乱 seed 42。A/B/B/A/A/B 独立进程，预热 22 轮，轮换量 9 轮 × 5 次，取各组 3 个进程中位数的中位数。单独用计数流看 Save 写调用 60021 → 16；计时用普通 MemoryStream，不能按调用数推算加速比。两组世界 Save 全文件 SHA-256、两种 checksum 均逐项一致。
-- 仍有分配（如 v5 排序索引），不代表零 GC。`V5FormatSentinelTests` 钉住绝对值；`SnapshotWriteBufferingTests` 覆盖脏缓冲、精确边界 ±8 B、独立 SHA/CRC、写流抛错与嵌套 Save。
+- 当时仍有分配（如 v5 排序索引），不代表零 GC。`V5FormatSentinelTests` 钉住绝对值；`SnapshotWriteBufferingTests` 覆盖脏缓冲、精确边界 ±8 B、独立 SHA/CRC、写流抛错与嵌套 Save。
+
+### 2026-12-13 按列校验与 v5 行序
+
+**结论**：不换 SHA-256、不减少校验范围、不引入写屏障或跨帧缓存。相对 `22328ec`，7 类世界的 `Checksum()` 加速 2.45–4.20×，`CanonicalChecksum()` 2.03–5.47×，v5 写复用内存流 3.57–17.21×。4 host 实际逐帧校验的整帧结果见 `kb-lockstep-playbook.md`；不要把 Save 倍率套到游戏帧上。
+
+1. `ComponentPlan.IsNative` 只在小端、`nativeSize == wireWidth`、按协议顺序遍历的每个 leaf offset 都恰等于前缀宽度，且没有 bool 时成立。**相同大小不代表字节相同**。零宽 tag 无值字节。其他布局按 leaf 写，跳过 padding、归一化 bool，大端按 primitive 反转；宽度随 `LeafOp` 保存，不在每个 cell 重算。`WorldDigest` 的 `ValueCodec.Append` 也共用该判定；不支持的类型仍只有诊断可以回退到原始字节。
+2. `Checksum`、v5 与 checkpoint 共用 `WriteRows`。物理序或已经按 ID 排好的列若符合上述条件，直接按 chunk 写活行前缀，遇空尾段停止；不能跨段当一段，也不能把死槽算进去。需要重排时，ID 与各列按同一组行号读取。slot versions 与物理 ID 分块写 LE32，变长字段后的目标地址可能未对齐。大块可直送内部 hash，不能把 World 底层存储交给用户 Stream；流写入经本次调用的 16 KiB 缓冲，CRC 覆盖全部 payload，最后另写 trailer。
+3. v5 `CanonicalLayout.OrderById` 跨段检查递增性。只有乱序原型才租 `int[]`；若有乱序，按 ID 扫一次 slot 表，跳过空闲、预留和有序原型，把活 record 的行号写入对应排列。字典只用于定位，不按其枚举顺序输出。行序准备由逐原型比较排序变为 O(活行 + slots) 期望时间，**不含 schema/列排序**。极稀疏乱序世界也要额外扫 slots。只读填入的前缀，正常、异常及嵌套保存都按调用隔离归还；池可保留容量，不是常数空间。物理校验和 checkpoint 完全不构建行排列。
+
+**固定工作量对照**：5700X3D，.NET SDK 8.0.428，Release，掩码 `0x5500`。同一 `LockstepFrame.Perf.dll --checksums`，只换 `MiniArch.dll`，6 对 AB/BA 独立进程，默认分层编译。报告进程中位数，单位 µs/次；[420 行 CSV](../docs/reports/2026-12-13-checksum-matrix.csv) 含分配与摘要。各案例的双 checksum、两种完整文件的 SHA-256 和独立 v5 payload 哈希均跨版一致。28 个运行时测项每项 6/6 对获胜。复现见 `kb-perf-harnesses.md`。
+
+| 世界 | Checksum 旧 → 新 | Canonical 旧 → 新 | Save 旧 → 新 | Checkpoint 旧 → 新 |
+|---|---:|---:|---:|---:|
+| 32，三列 | 2.98 → 1.22 | 3.89 → 1.92 | 2.47 → 0.69 | 2.27 → 0.68 |
+| 1 万，顺序 | 626.16 → 151.29 | 829.55 → 154.72 | 707.72 → 41.12 | 501.65 → 38.49 |
+| 1 万，乱序 | 628.59 → 149.56 | 1344.57 → 245.68 | 1220.12 → 136.73 | 512.58 → 38.67 |
+| 1 万，含 bool、padding、字段乱序 | 720.06 → 285.21 | 936.92 → 265.85 | 819.30 → 160.91 | 613.84 → 158.94 |
+| 10 万 slots，1000 活 | 804.15 → 265.32 | 1517.83 → 464.19 | 1192.41 → 133.68 | 1177.55 → 132.38 |
+| 2 万，128 B InlineArray 跨段 | 5256.42 → 1459.43 | 6020.80 → 1464.95 | 4983.73 → 311.60 | 4314.67 → 307.25 |
+| 10 万，两原型乱序 | 5967.40 → 1453.95 | 15314.90 → 3177.05 | 14132.70 → 2161.85 | 4776.65 → 364.25 |
+
+- 10 万乱序：当前线程稳态分配 `Checksum` 832 → 312 B，`CanonicalChecksum` 401424 → 1256 B，Save 401232 → 1096 B，Checkpoint 1056 → 880 B。仍有哈希对象、返回数组和布局元数据；冷池需另计。
+- 分离成本：1 万顺序同一个 v5 payload 预制后只跑 `SHA256.HashData` 为 140.42 µs，完整 canonical 154.72 µs；乱序为 139.74 与 245.68 µs。预制数据只用于对照，实际实现流式编码。这个对照不是 `Checksum` 的精确下界，两种投影不同。两侧纯 SHA 吞吐差约 0–2%，没有归功于 SHA 算法。
+- 守卫：`ChecksumColumnTests` 用独立 BinaryWriter 拼物理投影，覆盖乱序复用、含死尾跨段、原始 bool、padding、反序字段、tag 与两种往返；`SnapshotWriteBufferingTests` 的重入/失败世界也走租借排列。`V5FormatSentinelTests` 的原始 fixture 和期望值未改。
 
 ### 严格 Load 与往返不变量
 
@@ -170,7 +194,7 @@ CRC 只检测传输/存储损坏，不提供 schema migration 或兼容能力。
 | `world.Checksum()` | slot versions、非空 archetypes、按物理 row 保持 entity-to-component 关联的字段值；排除 initial archetype capacity、空 archetype、free list | 同 mutation/replay 路径的 rollback parity；保留物理 row 投影 |
 | `world.CanonicalChecksum()` | 精确 `SHA256(P(World))`：initial archetype capacity、全部 slot versions、非空 archetype 及其 schema、固定为 0 的关系计数、有序 free list | 判断完整持久化状态是否一致；跨进程/注册顺序比较 |
 
-`Checksum()` 保留 path-sensitive 行为：archetype 内 entity id 与 component values 都按同一物理 row 顺序写入，因此不会丢失“值属于哪个实体”的关联。逻辑值相同而 storage history 不同的 worlds 仍可能得到不同结果。它现在也使用字段计划，不再 hash raw component memory。
+`Checksum()` 保留 path-sensitive 行为：archetype 内 entity id 与 component values 都按同一物理 row 顺序写入，因此不会丢失“值属于哪个实体”的关联。逻辑值相同而 storage history 不同的 worlds 仍可能得到不同结果。它与存档共用字段计划，只有证明内存与字段编码逐字节相同的列才能直接哈希。
 
 `CanonicalChecksum()` 仍包含 initial archetype capacity、所有 slot versions、固定为 0 的关系计数与有序 free list，所以它不是“忽略存储形状的业务逻辑等价”hash；但它**不观察空 archetype**：只收录 `EntityCount > 0` 的原型及其用到的 schema。于是 `RestoreState`（或先创建后销毁某种组合）留下的空原型不会改变 canonical 结果，回退后的 World 与从未回退过的 World 在 canonical 口径下内容一致，rollback parity 对两个 checksum 都成立。两者仍不可互换：`Checksum()` 保留物理 row 投影并排除 free list。
 

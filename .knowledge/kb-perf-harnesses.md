@@ -23,7 +23,7 @@ updated: 2026-12-13
 | Harness | 项目路径 | 测量什么 | 单位 | 当前 baseline | 是门禁？ | KB 页 |
 |---------|---------|---------|------|--------------|---------|-------|
 | **HeroComing.Perf** | `tools/perf/HeroComing.Perf` | 30s 固定时长 movement+attack 全帧吞吐 | rounds/s | Movement 2052.7 / Attack 1246.8（截至 2026-07-06，需人工 `--update-baseline` 刷新） | ✅ **AGENTS.md §5 强制** | `kb-hero-pipeline-regression.md` |
-| **LockstepFrame.Perf** | `tools/perf/LockstepFrame.Perf` | 多 host 中本地一端的 10 阶段、wire 字节与 8/16 帧回滚追帧；不是实际网络计时 | µs、B/frame | 无固定 baseline | ❌ 双校验收敛检查 | `kb-lockstep-playbook.md` |
+| **LockstepFrame.Perf** | `tools/perf/LockstepFrame.Perf` | 本地单端 10 阶段、wire 字节与 8/16 帧回滚追帧；另有 `--checksums` 矩阵；不是实际网络计时 | µs、B/frame | 无固定 baseline | ❌ 双校验收敛检查 | `kb-lockstep-playbook.md` |
 | **RollbackState.Perf** | `tools/perf/RollbackState.Perf` | `CaptureState` / `CaptureState+RestoreState` 每帧耗时（7 次取最小）与每帧分配；场景：steady 1k/100k、flat/chunked 原型峰值后回落、原型每帧空/非空切换、回滚 + placeholder Replay。另有 `--scale` 大世界活列变化与窗口保留（不跑分配门） | us/frame、B/frame | 2026-11-30 改后：steady 1k 1.1/2.2；steady 100k 88/176；flat 峰值 30/51；chunked 峰值 191/418（capture / capture+restore µs）。耗时仅看趋势 | ⚠️ 分配门：任一场景稳态分配 >0 则退出码 1；耗时不设门 | `kb-snapshot-persistence.md` |
 | **WatchApi.Perf** | `tools/perf/WatchApi.Perf` | Watch API 专项：ChangeWatch（恒等/投影）与 TransitionWatch 秒级吞吐、steady-state allocation、发布验证 | ops/s | 见 `kb-change-tracking.md` WatchApi.Perf 段 | ❌ API 发布/优化验证 | `kb-change-tracking.md` |
 | **CommandStream.Profile** | `tools/perf/CommandStream.Profile` | 默认 7 场景专剖；`--matrix` 固定工作量 12 项，含 record/submit/snapshot/clear 分阶段 | ticks/s 或 µs/帧 | `compare.py` 指定两版 | ❌ CPU sampling 与 A/B | `kb-command-stream.md` |
@@ -195,6 +195,32 @@ python tools/perf/CommandStream.Profile/compare.py "$d/old" "$d/new" "$d/stream.
 ```
 
 `--lifecycle` 不汇总极端取消和常规路径。直写时 `record/submit` 为创建/销毁，直接迁移只用第一列；末阶段改为 `replay`。先跑一帧建稳态；四种取消场景另在独立的 256 实体 World 先跑 8192 帧 `Prime`，降低快版本测量块过短、未完成分层编译的风险。详见 `kb-core-ecs.md`。
+
+### 双 checksum 与快照 A/B（2026-12-13）
+
+单跑：`dotnet run -c Release --project tools/perf/LockstepFrame.Perf -- --checksums`。这是**独立模式**，不是完整锁步帧。按上方 CommandStream A/B 例子建两份同一 Release 目录，项目换 `LockstepFrame.Perf`，基线换 `22328ec`，仅替换旧侧 `MiniArch.dll`。以下从仓库根执行，`$d` 沿用该例，Windows 的掩码按机器调整：
+
+```bash
+python - "$d" <<'PY'
+import csv, ctypes, io, subprocess, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+assert ctypes.windll.kernel32.SetProcessAffinityMask(ctypes.c_void_p(-1), ctypes.c_size_t(0x5500))
+oracle = None
+for i in range(6):
+    for side in (['old', 'new'] if i % 2 == 0 else ['new', 'old']):
+        exe = root / side / 'LockstepFrame.Perf.dll'
+        text = subprocess.check_output(['dotnet', exe, '--checksums'], text=True)
+        rows = list(csv.DictReader(io.StringIO(text)))
+        signature = [(r['case'], r['slots'], r['live'], r['operation'], r['digest']) for r in rows]
+        if oracle is None: oracle = signature
+        assert len(rows) == 35 and signature == oracle
+        (root / f'{side}-{i}.csv').write_text(text, encoding='utf-8', newline='')
+PY
+```
+
+- 同一进程固定顺序跑 7 个世界，每个世界 5 项。先用独立世界覆盖有序、乱序、小世界与字段慢路径，避免快版只跑到 Tier 0。正式每项预热 5 块，量 9 块，取块耗时中位数；每块次数看 `ChecksumMatrix.cs`。建世界、校验、首次分配流容量不计时，Save 与 Checkpoint 都写复用的 MemoryStream；`SHA256-v5` 只哈希预制的不含 CRC 的 v5 payload。每个测项分别取两侧进程中位数，再用旧耗时除以新耗时，见 `kb-snapshot-persistence.md`。
+- 同样的两个目录不传 `--checksums` 则跑默认完整锁步帧。正式报告另跑 4 对，按规模对每进程总帧 p50、p99、Verify 等分别取中位数，见 `kb-lockstep-playbook.md`。
 
 ## 坑点
 

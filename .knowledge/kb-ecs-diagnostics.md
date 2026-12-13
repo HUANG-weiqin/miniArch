@@ -2,7 +2,7 @@
 title: MiniArch.Diagnostics 诊断工具
 module: MiniArch.Diagnostics
 description: ECS 世界的状态诊断工具集：比对、校验、检查、探查；值相等与 checksum 同一定义（字段 plan），validator 每个不变量一个 code
-updated: 2026-11-30
+updated: 2026-12-13
 ---
 
 # MiniArch.Diagnostics 诊断工具
@@ -33,6 +33,7 @@ updated: 2026-11-30
 - 数据流：
   - 所有工具是纯函数（`static` 方法），输入 `World`，输出不可变结果
   - `WorldDiff`：每个组件先做 raw `SequenceEqual` 快路；不等时经 `WorldSnapshot.ValueCodec`（缓存的 `ComponentPlan`，非抛出查找）比较值，无 plan 的类型退回 raw 比较
+  - `ValueCodec.Append`：经字段计划证明原生布局与 wire 逐字节一致时直接 AppendData；其他受支持类型走 `WriteCell` 与 128 B 栈缓冲，任意非零 bool 归一化。只有无 plan 的诊断场景退回 raw。判定条件见 `kb-snapshot-persistence.md`。
   - `WorldDigest`：`IncrementalHash`（SHA-256）流式计算，不再整世界缓冲进 `MemoryStream`。类型按 AQN identity 排序；`PerComponent` 按 entity id 顺序哈希 identity 字节 + canonical 值；`PerArchetype` 按非空原型稠密 ordinal、原型内物理行顺序；`HashBuilder`/`DigestHelper` 已删除
 
 ## 决策

@@ -22,7 +22,7 @@ updated: 2026-12-13
 | MiniArch.Core Query | `kb-query-invalidation.md`、`kb-parallel-query.md` |
 | 声明式查询层价值验证（非语言实现） | `kb-query-language-value.md`（QueryPlan.ValueLab 正反例 + GodBrave 实际查询、既有规则 IR 与编译摊销；区分优化层价值与 SQL 文本必要性） |
 | MiniArch.Core ChangeTracking | `kb-change-tracking.md`（World.Watch pull-event 模型：唯一值 watch `ChangeWatch<TComponent,TValue,THandler>` + TransitionWatch，Snapshot+Diff，共用 EntityVersionSet；为什么不是 push event） |
-| MiniArch.Core Snapshot | `kb-snapshot-persistence.md`（保行序 Checkpoint v1 / v5 canonical wire + V5FormatSentinelTests 字节哨兵、严格 Load、双 checksum（仅 `World.Checksum`/`CanonicalChecksum` 入口；AQN 含程序集版本，发版即改 checksum）、版本单源 free-list 与 Capture/Restore 时间线） |
+| MiniArch.Core Snapshot | `kb-snapshot-persistence.md`（按列双校验与 A/B、保行序 Checkpoint v1 / v5 canonical wire + V5FormatSentinelTests 字节哨兵、严格 Load、双 checksum（仅 `World.Checksum`/`CanonicalChecksum` 入口；AQN 含程序集版本，发版即改 checksum）、版本单源 free-list 与 Capture/Restore 时间线） |
 | 已移除的内置层级 / 迁移 | `kb-hierarchy-runtime.md`（扁平实体、旧层级存档和 opcode 的明确拒绝边界） |
 | MiniArch.Diagnostics（诊断工具） | `kb-ecs-diagnostics.md`（WorldDiff、WorldValidator、EntityDump、WorldDigest） |
 | MiniArch（用户 API 分层） | `kb-component-bucket-index-mvp-report.md`（ComponentBucketQuery MVP 最终报告——确定性 per-key scan、调用者提供 span 模式、零 core 入侵、正确性模型与性能矩阵）、`kb-frame-read-models.md`（Frame Read Models ValueLab / **FrameLookup&lt;TKey&gt; 已发布**：compact CSR 最小形态可用；逐 row DirectForEach、chunk-run、LinkedRow、DenseInt、EntityArray 均 No-Go；hot bucket/entity-only 禁用区间）、`kb-managed-entity-sidecar-evaluation.md`（Entity -> managed object sidecar 价值验证 No-Go：打败 dictionary 但未优于 competent dense user，serialization 不进 v1） |
@@ -38,7 +38,7 @@ updated: 2026-12-13
 | GameTickSim.Perf（场景基准） | `kb-gameticksim-scenarios.md` |
 | FrifloGameScenarios.Perf（15 场景跨 ECS 对比 + `--leader-projection` 目标复用率 + S16-ParallelSkew 并行分区倾斜，仅 MiniArch） | `kb-ecs-comparison.md`、`kb-perf-harnesses.md` |
 | CommandBufferGame.Perf（CommandStream 真实游戏稳态压测；项目名沿用历史 `CommandBuffer`） | `kb-commandstream-game-perf.md` |
-| LockstepFrame.Perf（单端完整帧分段、多 host 与 8/16 帧回滚） | `kb-perf-harnesses.md` |
+| LockstepFrame.Perf（单端完整帧分段、多 host 与 8/16 帧回滚、`--checksums`） | `kb-perf-harnesses.md`、`kb-lockstep-playbook.md`、`kb-snapshot-persistence.md` |
 | RollbackState.Perf（CaptureState/RestoreState 耗时 + 稳态分配门 + `--scale` 大世界） | `kb-snapshot-persistence.md`、`kb-perf-harnesses.md` |
 | WatchApi.Perf（Watch API 专项吞吐/分配） | `kb-change-tracking.md`、`kb-perf-harnesses.md` |
 | 其余 tools/perf（DestroyMany、S10Simd、ComponentBucketIndex、CommandStream.Profile（含 `--matrix`、`--lifecycle` 与 `compare.py`）、三个 ValueLab；已删 harness 的替代工具） | `kb-perf-harnesses.md` |

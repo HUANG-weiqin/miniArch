@@ -2,7 +2,7 @@
 title: Lockstep Playbook
 module: Meta
 description: End-to-end guide for implementing lockstep multiplayer on miniArch — from recording commands to peer synchronization and divergence detection
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 # Lockstep Playbook
 
@@ -99,7 +99,7 @@ var stream = new CommandStream(world, deferredEntities: true);  // Create() 返�
 
 ### 单端读档与继续模拟（2026-12-12）
 
-**v5 存档相等不保证单端 Load 后能与未读档端继续锁步。** `BuildCanonicalLayout` 按原型内实体 ID 排序，默认 Query 则保留物理行序。只比较读档时的 `CanonicalChecksum()`，看不到这个差异。不要为此改变 v5 字节或现有 Query 顺序合同。
+**v5 存档相等不保证单端 Load 后能与未读档端继续锁步。** `CanonicalLayout.OrderById` 按原型内实体 ID 排序，默认 Query 则保留物理行序。只比较读档时的 `CanonicalChecksum()`，看不到这个差异。不要为此改变 v5 字节或现有 Query 顺序合同。
 
 - 最小验证（`a81e3bb`，仓库外 Release 探针）：同一原型依次创建 ID 0–3，销毁 0；A 原样保留，B 从 A 的 v5 存档 Load。A/B 行序 `3,1,2` / `1,2,3`，`CanonicalChecksum()` 相同，`Checksum()` 不同。两端执行同一 `Destroy(in query)` 清空原型，按各自行序回收 ID，这时 `Checksum()` **相同**（不看 free-list），`CanonicalChecksum()` **不同**。再 Replay 同一个经 Validate 的单条 deferred Create（含组件），分别得到 ID 2 / 3。另一个从同一存档 Load 的对照端与 B 三步 canonical 均一致。
 - 正例（同一探针环境，独立调用 `BulletLockstep.Demo`）：2 hosts、players + boss，分别在已跑 50/150/300 帧后只用 `ReplaceHostWorld` 重载 0 号端，再 `Tick` 300 帧。每帧 canonical 仍一致，但窗口开始、结束时 `Checksum()` 均不同。两端共同重载或只替换为 Clone 的对照组两种校验在窗口两端都一致。样例的 `BulletLifetimeSystem` 在销毁前显式排序；不能据此推导任意系统都可续跑。
@@ -109,6 +109,19 @@ var stream = new CommandStream(world, deferredEntities: true);  // Create() 返�
 2. 新端先按相同顺序注册组件（delta 使用运行时 type id），再从限长流 `LoadCheckpoint` 到独立候选。重建 query/stream，补齐帧号、RNG、输入与成员等外部状态。
 3. 按帧 Deserialize + Validate，按 host 顺序 Replay 并运行同一套系统。与权威端同帧比对 **两种** checksum，成功才接管；失败丢弃候选（Replay 无事务性），用 `WorldDigest` 的 `PerArchetype` 与 `FreeList` 定位。
 4. 回归：`LockstepCheckpointTests` 四实体复现与后续 ID 复用、真实 ID replay；`kb-bullet-lockstep-demo.md` Slice 10 验证追帧、接管和持续收敛。单端性能测量入口见 `kb-perf-harnesses.md` 的 `LockstepFrame.Perf`。
+
+### 每帧完整校验的单端 A/B（2026-12-13）
+
+**4 host、50 万实体的本地帧 p50 35.52 → 9.81 ms**，每帧仍执行一次 `Checksum()`，没有把校验移出计时段或摊到其他帧。`22328ec` 对按列校验版，同一 Release `LockstepFrame.Perf.dll` 只换运行时，5700X3D、掩码 `0x5500`，4 对 AB/BA 独立进程。默认 1 万 → 10 万 → 50 万；各预热 40 帧、测 200 帧，按进程结果取中位数（不是把所有帧混算分位）。[原始 CSV](../docs/reports/2026-12-13-checksum-frames.csv)；算法及单项对照见 `kb-snapshot-persistence.md`。
+
+| 实体 | 总帧 p50 ms（旧 → 新） | 总帧 p99 ms | Verify 均值 ms | Verify 占比 | 分配 B/帧 |
+|---|---:|---:|---:|---:|---:|
+| 1 万 | 1.327 → 0.311 | 1.970 → 0.339 | 0.989 → 0.172 | 89.3% → 55.0% | 993 → 345 |
+| 10 万 | 6.681 → 1.938 | 6.973 → 2.885 | 6.266 → 1.519 | 93.4% → 75.6% | 1502 → 854 |
+| 50 万 | 35.516 → 9.813 | 36.084 → 10.186 | 33.112 → 7.453 | 93.1% → 75.7% | 1458 → 810 |
+
+- 三种规模的总帧 p50 与 p99 均 4/4 对下降。每次进程、每个规模的 8/16 帧回滚均收敛（每深度 7 次，计时外比双 checksum）。Verify 自身分配 993 → 345 B/帧；10 万与 50 万的帧内仍约四分之三时间用于校验。
+- 这是单端模拟，不含真实网络收发、等待、远端生成与目标规划，不能直接换算端到端游戏帧率。1 万是首场，分层编译期间旧版均值低于 p50；别把这个分位数比值当纯校验吞吐。完整计时范围与下方旧版定位一致。
 
 ### 本地一端的完整帧开销（2026-12-12）
 

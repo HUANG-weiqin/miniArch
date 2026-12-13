@@ -34,6 +34,12 @@ updated: 2026-12-13
 
 - 旧条目里的符号、测试数和性能数字是当时的快照，可能已改名、删除或被后来的测量推翻；引用前先到模块页或代码里确认。
 
+## 2026-12-13 Checksum 与快照按列编码（基于 `22328ec`）
+
+- 两种 SHA-256 校验、v5 与 Checkpoint 共用行列写出。兼容布局按 chunk 取活行，其他布局按字段编码；v5 仅为乱序原型租行号数组，按 slot 生成排列。双校验的观察范围、文件格式和公开 API 不变。
+- 7 类世界 6 对 A/B，28 项运行时测量每项 6/6 对更快，双校验及文件摘要一致；4 对完整帧，4 host、50 万实体、每帧完整校验的单端 p50 从 35.52 降到 9.81 ms。数据、边界及复现分别见 `kb-snapshot-persistence.md`、`kb-lockstep-playbook.md`、`kb-perf-harnesses.md`。
+- 新增 `ChecksumColumnTests` 6 例，保存失败与重入测试覆盖乱序排列。Release 1108+2（首次仅 `ParallelQueryAllocationTests` route 2 delegate 88 B，原断言重跑全套通过），Debug 1121+2；两配置构建 0 警告。Hero Movement 3359.6、Attack 2145.0 rounds/s，内存 OK。跨版 16000 帧差分逐字节一致；单端 soak 2 万帧、4 host soak 1 万帧、双 determinism、BulletLockstep Slice 2–10、8/16 帧回滚 smoke 均通过；`RollbackState.Perf` 6 项稳态 0 B。
+
 ## 2026-12-13 World 生命周期（基于 `12fb2c1`）
 
 - free-id 反向位置复用空闲 RowIndex，按批标洞、稳定压缩；CreateEmpty 缓存、结构边命中与行搬运简化。`CommandStream.Profile --lifecycle` 和原矩阵各 6 对，数据、收益边界及复现见 `kb-core-ecs.md`、`kb-perf-harnesses.md`。
