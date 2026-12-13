@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **World lifecycle:** eliminate repeated free-list scans and shifts when cancelling batches of real IDs or replaying reservations. Preserve allocation order, versions and snapshot formats. Speed up empty creation and archetype migration. Add `CommandStream.Profile --lifecycle` for reproducible comparisons.
+
 - **CommandStream performance:** record component writes by type, apply ordinary `Submit` frames in one pass, and store pending components in contiguous ranges. Compared with `444a4f2`, throughput improved by 27.6% across 12 fixed workloads (geometric mean), or 18.5% excluding the Clone-heavy case. Public APIs and `FrameDelta` bytes are unchanged.
 - **Fixed:** in a deferred stream, an invalid entity ID below -1 could overwrite or cancel a pending entity with the same sequence number.
 

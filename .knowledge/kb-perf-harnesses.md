@@ -185,6 +185,17 @@ python tools/perf/CommandStream.Profile/compare.py "$d/old" "$d/new" "$d/raw.csv
 
 `--mask` 是本机的逻辑 CPU 掩码，其他机器按拓扑调整或不传。CSV 已存在会拒绝覆盖。脚本校验 harness 二进制相同，在 A 上先枚举场景（不计分），随后 AB/BA 轮换，要求每次帧数、存活数、双 checksum、发包末帧 SHA256 一致。组件 AQN 参与 checksum，跨程序集版本对拍要注意版本号。每次 12 块预热、11 块测量，取墙钟中位块的各阶段；分配和 Gen0 统计覆盖全部测量块。每项增益 = A 进程中位耗时 / B 进程中位耗时 − 1，总分先对比值等权取几何平均再减 1。工作负载、敏感性及交叉验证见 `kb-command-stream.md`。
 
+### World 生命周期 A/B（2026-12-13）
+
+按上例准备两个目录，但基线改用 `12fb2c1`。用同一新版 harness 执行以下两条；单项可直接运行 `dotnet run -c Release --project tools/perf/CommandStream.Profile -- --lifecycle move`。
+
+```bash
+python tools/perf/CommandStream.Profile/compare.py "$d/old" "$d/new" "$d/world.csv" --pairs 6 --mask 0x5500 --lifecycle
+python tools/perf/CommandStream.Profile/compare.py "$d/old" "$d/new" "$d/stream.csv" --pairs 6 --mask 0x5500
+```
+
+`--lifecycle` 不汇总极端取消和常规路径。直写时 `record/submit` 为创建/销毁，直接迁移只用第一列；末阶段改为 `replay`。先跑一帧建稳态；四种取消场景另在独立的 256 实体 World 先跑 8192 帧 `Prime`，降低快版本测量块过短、未完成分层编译的风险。详见 `kb-core-ecs.md`。
+
 ## 坑点
 
 - 所有性能测量必须 `-c Release`（AGENTS.md 铁律），跑前清场（见 `kb-hero-pipeline-regression.md` 运行前提）

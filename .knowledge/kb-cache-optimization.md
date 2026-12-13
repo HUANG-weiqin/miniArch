@@ -69,7 +69,7 @@ ChunkView (public readonly struct view, 直接包裹 Archetype 或其 Segment)
 ```csharp
 struct EntityRecord {
     Archetype? Archetype;  // 8 bytes (null = unoccupied)
-    int RowIndex;          // 4 bytes
+    int RowIndex;          // 4 bytes: live row or free-stack index; undefined for reservations
     int Version;           // 4 bytes
 }  // 16 bytes — 自然 8 字节对齐
 ```

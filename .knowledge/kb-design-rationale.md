@@ -166,7 +166,7 @@ lockstep 要求：N 个独立 host 的 World 在 replay 同一个 delta 序列�
 
 **为什么 Add 保持 strict**：`Add<T>` 与 `Set<T>` 分别表达"新增组件"和"写已有组件"，概念唯一。重复写已有组件必须走 `Set<T>`，否则同一事实存在两个写入口，调用方和 replay 日志都更难审计。历史记录中曾讨论过 Add-as-overwrite 的收敛问题（见 `kb-code-review-findings.md` B1/B4），但当前代码与回归测试 `Add_component_that_already_exists_throws` 以 strict Add 为准。
 
-**性能影响**：`TryGetComponentIndex` 调用不是"多余防御"——Add 必须先判断组件是否已存在，已存在时 fail-fast，缺失时才走 edge cache + MoveEntity。这个检查是语义分支本身，不应为了热路径删除。
+**性能影响**：Add 必须保证组件缺失；已存在时 fail-fast。原型签名不变，命中 Add 边本身就证明源端缺失该组件，所以只在未命中时调用 `TryGetComponentIndex`，并未放宽严格语义。
 
 ### 2.10 FrameDelta 不内置来源标识
 
@@ -279,14 +279,14 @@ Watch 不向 World 注册、不拦截 `Set`/`Add`/`Remove`、不维护 per-type 
 
 ### 3.6 "free-list 反向 HashSet 加速 EnsureReplayReservation"
 
-**提案**：用 HashSet 做 O(1) free-list 存在性检查，替代当前 O(n) 线性扫描。
+**提案**：用 HashSet 做 O(1) free-list 存在性检查，替代旧版 O(n) 线性扫描。
 
 **为什么不加 HashSet**：正常 LIFO 命中栈顶已有 O(1) 快路径。集合只回答是否存在，不能消除中段查位置及保序搬移，反而使每次 push/pop 多维护一份状态。不能 swap-remove：剩余次序决定未来 id 及 canonical checksum（B5/B6）。
 
-**2026-12-13 边界实测**：real-id 模式先一次性 Create N 个，再取消其中 K 个。Submit 的 `AlignCancelledBatchFreeListOrder` 逐个 `RepushFreeEntry`，若按创建序取消全部，反复移动栈底，最坏为二次时间。Replay 逐个 Reserve 后紧跟 Create 或 Release；若取消的是前 K 个，释放的 id 会挡在后续目标上方，`TryRemoveFromFreeList` 反复查找并左移。deferred 取消不预留、不发 Reserve/Release，无此成本。
+**2026-12-13 旧版边界实测**：real-id 模式先一次性 Create N 个，再取消其中 K 个。Submit 的 `AlignCancelledBatchFreeListOrder` 逐个 `RepushFreeEntry`，若按创建序取消全部，反复移动栈底，最坏为二次时间。Replay 逐个 Reserve 后紧跟 Create 或 Release；若取消的是前 K 个，释放的 id 会挡在后续目标上方，`TryRemoveFromFreeList` 反复查找并左移。deferred 取消不预留、不发 Reserve/Release，无此成本。
 
 - 一次性 Release 探针（`76ad3fc`，5700X3D，亲和性 0x5500，`DOTNET_TieredCompilation=0`，3 进程各预热 12 帧再取 15 帧中位数，报告三者中位数）。每帧录制销毁上帧存活者、创建 N 个空实体、按创建顺序取消前或后 ⌊N/10⌋ 个。`SnapshotInto` 后分别计源 Submit 和副本 Replay，末帧源/副本 `CanonicalChecksum` 相等。N=4096 时前/后两组 Submit 249/247 µs，Replay **1151/293 µs**；N=8192 时 Replay **3993/675 µs**。另测全量顺序取消 N=2048/4096/8192，Submit 2.23/9.14/36.22 ms。是定向压力样本，不代表普通创建或锁步帧。
-- 若要优化，单测**批量取消对齐**和 **Replay 中段移除**；只有前者是纯批处理。必须保留同帧复用、stale version、其他 free id 的相对顺序和 Replay 失败时的部分施加语义。
+- **落地**：空闲 record 自带反向位置，指定移除标洞，按批保序压缩；没有独立集合。`RealIdBatchCancelReplayTests` 守住同帧复用、未取消 id 顺序及 Replay 失败时部分施加。正式对照见 `kb-core-ecs.md`。
 
 ### 3.7 "Signature 分配太多，用 interning 或 stackalloc"
 
@@ -368,7 +368,7 @@ HeroComing.Perf 真实场景也验证过：把同一机制试套到 `CollisionSy
 | 隐式效果 | 层级时代的级联（`CollectDestroySubtree`）与隐式解除旧父已随 2026-10-10 扁平化移除；现存批量路径 `World.Destroy(ReadOnlySpan<Entity>)`／`Destroy(in QueryDescription)` 仍一次改 N 行（`Archetype.ResetCount()`/`CompactRemoveRows`），且不经过 wire | 1 条调用产生 N 个效果，逐条 op 的 wire 里没有这些效果 |
 | 条件 no-op | Replay 的 Destroy 先判 `IsAlive`；`Remove` 目标无该组件时静默返回（`World.StructuralChange`） | delta 不说明效果是否真的发生 |
 | 物理行序可观察 | `Archetype.RemoveAt` swap-remove、`CompactRemoveRows` hole-fill；Query 顺序契约 = 存储顺序 | 语义级"重建实体"会 append 到末尾，行序不同 → 重模拟分叉；必须记录 row 并做反向 swap |
-| 分配器历史 | LIFO free-list、`RepushFreeEntry`/`TryRemoveFromFreeList` 从中段移动、version++ | 逆向要 version--、按原位置插回；canonical 观察全部 slot version 与 free-list 顺序 |
+| 分配器历史 | LIFO free-list、`TryTakeFreeId` 标洞后稳定压缩、version++ | 逆向要 version--、按原位置插回；canonical 观察全部 slot version 与 free-list 顺序 |
 | version／时间线单调性被当作惰性失效 | `KillEntityRecords` 递增 slot version，`IsAlive` 靠版本比对过滤墓碑（`World.EntityLifecycle`）；`World.RestoreState` 递增 `CommandTimeline`，`CommandStream.ThrowIfStaleFrame` 拒绝回滚前录制的帧（`kb-command-stream.md`） | version／时间线回退会让墓碑与旧帧复活；这是 CommandStream 回滚/排空合同的根因，也说明回滚只能走显式 epoch，而不是“撤销版本号” |
 | 不是唯一写入通道 | World 直写 `Set`/`GetRef`/span（§2.5） | FrameDelta 不等于一帧的完整状态转移 |
 | world-agnostic 与 world-bound | placeholder 在各 replica 本地解析；旧值只存在于目标 World | reverse 只能由目标 World 在 apply 时生成，是另一种产物（undo journal），不是 FrameDelta |
@@ -403,7 +403,7 @@ HeroComing.Perf 真实场景也验证过：把同一机制试套到 `CollisionSy
 没有已获证据支持的“大重构”待办。O1-O5 已评估并解决或拒绝：
 
 - O4（FrozenState 字段对调）→ 已完成，后又随 async API 一起删除（2026-11-30）：帧状态直接是 `CommandStream` 字段，不再有换出/回收。
-- O1/O3/O5 → 已评估，不值得做（见 §3.1、§3.6、§3.8）
+- O1/O3 → 不做；O5 不加 HashSet，另用行号反查（见 §3.1、§3.6、§3.8）
 - O2 → 已有每 World Create archetype 缓存 + edge cache 解决（见 §3.7）
 
 **2026-11-30 审阅：有测量证据的候选**（都动 `src/MiniArch`，实施前须跑 Hero 门禁；Checksum/chunked query 不在 Hero 覆盖内，需另补基准。回滚两行已实施，用 `tools/perf/RollbackState.Perf` 度量）：

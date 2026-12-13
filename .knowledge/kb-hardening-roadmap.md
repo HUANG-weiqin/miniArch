@@ -2,7 +2,7 @@
 title: Hardening Roadmap
 module: Meta
 description: 系统性的健壮性加固路线图——从 int 溢出、退化性能、内存安全到确定性保障，按里程碑组织
-updated: 2026-11-30
+updated: 2026-12-13
 ---
 # Hardening Roadmap
 
@@ -196,7 +196,7 @@ private static int ComputeSegmentEntityCapacity(Type[] componentTypes)
 |------|------|--------|---------|---------|
 | **M2.1** `Destroy` O(n²) | 外层 N 实体，内层扫 G 个 group | ✅ 可达（100K 实体 × 1K archetype） | ~10ms | 半帧延迟，批量操作可接受。加阈值 fallback 的代码复杂度不值 |
 | **M2.2** `AllocateRows` O(S) | 每 allocate 从 segment 0 扫起 | ❌ 不可达（S 大时 perEntity 大 → 实体数受内存限制） | — | 内存先爆，退化不会到感知阈值 |
-| **M2.3** Free list O(N) | `RemoveFromFreeList` 扫 + shift | ✅ 可达但需要极端 batch（100K+ Reserver） | 可接受 | swap-remove 会破坏 LIFO → 确定性违约（代码 `:851-856` 已说明）。保持 shift |
+| **M2.3** Free list O(N) | `RemoveFromFreeList` 扫 + shift | 已实测集中取消可达 | 已优化 | 保序压缩，详见下方更正 |
 | **M2.4** `GetSingleton` O(A) | 全 archetype 扫描 | ❌ 不可达（100K ar < 1ms） | — | 明确标注为冷路径。加缓存引入 archetype 变更时的失效复杂度 |
 
 #### 唯一落地动作：在代码位置写注释
@@ -221,6 +221,8 @@ private static int ComputeSegmentEntityCapacity(Type[] componentTypes)
 // Intentionally NOT optimized; a _firstAvailableSegment cache would add
 // state on the hot path for zero real benefit.
 ```
+
+> **2026-12-13 纠正**：M2.3 表和下方代码为历史记录。无需 100K 次 Reserve，4096 个 real-id 集中取消即可复现二次代价。现用 `TryTakeFreeId` 和稳定压缩，见 `kb-core-ecs.md`。下方段索引断言中的 `_segmentCount` 现由 `ChunkCount` 推导，见 `kb-chunk-storage.md`。
 
 ##### M2.3 `RemoveFromFreeList` — `World.EntityLifecycle.cs:858`
 

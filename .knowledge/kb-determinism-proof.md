@@ -2,7 +2,7 @@
 title: 确定性证明 — Lockstep ECS 库级确定性验证
 module: DeterminismProof
 description: miniArch 确定性保证的 10 维证明矩阵、实证数据与边界；含字段级 canonical checksum（只观察非空原型）和注册顺序边界
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
 # 确定性证明 — Lockstep ECS 库级确定性验证
@@ -56,17 +56,19 @@ updated: 2026-12-12
 **保证**：同一 destroy 序列 → 同一 push 顺序 → 同一 pop 顺序。
 
 **守护**：
-- B5 bug fix：`TryRemoveFromFreeList` 用 shift-not-swap 保证 survivor 顺序（自尾向前扫描；free-list id 唯一，所以与正向扫描删除同一下标）
-- B6 bug fix：`AlignCancelledBatchFreeListOrder` 在 Submit 时重排 cancelled batch 的 free-list entries 对齐 wire 顺序
+- B5：`TryTakeFreeId` 栈顶直接弹出，中段标洞，`CompactFreeIds` 按原顺序收紧后缀，等价于逐次左移而非 swap。混合 placeholder 弹栈跳过洞；Replay 异常也压缩。
+- B6：`AlignCancelledBatchFreeListOrder` 仅重新压入版本仍匹配且仍空闲的取消项，按创建顺序对齐 wire。
 
 **测试链接**：
+- `tests/MiniArch.Tests/Core/RealIdBatchCancelReplayTests.cs` → 大批取消顺序、同帧复用、混合跨洞、失败前缀、恢复后再预留
+
 - `tests/MiniArch.Tests/Core/FrameDeltaDeterminismTests.cs` → `Submit_and_Replay_free_list_diverges_with_reverse_destroy_order`
 - `tests/MiniArch.Tests/Core/TrickyEdgeCaseTests.cs` → `Create_many_then_selective_destroy_then_create_single_verifies_free_list_correctness`
 - `tests/MiniArch.Tests/Core/TrickyEdgeCaseTests.cs` → `Destroy_and_recreate_cycle_preserves_correct_versions_across_many_iterations`
 
 **代码位置**：
 - `src/MiniArch/Core/World.EntityLifecycle.cs`（AcquireEntityId / KillEntityRecord(s) / ReserveEntity / TryReleaseReserved / EnsureFreeIdCapacity）
-- `src/MiniArch/Core/World.EntityLifecycle.cs`（TryRemoveFromFreeList shift-not-swap、RepushFreeEntry）
+- `src/MiniArch/Core/World.EntityLifecycle.cs`（TryTakeFreeId / CompactFreeIds / RepushFreeIds）
 
 #### 2. 版本号确定性
 

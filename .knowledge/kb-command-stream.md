@@ -41,6 +41,10 @@ Submit 的 typed apply (`ApplyPrepared`) 与 Snapshot 的 wire emit (`EmitPrepar
 
 ## 决策
 
+### real-id 取消与 Replay（2026-12-13）
+
+录制时立即按取消序释放，wire 按创建序 Release。`AlignCancelledBatchFreeListOrder` 只取仍处于取消后版本且仍空闲的 id，暂存在预检后不再查询的 `_pendingBatch` 前缀；每个 id 最多匹配一次。`RepushFreeIds` 稳定压缩后按创建序追加，不需扩容。deferred 无此步骤。Replay 即使中途失败也在 finally 压缩，保留已施加的前缀。原理、性能及内存边界见 `kb-core-ecs.md`。
+
 ### record 与 consume 只有一个 owner
 
 `CommandStream` 直接拥有 `Create/Track/Add/Set/Remove/Destroy/Clone` 与全部 consume API。删除并行录制后，原本只为两个策略共享实现而存在的 public base 没有独立身份或生命周期，因此与并行 recorder 一并删除，不保留兼容 shim。
@@ -61,7 +65,7 @@ Submit 的 typed apply (`ApplyPrepared`) 与 Snapshot 的 wire emit (`EmitPrepar
 `Add/Set/Remove` 录制 existing handle 时不读取 World。按完整 `Entity(Id, Version)` 丢弃录制时或录制后失活的命令。`StoreId<T>.Value` 是可由 JIT 折叠的 int，直索引 `_stores`，无二槽 LRU。
 
 - `Validate`、`Snapshot[Into]` 均先 `PrepareStores → Prune`。`Submit` **有 pending 或引用守卫标记时**也必须先 prune：否则先创建可能复活失效句柄，或失效命令的无效引用可能导致误拒。
-- 其余 `Submit` 的存活集合到最终 Destroy 前不变，`ApplyToWorld` 边判活边应用，不存储位置数组。只在连续 Set 期间复用同原型的平坦列基址，Add/Remove 必须使之失效。所有 store 命令都 stale 且无其他工作时返回 false，清空 store 与帧戳，但不消费等待 Replay 的注册。`CommandStreamStorageTests` 覆盖这些边界。
+- 其余 `Submit` 的存活集合到最终 Destroy 前不变，`ApplyToWorld` 边判活边应用，不存储位置数组。只在连续 Set 期间复用同原型的平坦列基址，Add/Remove 必须使之失效，再走独立的非内联 helper，避免占用 Set 循环的内联预算；`applied |= ...` 不可改成短路或。所有 store 命令都 stale 且无其他工作时返回 false，清空 store 与帧戳，但不消费等待 Replay 的注册。`CommandStreamStorageTests` 覆盖这些边界。
 - `Validate` 对每个类型的前缀 Set 直接检查存在性；遇到首个结构操作才开始按实体模拟存在性。
 
 pending/foreign placeholder 的 `IsPlaceholder` 仍在 record 阶段用于本地分流；它不是 World liveness 检查。
@@ -326,7 +330,7 @@ Submit 的创建帧也略快（Create×4 62.6 → 55.1，Create×6 82.7 → 78.1
 - **Set**：整次 replay 缓存 `(原型, 组件类型) → 列、元素大小、是否含 Entity 字段`，原地写入；`ApplyRawSet` 删除。
 - **Add**：`ApplyRawAdd` 标 `NoInlining`（原因见坑点）。
 - **Create**：`OpDecoder.ReadCreateComponents` 用局部游标一次解完组件头；wire 类型列表等于上一个 Create 原型的 signature 时直接复用该原型，列号就是序号（当时为单槽 `_lastReplayCreateArchetype`，2026-12-02 改为 4 槽 `_replayCreateArchetypes`，见“第三轮”）。
-- **共用**：`Archetype.WriteComponentRaw` 改用已有的 `CopySmall`（1/2/4/8/12/16 字节一两条 mov，其余 `CopyBlock`），去掉每个组件一次的 memcpy helper 调用；`TryRemoveFromFreeList` 先查尾部（real-id Reserve 几乎总在尾部）。
+- **共用**：`Archetype.WriteComponentRaw` 改用已有的 `CopySmall`（1/2/4/8/12/16 字节一两条 mov，其余 `CopyBlock`），去掉每个组件一次的 memcpy helper 调用；当时 `TryRemoveFromFreeList` 先查尾部（已由 `TryTakeFreeId` 替代）。
 
 试过但没收益、已还原的：
 

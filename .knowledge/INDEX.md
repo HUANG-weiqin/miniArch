@@ -17,7 +17,7 @@ updated: 2026-12-13
 |---|---|
 | **入门 / 导航** | `kb-design-rationale.md`（**新人必读**：为什么是这样而不是那样）、`kb-glossary.md`（术语表）、`kb-perf-harnesses.md`（perf harness 消歧；机器忙时的固定核交错 A/B）、`kb-lockstep-playbook.md`（帧同步端到端 spine）、`kb-code-review-findings.md`（**审阅前必读**：已修复 bug 索引 + 按模块分段的已排除非 bug 猜想） |
 | Workspace（仓库导航/脚本/流程） | `kb-repo-overview.md`、`kb-profiling-workflow.md`、`kb-throughput-workflow.md` |
-| MiniArch.Core（ECS 运行时） | `kb-core-ecs.md`、`kb-architecture-review.md`、`kb-chunk-storage.md`（一种 chunk 表示：flat 存储即 chunk 0，零拷贝晋升）、`kb-cache-optimization.md`、`kb-partition-prototype-report.md` |
+| MiniArch.Core（ECS 运行时） | `kb-core-ecs.md`（free-id、结构迁移与生命周期 A/B）、`kb-architecture-review.md`、`kb-chunk-storage.md`（一种 chunk 表示：flat 存储即 chunk 0，零拷贝晋升）、`kb-cache-optimization.md`、`kb-partition-prototype-report.md` |
 | MiniArch.Core CommandStream | `kb-command-stream.md`（2026-12-13 重写：连续切片、单遍直接提交、Clone 索引与 12 场景 A/B；typed/wire 共用规则、录制期折叠、写出期预算、回滚时间线、接收路径分段测量与 `FrameDelta` 编解码 JIT 坑点；2026-12-05 可读性清理：`ReplayCore` 四种重构全部变慢的实测）、`kb-deferred-create-design.md` |
 | MiniArch.Core Query | `kb-query-invalidation.md`、`kb-parallel-query.md` |
 | 声明式查询层价值验证（非语言实现） | `kb-query-language-value.md`（QueryPlan.ValueLab 正反例 + GodBrave 实际查询、既有规则 IR 与编译摊销；区分优化层价值与 SQL 文本必要性） |
@@ -41,7 +41,7 @@ updated: 2026-12-13
 | LockstepFrame.Perf（单端完整帧分段、多 host 与 8/16 帧回滚） | `kb-perf-harnesses.md` |
 | RollbackState.Perf（CaptureState/RestoreState 耗时 + 稳态分配门 + `--scale` 大世界） | `kb-snapshot-persistence.md`、`kb-perf-harnesses.md` |
 | WatchApi.Perf（Watch API 专项吞吐/分配） | `kb-change-tracking.md`、`kb-perf-harnesses.md` |
-| 其余 tools/perf（DestroyMany、S10Simd、ComponentBucketIndex、CommandStream.Profile（含 `--matrix` 与 `compare.py`）、三个 ValueLab；已删 harness 的替代工具） | `kb-perf-harnesses.md` |
+| 其余 tools/perf（DestroyMany、S10Simd、ComponentBucketIndex、CommandStream.Profile（含 `--matrix`、`--lifecycle` 与 `compare.py`）、三个 ValueLab；已删 harness 的替代工具） | `kb-perf-harnesses.md` |
 | samples/BulletLockstep.Demo（多 host 弹幕游戏集成测试） | `kb-bullet-lockstep-demo.md`（9 个 slice（2-10）：placeholder lockstep / archetype 迁移 / 显式 Boss 场景清理 / chunked / 持久化 / 回滚 / 重连追帧；不是全部公共能力的穷尽证明） |
 
 ## 快速入口

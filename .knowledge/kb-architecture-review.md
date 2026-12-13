@@ -43,8 +43,8 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 
 ### 1. 实体身份 (Entity / Version / FreeList)
 - `Entity = (id, version)` 二元组；World 维护 `_records: EntityRecord[]`（唯一 version 权威）与 `_freeIds: int[]`（有序 LIFO id 栈）。不再存冗余 `RecycledEntity`/`FreeEntityEntry` version。
-- 分配：free-list pop 后从对应 record 读 version，或 `_entitySlotCount++`；销毁：`record.Version++` + 清空 location + free-list push id。LIFO 顺序不能由 records 推导；`RepushFreeEntry(expectedVersion)` 先核 record 的当前代际再保序移动，stale 取消不得扰动新代 id。
-- 分配器操作只有一个 owner，且全部在单一写线程上运行（World 无内部同步）：`AcquireEntityId`（Create 路径）、`ReserveEntity`（CommandStream 预留与 placeholder Replay）、`KillEntityRecord(s)`、`TryReleaseReserved`、`RepushFreeEntry`、`TryRemoveFromFreeList`；这些分配器操作只经 `EnsureFreeIdCapacity` 增长 free-list；Load/Clone 的 snapshot bridge（`InitializeSnapshotSlots`、`SetSnapshotFreeList`）在新建 World 上自行 `Array.Resize` `_freeIds`。带锁的 `ReserveDeferredEntity` 与 `_entityIdLock` 于 2026-11-30 删除（无生产调用者）
+- 分配：free-list pop 后从 record 读 version，或 `_entitySlotCount++`。销毁：推进 version、清空 Archetype，RowIndex 改记压栈位置。`TryTakeFreeId` 核对版本和双向映射，stale 取消不得扰动新代 id。
+- 分配器操作只有一个 owner，且全部在单一写线程上运行（World 无内部同步）：`AcquireEntityId`（Create 路径）、`ReserveEntity`（CommandStream 预留与 placeholder Replay）、`KillEntityRecord(s)`、`TryReleaseReserved`、`TryTakeFreeId`、`CompactFreeIds`、`RepushFreeIds`；这些分配器操作只经 `EnsureFreeIdCapacity` 增长 free-list；Load/Clone 的 snapshot bridge（`InitializeSnapshotSlots`、`SetSnapshotFreeList`）在新建 World 上自行 `Array.Resize` `_freeIds`。带锁的 `ReserveDeferredEntity` 与 `_entityIdLock` 于 2026-11-30 删除（无生产调用者）
 - liveness 只有一个谓词 `TryGetLocation`；需要抛错的入口经 `RequireLocation` → 冷路径 `ThrowNotAlive`（从未创建 / slot 空 / 版本已更新三分诊断）
 - 代码位置：`World.EntityLifecycle.cs`
 
@@ -139,7 +139,7 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
   - `World.Create.cs`：手工维护的泛型 Create 重载 + 每 World archetype 缓存
   - `World.QueryCache.cs`：Query 缓存管理 + `GetSingleton<T>`
   - `World.StructuralChange.cs`：Add/Set/Remove（当前语义：`Add` strict throw，`Set` 缺失时抛异常，`Remove` 缺失时 no-op；详见 `kb-design-rationale.md` §2.9）
-- 结构变更核心：查 `EntityRecord` → 算目标签名 → edge cache（命中内联，未命中走 NoInlining 创建并 `CacheEdge` 双向写入）→ 唯一的 AggressiveInlining `MoveEntity(entity, sourceInfo, destination)`。2026-11-30 删除了不可达的 try/catch 回滚（异常区阻止内联），合并 `MoveEntityCore`/`FinishMoveEntity`/`MoveEntityFromBytes`
+- 结构变更核心：查 `EntityRecord` → edge cache（命中内联，未命中才做存在性检查、构造目标签名并 `CacheEdge` 双向写入）→ 唯一的 AggressiveInlining `MoveEntity(entity, sourceInfo, destination, extraColumn, isAdd)`。2026-11-30 删除了不可达的 try/catch 回滚（异常区阻止内联），合并 `MoveEntityCore`/`FinishMoveEntity`/`MoveEntityFromBytes`
 
 ### 已删除的子系统
 - **CommandBuffer**（2026-06-26）：per-entity 去重的录制器，被 CommandStream 取代。详见 `kb-command-stream.md` 的历史段落
@@ -168,15 +168,14 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 ### P3. Add/Set/Remove 语义 — strict Add（已校准）
 - `Add<T>` strict throw（已存在时抛异常）；`Set<T>` strict throw（不存在时抛异常）；`Remove<T>` 缺失时 no-op
 - B1/B4（Clone 后同帧重复 Add）已通过 CommandStream 的 batch dedup 在 materialize 前去重解决，不再需要 World.Add 覆盖
-- `TryGetComponentIndex` 是语义分支本身——Add 必须先判断存在性，不是多余防御
+- Add 必须证明源端缺失该组件；命中不可变签名的 Add 边已给出证明，未命中仍需 `TryGetComponentIndex`
 - 详见 `kb-core-ecs.md` 决策段 + `kb-design-rationale.md` §2.9
 
 ### P3b. CaptureState/RestoreState — 已修复
 - 2026-07-25 改为 pooled payload + generation-stamped readonly value lease；同时保证 stale handle fail-fast 与稳态零 GC
 
-### P5. free-list：普通栈顶 O(1)，real-id 集中取消可能二次退化
-- `AlignCancelledBatchFreeListOrder` 和 `EnsureReplayReservation` 都可能反复执行中段保序移除；不要用反向 HashSet 给普通分配增加维护成本。
-- 2026-12-13 前缀/后缀取消同工作量对照及语义约束见 `kb-design-rationale.md` §3.6。
+### P5. free-list：real-id 集中取消的二次退化已消除（2026-12-13）
+- 保留栈顶 O(1)，中段也可 O(1) 定位并标洞；批末稳定压缩受影响后缀，不对每个取消重扫或左移。普通创建、迁移与集中取消分开实测，见 `kb-core-ecs.md`；容量与行搬移见 `kb-chunk-storage.md`。
 
 ## 决策
 
@@ -201,7 +200,8 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 ### 已评估的历史性能提案
 
 **O1-O5 已全部处理或拒绝**：
-- O1（Query 增量失效）、O3（swap-remove 大组件）、O5（free-list 反向索引）→ 已评估，不值得做（见 `kb-design-rationale.md` §3）
+- O1（Query 增量失效）、O3（swap-remove 大组件） → 已评估，不值得做（见 `kb-design-rationale.md` §3）
+- O5 拒绝独立 HashSet，改用空闲 record 的行号作反向位置（见 P5）。
 - O2（Signature 分配）→ 已有每 World Create archetype 缓存 + edge cache 解决（见 `kb-design-rationale.md` §3.7）
 - O4（FrozenState 字段对调）→ 历史：曾改为 `FrozenState` 引用对象整体换出/回收；2026-11-30 `FrozenState` 随 async API 一并删除，帧状态直接是 `CommandStream` 字段，提案不再适用
 

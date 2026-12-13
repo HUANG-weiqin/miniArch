@@ -34,6 +34,11 @@ updated: 2026-12-13
 
 - 旧条目里的符号、测试数和性能数字是当时的快照，可能已改名、删除或被后来的测量推翻；引用前先到模块页或代码里确认。
 
+## 2026-12-13 World 生命周期（基于 `12fb2c1`）
+
+- free-id 反向位置复用空闲 RowIndex，按批标洞、稳定压缩；CreateEmpty 缓存、结构边命中与行搬运简化。`CommandStream.Profile --lifecycle` 和原矩阵各 6 对，数据、收益边界及复现见 `kb-core-ecs.md`、`kb-perf-harnesses.md`。
+- 新增 `RealIdBatchCancelReplayTests` 7 例，`FreeListAndDestroyScratchTests` 增验反向位置。Release 1102+2，Debug 1115+2（前两次分别仅 `ParallelQueryAllocationTests` route 2 struct、delegate 88 B；原断言第三次全套通过）；两配置构建 0 警告。`RollbackState.Perf` 6 项稳态 0 B。Hero Movement 3372.2、Attack 2048.5 rounds/s，内存 OK。跨版差分 16000 帧逐字节一致；单端 soak 2 万帧、4 host soak 1 万帧、两项 determinism、BulletLockstep Slice 2–10、8/16 帧回滚 smoke 均通过。
+
 ## 2026-12-13 CommandStream 录制与提交重写（基于 `444a4f2`）
 
 - pending 从链表改为连续组件切片；deferred seq 直接用 batch 下标。typed store 以泛型 int ID 直索引，删除两槽 LRU、store dirty 标记及逐命令位置缓存；无 pending、无引用守卫的 Submit 边判活边应用。Clone 按需索引已录命令和销毁项。修复 id < -1 的非法句柄误命中同序号占位符；API、FrameDelta 和 Replay 路径不改。

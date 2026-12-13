@@ -2,7 +2,7 @@
 title: Chunk 存储
 module: MiniArch.Core
 description: Archetype 存储架构 — 一种 chunk 表示（flat 存储即 chunk 0，超过一段零拷贝晋升为分段），SoA 布局、按存储块写一次的冷路径、跨段 swap-remove、chunk 布局一致性、按 chunk 读取
-updated: 2026-11-30
+updated: 2026-12-13
 ---
 # Chunk 存储
 
@@ -35,8 +35,8 @@ updated: 2026-11-30
 **分段**（晋升后，单向不回退）：
 ```
   _segments: Segment[]         // Segment { Entities, Data }，不存行数
-  _segmentCount
-  ChunkCount = _segmentCount，chunk i = _segments[i]
+  _capacity 为总行容量；两种模式都由它推导物理块数，不另存段数
+  ChunkCount = ((_capacity - 1) >> _segmentBitShift) + 1，分段时 chunk i = _segments[i]
 ```
 
 chunk 访问（internal，`Archetype.Storage.cs`）：
@@ -120,7 +120,6 @@ PromoteToChunked():
     if (_capacity < _segmentCapacity)
         GrowFlat(_segmentCapacity)          // 普通 flat 增长：flat 数组长到恰好一段，布局 = 段布局
     _segments = [new Segment { Entities = _entities, Data = _data }]
-    _segmentCount = 1
     _entities = null; _data = null
     AssertSegmentInvariants()
 ```
@@ -144,16 +143,7 @@ PromoteToChunked():
 | `CopyRow(src, dst)` | 一行的全部列（不碰实体列；取代 `CopyRemovedRow`/`CopySegmentColumn`） | `CompactRemoveRows`、`World.Clone(Entity)`（同原型克隆不再有 `ReferenceEquals` 特例） |
 | `CopyRowData` / `GetColumnRef` | 两个 chunk 数据数组间拷一行 / 单 cell 引用 | `RemoveAt`、`CopyRow` / `CopyComponent`、`GetComponentRefAt`（传 `Unsafe.SizeOf<T>()`）、raw 读写、`GetWritableComponentBytes` |
 
-跨段 swap-remove 和 flat 同一语义：把全局末行 `_count − 1` 移到被删行，再 `_count--`；末行可能在另一段。
-
-```csharp
-Entity RemoveAt(int row, EntityRecord[] records):
-    if (!IsChunked) { ...flat 半边：_entities/_data 直接索引... }
-    else            { ...chunked 半边：两端都经 GetChunkAndLocal，可跨段... }
-    // 两半都：CopyRowData(last → row)；records[moved.Id].RowIndex = row；清末行实体槽
-    _count--
-    return moved   // 没有被移动实体时返回 default
-```
+`RemoveAt` 先 `last = --_count`，删除末行直接返回 default。否则把原末行实体填入洞，修正其 record，按 `moveData` 决定是否 `CopyRowData`。flat 直接索引；`MoveLastChunked` 在行外处理跨段。死槽中的 Entity 是纯值，下次追加会覆盖，无需清零；不要把容量当活行数。
 
 - `RemoveAt` **刻意不统一**：它是 Destroy/Remove 的结构热路径，热路径规则不许为统一形式加分支或 shift/mask（见 `kb-code-review-findings.md` 非 bug 表）。`CompactRemoveRows`、行拷贝与 cell 引用已统一。
 - `RemoveAt` 拥有被移动 record 的行号修正（与 `CompactRemoveRows` 一致），调用方（Destroy、迁移）不再各自修正。被移动实体仍在同一原型，所以不改写 `record.Archetype`。
@@ -184,8 +174,8 @@ Entity RemoveAt(int row, EntityRecord[] records):
 **结论**：活行恒占全局行号 `[0, _count)`，全局行 `r` 在 chunk `r >> shift`。所以 chunk `i` 的行数恒为 **`clamp(_count − i·segCap, 0, segCap)`**，由 `Archetype.GetChunkRowCount(i)` 现算（flat 是 i = 0 的特例），`Segment` 不存 `Count`。只有 `_count` 所在 chunk 可能不满，其后都是空段（`EnsureCapacity`/`GrowChunked` 预分配）。
 
 - 曾经的错误强断言"除末段外所有段必须满"（commit `40165f7`，打破 20 个测试）和后来的弱断言"非空段连续在前"（2026-07-05）都围绕逐段 `Count` 字段。弱断言查不出 `seg0=5, seg1=3`（segCap=8）这类错位：`globalRow=5..7` 会落到 seg0 的死槽。字段删除后，这类状态无法表示。
-- 随之变成 O(1)：`AllocateRows` 直接 `row = _count; _count += n`；`Capacity` 是 `_segmentCount · segCap`（夹到 `int.MaxValue`）；`CompactRemoveRows`/`ResetCount`/`RestorePackedBackup`/`PromoteToChunked`/`GrowChunked` 不写段计数。
-- 剩下的 DEBUG 不变量只有两条（见下方"DEBUG 不变式断言"）：每段容量等于 `segCap`；`_segmentCount · segCap ≥ _count`。
+- `AllocateRows` 预留后只推进 `_count`；`Capacity` 直接取 `_capacity`。`GrowChunked` 每追加成功一段就增加 `segCap`（long 中间值，夹到 `int.MaxValue`）；flat 容量在 1 到 `segCap` 之间，故 `ChunkCount` 恒为 1。
+- 剩下的 DEBUG 不变量只有两条（见下方"DEBUG 不变式断言"）：每段容量等于 `segCap`；`ChunkCount · segCap ≥ _count`。
 - 相关回归：`BUG_flat_entity_index_mismatches_global_row_when_segment_hole_exists`、`AllocateRows_skips_empty_tail_segments_and_fills_first_available`，以及 `RollbackState.Perf` 的 chunked peak 场景。
 
 ### 3.7 Packed backup 是一个 Count 行的 chunk
@@ -245,6 +235,6 @@ Entity RemoveAt(int row, EntityRecord[] records):
 
 ### DEBUG 不变式断言
 
-- **`AssertSegmentInvariants()`**（`Archetype.Storage.cs`，`[Conditional("DEBUG")]`）：在 `PromoteToChunked`/`AllocateRows`/`RemoveAt`/`CompactRemoveRows`/`RestorePackedBackup` 后调用。验证：① 每段 `Entities.Length == _segmentCapacity`（容量等长）；② `_segmentCount · _segmentCapacity ≥ _count`（段覆盖所有活行）。flat 时直接返回。
+- **`AssertSegmentInvariants()`**（`Archetype.Storage.cs`，`[Conditional("DEBUG")]`）：在 `PromoteToChunked`/`AllocateRows`/`RemoveAt`/`CompactRemoveRows`/`RestorePackedBackup` 后调用。验证：① 每段 `Entities.Length == _segmentCapacity`（容量等长）；② `ChunkCount · _segmentCapacity ≥ _count`（段覆盖所有活行）。flat 时直接返回。
 - **`ChunkView.AssertValid()`**（`[Conditional("DEBUG")]`）：构造 view 时验证 chunk index 在 `[0, ChunkCount)` 内。
 - 已删除：`AssertConvertedInvariants`（随 `ConvertToChunked`）、`AssertFlatCacheConsistent`（随平坦实体缓存）。

@@ -2,7 +2,7 @@
 title: Snapshot Persistence
 module: MiniArch.Core Snapshot
 description: Checkpoint v1 保行序追帧、WorldSnapshot v5 字段级 canonical 持久化（canonical 只含非空原型）、双 checksum 观察边界，以及 Clone/CaptureState 的职责分工
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 # Snapshot Persistence
 
@@ -236,7 +236,7 @@ ring[4].Dispose();
 - 持久化的 owner 是逻辑字段，不是 `Chunk._data`；raw bytes 同时携带字段值与 CLR padding，不能作为稳定协议。
 - stable identity 和 schema shape 都是协议的一部分；runtime component id 仅用于本进程 storage。
 - Save、Load、canonical checksum 共用一个 component plan；Save 与 canonical checksum再共用一个 world traversal，避免两个“canonical”定义漂移。
-- 收录 allocator 状态（全部 slot versions、有序 free list）与 initial archetype capacity，因为目标是精确持久化/重存字节稳定，而不是只表示活实体；runtime free list 只存 id，`RepushFreeEntry(expectedVersion)` 以 record 核代际后保序移动，stale 取消不得影响新代 id。但不收录空 archetype：空原型不承载活数据，它的存在只反映创建/回退历史，写进协议会让内容相同的世界产生不同存档字节。
+- 收录 allocator 状态（全部 slot versions、有序 free list）与 initial archetype capacity，因为目标是精确持久化/重存字节稳定，而不是只表示活实体；runtime free list 只存 id，`TryTakeFreeId` 以 record 核代际和栈位置。空闲 RowIndex 不单独写入 v5 或 checkpoint；Load/Clone 由有序 id 重建，内存 Capture/Restore 随 records 复制。但不收录空 archetype：空原型不承载活数据，它的存在只反映创建/回退历史，写进协议会让内容相同的世界产生不同存档字节。
 - v5 是破坏性替换，不保留 v3/v4 reader：错误地“兼容”旧 raw 格式会重新引入 padding 与注册顺序依赖。
 - ~~`ComputeChecksum` 公共签名保留~~（**2026-11-30 推翻**）：`WorldSnapshot.ComputeChecksum/ComputeCanonicalChecksum` 是 `World.Checksum()/CanonicalChecksum()` 的第二个公开入口，按"概念唯一"改为 internal（破坏性变更）。`Checksum()` 仍只保留原有观察投影，其 component bytes 也必须 canonical。
 - v5 字节由格式哨兵钉住（`V5FormatSentinelTests`）：世界 `new World(initialArchetypeCapacity: 4)`（wave 2 只改了命名参数，金标准字节与 fixture 未动），4 个非空原型乱序创建、物理行序 ≠ id 序、回收 slot 版本 > 1、free list `[14,4,0,2]`、毒化 padding 与 0xFF bool，覆盖 enum/InlineArray/fixed buffer/嵌套 struct/全部 primitive；同时断言 `CanonicalChecksum == SHA256(save[..^4])` 与 CRC，并有 Load 回环测试（ids/versions/值/free-list 顺序/下一次分配）。**重生成规则**：只在有意改变格式时重生成（设置 `MINIARCH_V5_SENTINEL_OUT` 导出当前字节），并同时提升格式版本；升级目标框架/CoreLib 会改变字节（schema shape 嵌入字段类型 AQN）。
