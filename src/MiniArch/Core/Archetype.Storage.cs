@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace MiniArch.Core;
 
@@ -30,9 +31,9 @@ internal sealed partial class Archetype
                 arch._columnByteOffsets[columnIndex] + row * elementSize);
         }
         var (chunk, localRow) = arch.GetChunkAndLocal(row);
-        Debug.Assert((uint)chunk < (uint)arch._segmentCount,
-            $"GetColumnRef: chunk={chunk} >= _segmentCount={arch._segmentCount}. " +
-            $"row={row} should guarantee chunk < _segmentCount.");
+        Debug.Assert((uint)chunk < (uint)arch.ChunkCount,
+            $"GetColumnRef: chunk={chunk} >= ChunkCount={arch.ChunkCount}. " +
+            $"row={row} should guarantee chunk < ChunkCount.");
         return ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arch._segments[chunk].Data),
             arch._columnByteOffsets[columnIndex] + localRow * elementSize);
     }
@@ -44,7 +45,7 @@ internal sealed partial class Archetype
     /// <summary>
     /// Number of chunks: one per segment of a chunked archetype, one for flat storage.
     /// </summary>
-    internal int ChunkCount => IsChunked ? _segmentCount : 1;
+    internal int ChunkCount => ((_capacity - 1) >> _segmentBitShift) + 1;
 
     /// <summary>
     /// The entity and data arrays of <paramref name="chunk"/>: a segment, or the
@@ -88,10 +89,15 @@ internal sealed partial class Archetype
     //  Growth and promotion
     // ──────────────────────────────────────────────
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void EnsureCapacity(int requiredCapacity)
     {
-        if (requiredCapacity <= Capacity) return;
+        if (requiredCapacity > Capacity) Grow(requiredCapacity);
+    }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void Grow(int requiredCapacity)
+    {
         if (!IsChunked)
         {
             // Flat storage doubles up to one segment; a larger target promotes.
@@ -134,7 +140,6 @@ internal sealed partial class Archetype
             GrowFlat(_segmentCapacity);
 
         _segments = [new Segment { Entities = _entities, Data = _data }];
-        _segmentCount = 1;
         _entities = null!;
         _data = null!;
         AssertSegmentInvariants();
@@ -154,11 +159,11 @@ internal sealed partial class Archetype
                 Entities = new Entity[_segmentCapacity],
                 Data = GC.AllocateArray<byte>(segBytes)
             };
-            var newIdx = _segmentCount;
+            var newIdx = ChunkCount;
             if (_segments.Length == newIdx)
                 Array.Resize(ref _segments, Math.Max(newIdx * 2, 4));
             _segments[newIdx] = seg;
-            _segmentCount++;
+            _capacity = (int)Math.Min((long)_capacity + _segmentCapacity, int.MaxValue);
             need -= _segmentCapacity;
         }
     }
@@ -172,23 +177,34 @@ internal sealed partial class Archetype
     private void AssertSegmentInvariants()
     {
         if (!IsChunked) return;
-        for (var i = 0; i < _segmentCount; i++)
+        for (var i = 0; i < ChunkCount; i++)
         {
             Debug.Assert(_segments[i].Entities.Length == _segmentCapacity,
                 $"Segment {i} entity capacity ({_segments[i].Entities.Length}) != _segmentCapacity ({_segmentCapacity}).");
         }
-        Debug.Assert((long)_segmentCount * _segmentCapacity >= _count,
-            $"{_segmentCount} segments of {_segmentCapacity} rows cannot hold {_count} rows.");
+        Debug.Assert((long)ChunkCount * _segmentCapacity >= _count,
+            $"{ChunkCount} segments of {_segmentCapacity} rows cannot hold {_count} rows.");
     }
 
     // ──────────────────────────────────────────────
     //  Row allocation and removal
     // ──────────────────────────────────────────────
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal int AddEntity(Entity entity)
     {
-        var row = AllocateRows(1);
+        EnsureCapacity(_count + 1);
+        return AppendPreparedEntity(entity);
+    }
+
+    // Direct Create has already prepared storage before taking the id.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int AppendPreparedEntity(Entity entity)
+    {
+        Debug.Assert(_count < Capacity);
+        var row = _count++;
         WriteEntityAt(row, entity);
+        AssertSegmentInvariants();
         return row;
     }
 
@@ -236,43 +252,35 @@ internal sealed partial class Archetype
     /// </summary>
     /// <returns>The entity moved into <paramref name="row"/>, or <c>default</c>
     /// when <paramref name="row"/> was the last row.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal Entity RemoveAt(int row, EntityRecord[] records, bool moveData = true)
     {
         AssertValidRow(row);
+        // Like ResetCount, leave the dead Entity (a value type) outside the
+        // live prefix. The next append always overwrites it before observation.
         var last = _count - 1;
-        Entity moved = default;
-        if (!IsChunked)
-        {
-            if (row != last)
-            {
-                moved = _entities[last];
-                _entities[row] = moved;
-                if (moveData)
-                    CopyRowData(_data, last, _data, row);
-                records[moved.Id].RowIndex = row;
-            }
-            _entities[last] = default;
-        }
-        else
-        {
-            // The last row may sit in another segment: a cross-segment move.
-            var (lastChunk, lastLocalRow) = GetChunkAndLocal(last);
-            ref var lastSegment = ref _segments[lastChunk];
-            if (row != last)
-            {
-                var (chunk, localRow) = GetChunkAndLocal(row);
-                ref var segment = ref _segments[chunk];
-                moved = lastSegment.Entities[lastLocalRow];
-                segment.Entities[localRow] = moved;
-                if (moveData)
-                    CopyRowData(lastSegment.Data, lastLocalRow, segment.Data, localRow);
-                records[moved.Id].RowIndex = row;
-            }
-            lastSegment.Entities[lastLocalRow] = default;
-        }
-
-        _count--;
+        _count = last;
         AssertSegmentInvariants();
+        if (row == last) return default;
+        if (IsChunked) return MoveLastChunked(row, last, records, moveData);
+        var moved = _entities[last];
+        _entities[row] = moved;
+        records[moved.Id].RowIndex = row;
+        if (moveData) CopyRowData(_data, last, _data, row);
+        return moved;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private Entity MoveLastChunked(int row, int last, EntityRecord[] records, bool moveData)
+    {
+        var (tailChunk, tailRow) = GetChunkAndLocal(last);
+        ref var tail = ref _segments[tailChunk];
+        var (chunk, local) = GetChunkAndLocal(row);
+        ref var target = ref _segments[chunk];
+        var moved = tail.Entities[tailRow];
+        target.Entities[local] = moved;
+        records[moved.Id].RowIndex = row;
+        if (moveData) CopyRowData(tail.Data, tailRow, target.Data, local);
         return moved;
     }
 
@@ -468,25 +476,24 @@ internal sealed partial class Archetype
                 : _elementSizes.Length + 1 == source._elementSizes.Length,
             "CopyRowAcrossEdge needs signatures that differ by one component.");
 
-        // Columns before the extra one line up; after it, the source column is
-        // one lower for an Add and one higher for a Remove. Each row's chunk is
+        // Walk only the narrower signature. In the wider one, skip the
+        // extra column by shifting indices at and after it. Each row's chunk is
         // resolved once. Copies stay in managed-ref space: chunk arrays are not
         // pinned, so a raw pointer would dangle across a compacting GC.
         ref var destinationData = ref GetRowChunkData(destinationRow, out var destinationLocalRow);
         ref var sourceData = ref source.GetRowChunkData(sourceRow, out var sourceLocalRow);
         var destinationOffsets = _columnByteOffsets;
         var sourceOffsets = source._columnByteOffsets;
-        var shift = extraInDestination ? -1 : 1;
-        var sizes = _elementSizes;
-        for (var column = 0; column < sizes.Length; column++)
+        var sizes = extraInDestination ? source._elementSizes : _elementSizes;
+        for (var i = 0; i < sizes.Length; i++)
         {
-            if (column == extraColumn && extraInDestination)
-                continue;
-            var size = sizes[column];
-            var sourceColumn = column < extraColumn ? column : column + shift;
+            var size = sizes[i];
+            var other = i < extraColumn ? i : i + 1;
+            var dst = extraInDestination ? other : i;
+            var src = extraInDestination ? i : other;
             CopySmall(
-                ref Unsafe.Add(ref destinationData, destinationOffsets[column] + destinationLocalRow * size),
-                ref Unsafe.Add(ref sourceData, sourceOffsets[sourceColumn] + sourceLocalRow * size),
+                ref Unsafe.Add(ref destinationData, destinationOffsets[dst] + destinationLocalRow * size),
+                ref Unsafe.Add(ref sourceData, sourceOffsets[src] + sourceLocalRow * size),
                 size);
         }
     }
@@ -496,9 +503,14 @@ internal sealed partial class Archetype
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ref byte GetRowChunkData(int row, out int localRow)
     {
+        if (!IsChunked)
+        {
+            localRow = row;
+            return ref MemoryMarshal.GetArrayDataReference(_data);
+        }
         var (chunk, local) = GetChunkAndLocal(row);
         localRow = local;
-        return ref MemoryMarshal.GetArrayDataReference(IsChunked ? _segments[chunk].Data : _data);
+        return ref MemoryMarshal.GetArrayDataReference(_segments[chunk].Data);
     }
 
     /// <summary>
@@ -580,34 +592,22 @@ internal sealed partial class Archetype
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void CopySmall(ref byte destination, ref byte source, int size)
     {
-        switch (size)
+        if (size == 8)
+            Unsafe.WriteUnaligned(ref destination, Unsafe.ReadUnaligned<long>(ref source));
+        else if (size == 4)
+            Unsafe.WriteUnaligned(ref destination, Unsafe.ReadUnaligned<int>(ref source));
+        else if (size == 12)
         {
-            case 1:
-                destination = source;
-                return;
-            case 2:
-                Unsafe.WriteUnaligned(ref destination, Unsafe.ReadUnaligned<short>(ref source));
-                return;
-            case 4:
-                Unsafe.WriteUnaligned(ref destination, Unsafe.ReadUnaligned<int>(ref source));
-                return;
-            case 8:
-                Unsafe.WriteUnaligned(ref destination, Unsafe.ReadUnaligned<long>(ref source));
-                return;
-            case 12:
-                Unsafe.WriteUnaligned(ref destination, Unsafe.ReadUnaligned<long>(ref source));
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, 8),
-                    Unsafe.ReadUnaligned<int>(ref Unsafe.Add(ref source, 8)));
-                return;
-            case 16:
-                Unsafe.WriteUnaligned(ref destination, Unsafe.ReadUnaligned<long>(ref source));
-                Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, 8),
-                    Unsafe.ReadUnaligned<long>(ref Unsafe.Add(ref source, 8)));
-                return;
-            default:
-                Unsafe.CopyBlockUnaligned(ref destination, ref source, (uint)size);
-                return;
+            Unsafe.WriteUnaligned(ref destination, Unsafe.ReadUnaligned<long>(ref source));
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref destination, 8),
+                Unsafe.ReadUnaligned<int>(ref Unsafe.Add(ref source, 8)));
         }
+        else if (size == 16)
+            Unsafe.WriteUnaligned(ref destination, Unsafe.ReadUnaligned<Vector128<byte>>(ref source));
+        else if (size == 1) destination = source;
+        else if (size == 2)
+            Unsafe.WriteUnaligned(ref destination, Unsafe.ReadUnaligned<short>(ref source));
+        else Unsafe.CopyBlockUnaligned(ref destination, ref source, (uint)size);
     }
 
     // ──────────────────────────────────────────────

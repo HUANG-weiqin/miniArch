@@ -122,46 +122,24 @@ public sealed partial class CommandStream
         }
     }
 
-    /// <summary>
-    /// Realigns free-list entries for cancelled pending entities to match the
-    /// batch (creation) order, ensuring the source's free-list ordering is
-    /// identical to the shadow's after Replay.
-    /// </summary>
-    /// <remarks>
-    /// When a pending entity is destroyed during recording,
-    /// <see cref="CancelPendingEntity"/> calls
-    /// <see cref="World.ReleaseReservedEntity"/> immediately, pushing the
-    /// entity's slot to the free-list in user destroy-order. The FrameDelta
-    /// wire, however, emits Release ops in batch (creation) order. During
-    /// Replay, the shadow processes these Release ops in batch order.
-    /// When creates and cancels are interleaved in different user ordering,
-    /// the free-list tail diverges —adjacent entries are swapped.
-    ///
-    /// This method walks cancelled batches in creation order and re-appends
-    /// each cancelled entity's free-list entry (if still present —it may have
-    /// been consumed by a later Create). The result: cancelled entities that
-    /// survive to frame end in the free-list are ordered by batch index, matching
-    /// the Replay's Release order. Regular destroys (non-pending) are pushed
-    /// later by <see cref="ApplyPrepared"/>, also in emit order.
-    /// </remarks>
+    // Immediate cancellations released ids in destroy order. Replay releases
+    // them in creation order. Move only the generations still free (B5/B6).
     private void AlignCancelledBatchFreeListOrder()
     {
-        if (_cancelledBatchCount == 0)
-            return;
+        if (_cancelledBatchCount == 0 || _deferredEntities) return;
 
-        // Walk cancelled batches in creation (batch) order.
+        // The real-id lookup is dead after preflight. It has room for every
+        // distinct cancelled id; reused ids can match only one generation.
+        var count = 0;
         for (var i = 0; i < _pendingBatchCount; i++)
         {
-            if (!_batches[i].Canceled)
-                continue;
-
-            var entity = _batches[i].Entity;
-            if (entity.Id < 0)
-                continue; // deferred placeholder —no free-list push during record
-
-            // CancelPendingEntity released it, which advanced its version.
-            _world.RepushFreeEntry(entity.Id, World.NextEntityVersion(entity));
+            ref var batch = ref _batches[i];
+            if (!batch.Canceled) continue;
+            var entity = batch.Entity;
+            if (_world.TryTakeFreeId(entity.Id, World.NextEntityVersion(entity)))
+                _pendingBatch[count++] = entity.Id;
         }
+        _world.RepushFreeIds(_pendingBatch.AsSpan(0, count));
     }
 
     /// <summary>

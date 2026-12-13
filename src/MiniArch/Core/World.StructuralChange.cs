@@ -68,13 +68,14 @@ public sealed partial class World
         var source = sourceInfo.Archetype!;
         var row = destination.AddEntity(entity);
         BeginStructChange();
-        destination.CopyRowAcrossEdge(source, sourceInfo.RowIndex, row, extraColumn, isAdd);
-
-        source.RemoveAt(sourceInfo.RowIndex, _records);
-
+        // sourceInfo is a value copy; publish the new location before the
+        // copy loops so the old row and the write barrier need not stay live
+        // across both loops. No user code runs during a structural change.
         ref var record = ref _records[entity.Id];
-        record.Archetype = destination;
         record.RowIndex = row;
+        record.Archetype = destination;
+        destination.CopyRowAcrossEdge(source, sourceInfo.RowIndex, row, extraColumn, isAdd);
+        source.RemoveAt(sourceInfo.RowIndex, _records);
         EndStructChange();
         return row;
     }
@@ -90,21 +91,10 @@ public sealed partial class World
     internal void ApplyTypedAdd<T>(Entity entity, EntityRecord info, ComponentType componentType, in T component) where T : unmanaged
     {
         var archetype = info.Archetype!;
-        if (archetype.TryGetComponentIndex(componentType, out _))
-            ThrowAlreadyHasComponent(entity, componentType);
-
-        var destination = GetOrCreateAddDestination(archetype, componentType);
-        var column = destination.GetComponentIndex(componentType);
+        var destination = GetOrCreateAddDestination(entity, archetype, componentType, replay: false);
+        var column = destination.GetComponentIndexFast(componentType);
         var row = MoveEntity(entity, info, destination, column, isAdd: true);
         destination.SetComponentAtTyped(column, row, in component);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ThrowAlreadyHasComponent(Entity entity, ComponentType componentType)
-    {
-        throw new InvalidOperationException(
-            $"Entity {entity} already has component type {componentType.Value}. " +
-            "Use Set<T> to overwrite, or remove the component first.");
     }
 
     // Raw-byte Add for ReplayCore. It stays out of line: inlined into the replay
@@ -115,15 +105,8 @@ public sealed partial class World
         Entity entity, EntityRecord info, ComponentType componentType, byte* source, int available)
     {
         var archetype = info.Archetype!;
-        if (archetype.TryGetComponentIndex(componentType, out _))
-        {
-            throw new InvalidOperationException(
-                $"Replay Add: entity {entity} already has component type {componentType.Value}. " +
-                "The delta is invalid — use Set for overwrites, not Add.");
-        }
-
-        var destination = GetOrCreateAddDestination(archetype, componentType);
-        var column = destination.GetComponentIndex(componentType);
+        var destination = GetOrCreateAddDestination(entity, archetype, componentType, replay: true);
+        var column = destination.GetComponentIndexFast(componentType);
         var size = destination._elementSizes[column];
         if (size > available)
             ThrowReplayDataPastEnd(componentType, size, available);
@@ -151,14 +134,25 @@ public sealed partial class World
     // Edge-cache hit stays inline; the first transition per edge creates the
     // destination archetype out of line.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Archetype GetOrCreateAddDestination(Archetype source, ComponentType componentType) =>
+    private Archetype GetOrCreateAddDestination(Entity entity, Archetype source, ComponentType componentType, bool replay) =>
         source.TryGetAddDestination(componentType, out var destination)
             ? destination!
-            : CreateAddDestination(source, componentType);
+            : CreateAddDestination(entity, source, componentType, replay);
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private Archetype CreateAddDestination(Archetype source, ComponentType componentType)
+    private Archetype CreateAddDestination(Entity entity, Archetype source, ComponentType componentType, bool replay)
     {
+        // A cached Add edge already proves the component is absent.
+        if (source.TryGetComponentIndex(componentType, out _))
+        {
+            if (replay)
+                throw new InvalidOperationException(
+                    $"Replay Add: entity {entity} already has component type {componentType.Value}. " +
+                    "The delta is invalid — use Set for overwrites, not Add.");
+            throw new InvalidOperationException(
+                $"Entity {entity} already has component type {componentType.Value}. " +
+                "Use Set<T> to overwrite, or remove the component first.");
+        }
         var destination = GetOrCreateArchetype(source.Signature.Add(componentType));
         source.CacheEdge(componentType, destination);
         return destination;
@@ -178,15 +172,16 @@ public sealed partial class World
         RemoveComponent(entity, info, componentType);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void RemoveComponent(Entity entity, EntityRecord info, ComponentType componentType)
     {
         var archetype = info.Archetype!;
-        if (!archetype.TryGetComponentIndex(componentType, out var removedColumn))
-            return;
-
         if (!archetype.TryGetRemoveDestination(componentType, out var destination))
+        {
+            if (!archetype.TryGetComponentIndex(componentType, out _)) return;
             destination = CreateRemoveDestination(archetype, componentType);
-
-        MoveEntity(entity, info, destination!, removedColumn, isAdd: false);
+        }
+        var column = archetype.GetComponentIndexFast(componentType);
+        MoveEntity(entity, info, destination!, column, isAdd: false);
     }
 }

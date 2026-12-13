@@ -109,6 +109,10 @@ public sealed partial class World : IDisposable
     private readonly int _initialArchetypeCapacity;
     private int[] _freeIds;
     private int _freeIdCount;
+    // Within a Replay or Submit alignment only, _freeIdCount includes
+    // tombstones. Outside those operations the stack is always packed.
+    private int _firstFreeHole = int.MaxValue;
+    private int _freeHoles;
 
     private readonly List<Entity> _destroyOrderScratch;
     private int[] _destroyVisitedGen = [];
@@ -244,7 +248,7 @@ public sealed partial class World : IDisposable
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get
         {
-            return _entitySlotCount - _freeIdCount - _reservedCount;
+            return _entitySlotCount - (_freeIdCount - _freeHoles) - _reservedCount;
         }
     }
 
@@ -646,7 +650,20 @@ public sealed partial class World : IDisposable
         return true;
     }
 
-    internal unsafe void ReplayCore(FrameDelta delta)
+    internal void ReplayCore(FrameDelta delta)
+    {
+        // Even a rejected delta keeps the mutations of its applied prefix.
+        try
+        {
+            ReplayOperations(delta);
+        }
+        finally
+        {
+            CompactFreeIds();
+        }
+    }
+
+    private unsafe void ReplayOperations(FrameDelta delta)
     {
         AssertNotDisposed();
 
@@ -768,6 +785,12 @@ public sealed partial class World : IDisposable
                 if (entity.IsPlaceholder)
                 {
                     // Placeholder: allocate a fresh local id.
+                    // A mixed wire stream may pop through earlier real-id removals.
+                    while (_freeIdCount > 0 && _freeIds[_freeIdCount - 1] < 0)
+                    {
+                        _freeIdCount--;
+                        _freeHoles--;
+                    }
                     var real = ReserveEntity();
                     EnsurePlaceholderMap(ref _replayPlaceholderMap, ref mapLen, entity.Version);
                     _replayPlaceholderMap[entity.Version] = real;
@@ -993,8 +1016,7 @@ public sealed partial class World : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void MaterializeEmptyReservedEntity(Entity entity)
     {
-        var archetype = GetOrCreateArchetype(Signature.Empty);
-        PlaceEntityInArchetype(entity, archetype);
+        PlaceEntityInArchetype(entity, GetEmptyArchetype());
     }
 
     /// <summary>
@@ -1217,6 +1239,8 @@ public sealed partial class World : IDisposable
             Array.Resize(ref _freeIds, entityIds.Length);
         entityIds.CopyTo(_freeIds);
         _freeIdCount = entityIds.Length;
+        for (var i = 0; i < entityIds.Length; i++)
+            _records[entityIds[i]].RowIndex = i;
     }
 
     internal void RecalculateReservedCount() => _reservedCount = CountReservedSlots();

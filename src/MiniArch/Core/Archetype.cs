@@ -33,11 +33,11 @@ internal sealed partial class Archetype
     private int[] _columnByteOffsets;
     internal readonly int[] _elementSizes;
     private int _count;
+    // Row capacity in both modes. Physical chunk count follows from this.
     private int _capacity;
 
     // --- Storage (chunked mode) ---
     private Segment[] _segments = null!;
-    private int _segmentCount;
 
     // Fixed entity capacity per segment (power of two), computed from component sizes once.
     // All segments share the same capacity so column byte offsets are identical.
@@ -92,9 +92,7 @@ internal sealed partial class Archetype
     /// <summary>
     /// Gets the current physical capacity (maximum entities before resize).
     /// </summary>
-    internal int Capacity => IsChunked
-        ? (int)Math.Min((long)_segmentCount * _segmentCapacity, int.MaxValue)
-        : _capacity;
+    internal int Capacity => _capacity;
 
     /// <summary>
     /// Gets the component types that define this archetype's signature.

@@ -189,17 +189,17 @@ public sealed partial class CommandStream
             for (var i = 0; i < count; i++)
             {
                 ref var entry = ref entries[i];
-                if (!world.TryGetLocation(entry.Entity, out var record)) continue;
-                applied = true;
                 if (entry.Kind != KindSet)
                 {
                     last = null;
                     if (entry.Kind == KindAdd)
-                        world.ApplyTypedAdd(entry.Entity, record, type, in entry.Value);
+                        applied |= ApplyAdd(world, entry.Entity, in entry.Value);
                     else
-                        world.RemoveComponent(entry.Entity, record, type);
+                        applied |= ApplyRemove(world, entry.Entity);
                     continue;
                 }
+                if (!world.TryGetLocation(entry.Entity, out var record)) continue;
+                applied = true;
 
                 var arch = record.Archetype!;
                 if (arch != last)
@@ -216,6 +216,25 @@ public sealed partial class CommandStream
                     arch.SetComponentAtTyped(column, record.RowIndex, in entry.Value);
             }
             return applied;
+        }
+
+        // Keep the two structural moves out of the Set loop. Each helper can
+        // inline its own edge traversal, row copy and swap without spilling the
+        // other path's locals or invalidating the Set fast path's JIT budget.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool ApplyAdd(World world, Entity entity, in T value)
+        {
+            if (!world.TryGetLocation(entity, out var record)) return false;
+            world.ApplyTypedAdd(entity, record, Component<T>.ComponentType, in value);
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool ApplyRemove(World world, Entity entity)
+        {
+            if (!world.TryGetLocation(entity, out var record)) return false;
+            world.RemoveComponent(entity, record, Component<T>.ComponentType);
+            return true;
         }
 
         public override void EmitToDelta(FrameDelta delta)

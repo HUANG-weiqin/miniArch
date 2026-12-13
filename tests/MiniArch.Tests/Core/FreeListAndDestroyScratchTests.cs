@@ -9,7 +9,7 @@ file readonly record struct MemoryToken(int Value);
 public sealed class FreeListAndDestroyScratchTests
 {
     [Fact]
-    public void RepushFreeEntry_preserves_order_and_rejects_stale_generation()
+    public void RepushFreeIds_preserves_order_and_rejects_stale_generation()
     {
         using var world = new World();
         var first = world.CreateEmpty();
@@ -25,14 +25,15 @@ public sealed class FreeListAndDestroyScratchTests
         world.Destroy(reusedLast);
         Assert.Equal(new[] { first.Id, middle.Id, last.Id }, world.FreeList.ToArray());
 
-        world.RepushFreeEntry(middle.Id, middle.Version + 1);
+        Assert.False(world.TryTakeFreeId(middle.Id, middle.Version + 1));
         Assert.Equal(new[] { first.Id, middle.Id, last.Id }, world.FreeList.ToArray());
 
-        world.RepushFreeEntry(middle.Id, reusedMiddle.Version + 1);
+        Assert.True(world.TryTakeFreeId(middle.Id, reusedMiddle.Version + 1));
+        world.RepushFreeIds([middle.Id]);
         Assert.Equal(new[] { first.Id, last.Id, middle.Id }, world.FreeList.ToArray());
 
         var newestMiddle = world.CreateEmpty();
-        world.RepushFreeEntry(middle.Id, newestMiddle.Version);
+        Assert.False(world.TryTakeFreeId(middle.Id, newestMiddle.Version));
         Assert.Equal(new[] { first.Id, last.Id }, world.FreeList.ToArray());
         Assert.Equal(new Entity(middle.Id, reusedMiddle.Version + 1), newestMiddle);
         Assert.Equal(last.Id, world.CreateEmpty().Id);
@@ -249,6 +250,8 @@ public sealed class FreeListAndDestroyScratchTests
     private static void AssertParity(World expected, World actual)
     {
         Assert.Equal(expected.FreeList.ToArray(), actual.FreeList.ToArray());
+        for (var i = 0; i < actual.FreeList.Length; i++)
+            Assert.Equal(i, actual.EntityRecords[actual.FreeList[i]].RowIndex);
         Assert.True(WorldDiff.Compare(expected, actual).AreIdentical);
         Assert.Equal(expected.CanonicalChecksum(), actual.CanonicalChecksum());
         Assert.Equal(WorldDigest.Compute(expected).FreeList, WorldDigest.Compute(actual).FreeList);

@@ -22,8 +22,7 @@ public sealed partial class World
     public Entity CreateEmpty()
     {
         AssertNotDisposed();
-        var archetype = GetOrCreateArchetype(Signature.Empty)!;
-        return CreateInArchetype(archetype, out _);
+        return CreateInArchetype(GetEmptyArchetype(), out _);
     }
 
     /// <summary>
@@ -237,6 +236,7 @@ public sealed partial class World
         return Unsafe.Add(ref data, entity.Id);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void DestroySingle(Entity entity, EntityRecord info)
     {
         // Reserve the free-list slot before touching storage, like the batch paths.
@@ -552,11 +552,13 @@ public sealed partial class World
     private static void KillRecord(EntityRecord[] records, int[] freeIds, ref int freeCount, Entity entity)
     {
         ref var record = ref records[entity.Id];
-        record = default;
+        record.Archetype = null;
+        record.RowIndex = freeCount;
         record.Version = NextEntityVersion(entity);
         freeIds[freeCount++] = entity.Id;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Entity CreateInArchetype(Archetype archetype, out int rowIndex)
     {
         // Storage growth can allocate and copy. Complete it before consuming an
@@ -565,7 +567,7 @@ public sealed partial class World
         var id = AcquireEntityId(out var version);
         var entity = new Entity(id, version);
         BeginStructChange();
-        rowIndex = archetype.AddEntity(entity);
+        rowIndex = archetype.AppendPreparedEntity(entity);
         ref var record = ref _records[id];
         record.Archetype = archetype;
         record.RowIndex = rowIndex;
@@ -574,6 +576,7 @@ public sealed partial class World
     }
 
     // Takes the most recently freed id (LIFO) or appends a fresh slot.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int AcquireEntityId(out int version)
     {
         if (_freeIdCount > 0)
@@ -591,24 +594,23 @@ public sealed partial class World
         return id;
     }
 
-    private void EnsureFreeIdCapacity(int required) =>
-        ArrayGrowth.EnsureLength(ref _freeIds, required, 4);
-
-    /// <summary>
-    /// Moves the free-list entry of slot <c>id</c> at <paramref name="expectedVersion"/>
-    /// to the end, keeping the order of the other entries. A no-op when that slot
-    /// generation is not on the free list (for example, the slot was reused).
-    /// </summary>
-    /// <remarks>
-    /// <see cref="CommandStream.Submit"/> uses it to align the free-list order of
-    /// cancelled pending entities with the batch-order Release ops emitted in the
-    /// wire (B6 in <c>kb-code-review-findings.md</c>). Cost: see
-    /// <see cref="TryRemoveFromFreeList"/>.
-    /// </remarks>
-    internal void RepushFreeEntry(int id, int expectedVersion)
+    private void EnsureFreeIdCapacity(int required)
     {
-        if (TryRemoveFromFreeList(new Entity(id, expectedVersion)))
-            _freeIds[_freeIdCount++] = id; // the removal left room
+        if (required > _freeIds.Length) GrowFreeIds(required);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void GrowFreeIds(int required)
+    {
+        // Bound storage even if a replay removes and releases the same slots
+        // repeatedly. Compact only when at least half the buffer is holes (or
+        // growth is impossible), not on every push into a nearly full stack.
+        if (_freeHoles > 0 && (_freeHoles >= _freeIdCount - _freeHoles || required > Array.MaxLength))
+        {
+            required -= _freeHoles;
+            CompactFreeIds();
+        }
+        ArrayGrowth.EnsureLength(ref _freeIds, required, 4);
     }
 
     /// <summary>
@@ -694,10 +696,7 @@ public sealed partial class World
     /// </summary>
     private void EnsureReplayReservation(Entity entity)
     {
-        if ((uint)entity.Id < (uint)_entitySlotCount &&
-            !_records[entity.Id].IsOccupied &&
-            _records[entity.Id].Version == entity.Version &&
-            TryRemoveFromFreeList(entity))
+        if (TryTakeFreeId(entity.Id, entity.Version))
         {
             _reservedCount++;
             return;
@@ -724,48 +723,57 @@ public sealed partial class World
         _entitySlotCount = entity.Id + 1;
     }
 
-    /// <summary>
-    /// Removes the free-list entry of <paramref name="entity"/>'s slot when that
-    /// slot is free at exactly the handle's version; returns whether it did.
-    /// </summary>
-    /// <remarks>
-    /// Survivors are shifted left (not swap-removed) to keep free-list order:
-    /// <see cref="AcquireEntityId"/> pops from the end (LIFO), so a swap-remove
-    /// would reorder survivors and make Replay's free list diverge from Submit's
-    /// when Reserve and Release interleave within one frame (cancelled pending
-    /// entities). The scan starts at the tail because the usual target is the
-    /// entry pushed last.
-    /// <para/>
-    /// <b>Cost:</b> O(free count) scan plus shift, paid once per replayed Reserve
-    /// op or realigned cancel; realistic per-frame counts stay below 1000. A
-    /// Dictionary index was rejected because it would tax every push and pop.
-    /// See .knowledge/kb-hardening-roadmap.md §M2.3.
-    /// </remarks>
-    private bool TryRemoveFromFreeList(Entity entity)
+    // Named removals are scoped to one Submit alignment or Replay. A reservation
+    // can still carry its old stack index, so check both directions and version.
+    // Never swap with the tail: survivor order determines future entity ids.
+    internal bool TryTakeFreeId(int id, int expectedVersion)
     {
-        if ((uint)entity.Id >= (uint)_entitySlotCount || _records[entity.Id].Version != entity.Version)
+        if ((uint)id >= (uint)_entitySlotCount) return false;
+        ref var record = ref _records[id];
+        var index = record.RowIndex;
+        if (record.IsOccupied || record.Version != expectedVersion ||
+            (uint)index >= (uint)_freeIdCount || _freeIds[index] != id)
             return false;
 
-        // Usual case first: the slot was pushed last (Submit reserves by popping
-        // the tail), so no survivors need shifting.
-        var last = _freeIdCount - 1;
-        if (last >= 0 && _freeIds[last] == entity.Id)
-        {
-            _freeIdCount = last;
-            return true;
-        }
-
-        for (var i = last - 1; i >= 0; i--)
-        {
-            if (_freeIds[i] != entity.Id)
-                continue;
-
+        if (index == _freeIdCount - 1)
             _freeIdCount--;
-            Array.Copy(_freeIds, i + 1, _freeIds, i, _freeIdCount - i);
-            return true;
+        else
+        {
+            _freeIds[index] = -1;
+            _freeHoles++;
+            _firstFreeHole = Math.Min(_firstFreeHole, index);
         }
+        return true;
+    }
 
-        return false;
+    // Only the affected suffix can contain holes. New releases and destroys
+    // append as usual; their relative order is retained by this single pass.
+    private void CompactFreeIds()
+    {
+        if (_firstFreeHole == int.MaxValue) return;
+        var write = Math.Min(_firstFreeHole, _freeIdCount);
+        for (var read = write; read < _freeIdCount; read++)
+        {
+            var id = _freeIds[read];
+            if (id < 0) continue;
+            _records[id].RowIndex = write;
+            _freeIds[write++] = id;
+        }
+        System.Diagnostics.Debug.Assert(write == _freeIdCount - _freeHoles);
+        _freeHoles = 0;
+        _freeIdCount = write;
+        _firstFreeHole = int.MaxValue;
+    }
+
+    // Every id was just removed, so this cannot grow the stack.
+    internal void RepushFreeIds(ReadOnlySpan<int> ids)
+    {
+        CompactFreeIds();
+        foreach (var id in ids)
+        {
+            _records[id].RowIndex = _freeIdCount;
+            _freeIds[_freeIdCount++] = id;
+        }
     }
 
     /// <summary>

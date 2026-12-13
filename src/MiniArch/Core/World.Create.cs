@@ -466,8 +466,17 @@ public sealed partial class World
         return entity;
     }
 
-    private static int _nextCreateArchetypeCacheId = -1;
+    // Cache slot zero is the zero-component shape, shared by direct and reserved creates.
+    private static int _nextCreateArchetypeCacheId;
     private Archetype?[] _createArchetypeCache = [];
+
+    private Archetype GetEmptyArchetype()
+    {
+        if (GetCachedCreateArchetype(0) is { } cached) return cached;
+        var empty = GetOrCreateArchetype(Signature.Empty);
+        CacheCreateArchetype(0, empty);
+        return empty;
+    }
 
     private static int NextCreateArchetypeCacheId() => Interlocked.Increment(ref _nextCreateArchetypeCacheId);
 
