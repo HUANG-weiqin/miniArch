@@ -91,6 +91,7 @@ public sealed class SnapshotWriteBufferingTests
     public void Save_stream_failure_propagates_and_does_not_poison_later_calls(int failingWrite)
     {
         using var world = BuildWorld(3_000);
+        world.Destroy(new Entity(1, 1)); // force a pooled v5 row permutation
         var reference = SaveBytes(world);
         var canonical = world.CanonicalChecksum();
         var failOn = failingWrite == 0 ? new RecordingStream().CountWrites(world) : failingWrite;
@@ -105,12 +106,14 @@ public sealed class SnapshotWriteBufferingTests
     public void Save_stream_that_reenters_snapshot_apis_gets_isolated_buffers()
     {
         using var world = BuildWorld(3_000);
+        world.Destroy(new Entity(1, 1)); // force a pooled v5 row permutation
         var reference = SaveBytes(world);
         var canonical = world.CanonicalChecksum();
         var legacy = world.Checksum();
         var nested = 0;
 
-        using var other = BuildWorld(37);
+        using var other = BuildWorld(2_900);
+        other.Destroy(new Entity(2, 1)); // same pool bucket, different order
         var nestedBytes = SaveBytes(other);
         var stream = new RecordingStream();
         stream.OnWrite = () =>

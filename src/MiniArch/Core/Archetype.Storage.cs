@@ -71,6 +71,9 @@ internal sealed partial class Archetype
             ? _segments[chunk].Entities.AsSpan(0, GetChunkRowCount(chunk))
             : _entities.AsSpan(0, _count);
 
+    internal ReadOnlySpan<byte> GetChunkColumnBytes(int chunk, int columnIndex) =>
+        GetChunk(chunk).Data.AsSpan(_columnByteOffsets[columnIndex], GetChunkRowCount(chunk) * _elementSizes[columnIndex]);
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal Span<T> GetChunkComponentSpan<T>(int chunk, int columnIndex) where T : unmanaged
     {

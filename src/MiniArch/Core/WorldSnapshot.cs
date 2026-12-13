@@ -139,41 +139,32 @@ public static class WorldSnapshot
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         using var buffer = new OutputBuffer();
         var sink = new BufferedSink<HashSink>(new(hash), buffer.Bytes);
-        var archetypes = BuildChecksumArchetypes(world);
+        var archetypes = world.Archetypes;
+        var nonEmpty = 0;
+        foreach (var arch in archetypes)
+            if (arch.EntityCount != 0) nonEmpty++;
 
-        WriteInt32(ref sink, world.EntitySlotCount);
-        WriteInt32(ref sink, archetypes.Count);
-        foreach (var record in world.EntityRecords)
-            WriteInt32(ref sink, record.Version);
+        sink.WriteInt32(world.EntitySlotCount);
+        sink.WriteInt32(nonEmpty);
+        sink.WriteVersions(world.EntityRecords);
 
-        foreach (var entry in archetypes)
+        foreach (var arch in archetypes)
         {
-            WriteInt32(ref sink, entry.Columns.Length);
-            for (var index = 0; index < entry.Columns.Length; index++)
-                WriteLengthPrefixedBytes(ref sink, entry.Columns[index].Schema.Plan.IdentityBytes);
-
-            var entityCount = entry.Archetype.EntityCount;
-            WriteInt32(ref sink, entityCount);
-            // Preserve physical-row sensitivity while keeping every component value
-            // associated with the entity in the same row.
-            for (var row = 0; row < entityCount; row++)
-                WriteInt32(ref sink, entry.Archetype.GetEntity(row).Id);
-
-            for (var column = 0; column < entry.Columns.Length; column++)
-            {
-                var component = entry.Columns[column];
-                for (var row = 0; row < entityCount; row++)
-                {
-                    component.Schema.Plan.WriteValue(
-                        ref sink,
-                        entry.Archetype.GetComponentBytes(component.RuntimeColumnIndex, row));
-                }
-            }
+            if (arch.EntityCount == 0) continue;
+            var types = arch.ComponentTypes;
+            var columns = new CanonicalColumn[types.Count];
+            for (var i = 0; i < columns.Length; i++)
+                columns[i] = new CanonicalColumn(GetComponentPlan(types[i]), i, -1);
+            Array.Sort(columns, static (a, b) => StringComparer.Ordinal.Compare(a.Plan.Identity, b.Plan.Identity));
+            sink.WriteInt32(columns.Length);
+            foreach (var column in columns)
+                sink.WriteLengthPrefixedBytes(column.Plan.IdentityBytes);
+            WriteRows(ref sink, arch, columns, default);
         }
 
-        WriteInt32(ref sink, 0); // Former hierarchy relation count, always 0; kept so Checksum() values stay unchanged.
+        sink.WriteInt32(0); // Former hierarchy relation count, always 0; kept so Checksum() values stay unchanged.
         sink.Flush();
-        return hash.GetCurrentHash();
+        return hash.GetHashAndReset();
     }
 
     /// <summary>Implements <see cref="World.CanonicalChecksum"/>.</summary>
@@ -185,65 +176,95 @@ public static class WorldSnapshot
         var sink = new BufferedSink<HashSink>(new(hash), buffer.Bytes);
         WriteSnapshot(ref sink, world, checkpoint: false);
         sink.Flush();
-        return hash.GetCurrentHash();
+        return hash.GetHashAndReset();
     }
 
-    private static void WriteSnapshot<TSink>(ref TSink sink, World world, bool checkpoint)
-        where TSink : struct, IByteSink
+    private static void WriteSnapshot<TInner>(ref BufferedSink<TInner> sink, World world, bool checkpoint)
+        where TInner : struct, IByteSink
     {
         // Validate persisted non-empty archetypes and order their columns and
         // rows (only for v5) before Save emits its first byte. The resulting model contains
         // metadata only, never a materialized snapshot payload.
-        var layout = BuildCanonicalLayout(world, sortRows: !checkpoint);
+        using var layout = BuildCanonicalLayout(world);
+        if (!checkpoint) layout.OrderById(world.EntityRecords);
 
-        WriteInt32(ref sink, checkpoint ? CheckpointMagic : Magic);
-        WriteInt32(ref sink, checkpoint ? CheckpointVersion : FormatVersion);
-        WriteInt32(ref sink, world.InitialArchetypeCapacity);
-        WriteInt32(ref sink, world.EntitySlotCount);
-        WriteInt32(ref sink, layout.Schemas.Length);
-        WriteInt32(ref sink, layout.Archetypes.Length);
-        WriteInt32(ref sink, 0); // v5 relationship count remains present and empty.
+        sink.WriteInt32(checkpoint ? CheckpointMagic : Magic);
+        sink.WriteInt32(checkpoint ? CheckpointVersion : FormatVersion);
+        sink.WriteInt32(world.InitialArchetypeCapacity);
+        sink.WriteInt32(world.EntitySlotCount);
+        sink.WriteInt32(layout.Schemas.Length);
+        sink.WriteInt32(layout.Archetypes.Length);
+        sink.WriteInt32(0); // v5 relationship count remains present and empty.
 
-        foreach (var record in world.EntityRecords)
-            WriteInt32(ref sink, record.Version);
+        sink.WriteVersions(world.EntityRecords);
 
-        for (var index = 0; index < layout.Schemas.Length; index++)
+        foreach (var schema in layout.Schemas)
         {
-            var schema = layout.Schemas[index];
-            WriteLengthPrefixedBytes(ref sink, schema.Plan.IdentityBytes);
-            WriteLengthPrefixedBytes(ref sink, schema.Plan.SchemaShapeBytes);
+            sink.WriteLengthPrefixedBytes(schema.Plan.IdentityBytes);
+            sink.WriteLengthPrefixedBytes(schema.Plan.SchemaShapeBytes);
         }
 
-        for (var index = 0; index < layout.Archetypes.Length; index++)
-            WriteSnapshotArchetype(ref sink, layout.Archetypes[index]);
+        foreach (var entry in layout.Archetypes)
+        {
+            sink.WriteInt32(entry.Columns.Length);
+            foreach (var column in entry.Columns)
+                sink.WriteInt32(column.SchemaIndex);
+            WriteRows(ref sink, entry.Archetype, entry.Columns, entry.Order);
+        }
 
         var freeList = world.FreeList;
-        WriteInt32(ref sink, freeList.Length);
-        for (var index = 0; index < freeList.Length; index++)
-            WriteInt32(ref sink, freeList[index]);
+        sink.WriteInt32(freeList.Length);
+        if (BitConverter.IsLittleEndian && freeList.Length <= int.MaxValue / sizeof(int))
+            sink.Write(MemoryMarshal.AsBytes(freeList));
+        else
+            foreach (var id in freeList) sink.WriteInt32(id);
     }
 
-    private static void WriteSnapshotArchetype<TSink>(ref TSink sink, CanonicalArchetype entry)
-        where TSink : struct, IByteSink
+    // Physical checksums and checkpoints always use storage order. Only v5
+    // may need a permutation, shared by the ID vector and every column.
+    private static void WriteRows<TInner>(ref BufferedSink<TInner> sink, Archetype arch,
+        CanonicalColumn[] columns, ReadOnlySpan<int> rows)
+        where TInner : struct, IByteSink
     {
-        WriteInt32(ref sink, entry.Columns.Length);
-        for (var index = 0; index < entry.Columns.Length; index++)
-            WriteInt32(ref sink, entry.Columns[index].Schema.SchemaIndex);
-
-        var count = entry.Archetype.EntityCount;
-        var rows = entry.SortedRows;
-        WriteInt32(ref sink, count);
-        for (var index = 0; index < count; index++)
-            WriteInt32(ref sink, entry.Archetype.GetEntity(rows?[index] ?? index).Id);
-
-        for (var column = 0; column < entry.Columns.Length; column++)
+        var count = arch.EntityCount;
+        System.Diagnostics.Debug.Assert(rows.IsEmpty || rows.Length == count);
+        sink.WriteInt32(count);
+        if (rows.IsEmpty)
         {
-            var component = entry.Columns[column];
-            for (var row = 0; row < count; row++)
+            for (var chunk = 0; chunk < arch.ChunkCount; chunk++)
             {
-                component.Schema.Plan.WriteValue(
-                    ref sink,
-                    entry.Archetype.GetComponentBytes(component.RuntimeColumnIndex, rows?[row] ?? row));
+                var entities = arch.GetChunkEntities(chunk);
+                if (entities.IsEmpty) break;
+                sink.WriteIds(entities);
+            }
+        }
+        else
+        {
+            foreach (var row in rows) sink.WriteInt32(arch.GetEntity(row).Id);
+        }
+
+        foreach (var component in columns)
+        {
+            var plan = component.Plan;
+            if (plan.WireWidth == 0) continue;
+            var column = component.RuntimeColumnIndex;
+            if (!plan.IsNative)
+            {
+                for (var i = 0; i < count; i++)
+                    plan.WriteCell(ref sink, arch.GetComponentBytes(column, rows.IsEmpty ? i : rows[i]));
+            }
+            else if (!rows.IsEmpty)
+            {
+                foreach (var row in rows) sink.Write(arch.GetComponentBytes(column, row));
+            }
+            else
+            {
+                for (var chunk = 0; chunk < arch.ChunkCount; chunk++)
+                {
+                    var data = arch.GetChunkColumnBytes(chunk, column);
+                    if (data.IsEmpty) break;
+                    sink.Write(data);
+                }
             }
         }
     }
@@ -255,7 +276,7 @@ public static class WorldSnapshot
     /// same identities, so that order is also the canonical signature order
     /// Load validates. The v5 format sentinel test pins the resulting bytes.
     /// </remarks>
-    private static CanonicalLayout BuildCanonicalLayout(World world, bool sortRows)
+    private static CanonicalLayout BuildCanonicalLayout(World world)
     {
         var archetypes = world.Archetypes;
         var types = new HashSet<Type>();
@@ -301,54 +322,35 @@ public static class WorldSnapshot
             if (archetype.EntityCount == 0)
                 continue;
 
-            var runtimeSignature = archetype.Signature.AsSpan();
             var componentTypes = archetype.ComponentTypes;
-            var columns = new CanonicalColumn[runtimeSignature.Length];
-            for (var runtimeColumn = 0; runtimeColumn < runtimeSignature.Length; runtimeColumn++)
-                columns[runtimeColumn] = new CanonicalColumn(schemaByType[componentTypes[runtimeColumn]], runtimeColumn);
-            Array.Sort(columns, static (left, right) => left.Schema.SchemaIndex.CompareTo(right.Schema.SchemaIndex));
-
-            int[]? rows = null; // Checkpoints serialize the physical sequence directly.
-            if (sortRows)
+            var columns = new CanonicalColumn[componentTypes.Count];
+            for (var runtimeColumn = 0; runtimeColumn < columns.Length; runtimeColumn++)
             {
-                rows = new int[archetype.EntityCount];
-                for (var row = 0; row < rows.Length; row++)
-                    rows[row] = row;
-                Array.Sort(rows, (left, right) => archetype.GetEntity(left).Id.CompareTo(archetype.GetEntity(right).Id));
+                var schema = schemaByType[componentTypes[runtimeColumn]];
+                columns[runtimeColumn] = new CanonicalColumn(schema.Plan, runtimeColumn, schema.SchemaIndex);
             }
-            canonicalArchetypes[canonicalIndex++] = new CanonicalArchetype(archetype, columns, rows);
-        }
+            Array.Sort(columns, static (left, right) => left.SchemaIndex.CompareTo(right.SchemaIndex));
 
+            canonicalArchetypes[canonicalIndex++] = new CanonicalArchetype(archetype, columns);
+        }
         return new CanonicalLayout(schemas, canonicalArchetypes);
     }
 
-    /// <remarks>
-    /// Same archetype order as <see cref="BuildCanonicalLayout"/>: the
-    /// <see cref="World.Archetypes"/> order, which already sorts by identity.
-    /// </remarks>
-    private static List<CanonicalArchetype> BuildChecksumArchetypes(World world)
+    // A decrease across a chunk boundary also needs a permutation.
+    private static bool IsIdOrdered(Archetype arch)
     {
-        var result = new List<CanonicalArchetype>();
-        foreach (var archetype in world.Archetypes)
+        var previous = -1;
+        for (var chunk = 0; chunk < arch.ChunkCount; chunk++)
         {
-            if (archetype.EntityCount == 0)
-                continue;
-
-            var componentTypes = archetype.ComponentTypes;
-            var columns = new CanonicalColumn[componentTypes.Count];
-            for (var column = 0; column < columns.Length; column++)
+            var entities = arch.GetChunkEntities(chunk);
+            if (entities.IsEmpty) break;
+            foreach (var e in entities)
             {
-                var type = componentTypes[column];
-                var plan = GetComponentPlan(type);
-                columns[column] = new CanonicalColumn(
-                    new SchemaEntry(type, plan, -1),
-                    column);
+                if (e.Id < previous) return false;
+                previous = e.Id;
             }
-            Array.Sort(columns, static (left, right) =>
-                StringComparer.Ordinal.Compare(left.Schema.Plan.Identity, right.Schema.Plan.Identity));
-            result.Add(new CanonicalArchetype(archetype, columns, null));
         }
-        return result;
+        return true;
     }
 
     private static ValidatedSnapshot ValidateSnapshot(ReadOnlySpan<byte> payload, bool checkpoint)
@@ -674,7 +676,8 @@ public static class WorldSnapshot
             componentType,
             new HashSet<Type>(),
             definitions);
-        return new ComponentPlan(identity, identityBytes, definition.ShapeBytes, definition.WireWidth, definition.Leaves);
+        return new ComponentPlan(identity, identityBytes, definition.ShapeBytes,
+            definition.WireWidth, definition.Leaves, definition.NativeSize);
     }
 
     private static TypeDefinition BuildTypeDefinition(
@@ -1039,21 +1042,6 @@ public static class WorldSnapshot
         }
     }
 
-    private static void WriteInt32<TSink>(ref TSink sink, int value)
-        where TSink : struct, IByteSink
-    {
-        Span<byte> bytes = stackalloc byte[sizeof(int)];
-        BinaryPrimitives.WriteInt32LittleEndian(bytes, value);
-        sink.Write(bytes);
-    }
-
-    private static void WriteLengthPrefixedBytes<TSink>(ref TSink sink, ReadOnlySpan<byte> bytes)
-        where TSink : struct, IByteSink
-    {
-        WriteInt32(ref sink, bytes.Length);
-        sink.Write(bytes);
-    }
-
     private interface IByteSink
     {
         void Write(ReadOnlySpan<byte> bytes);
@@ -1081,30 +1069,105 @@ public static class WorldSnapshot
         public void Dispose() => ArrayPool<byte>.Shared.Return(Bytes);
     }
 
-    private struct BufferedSink<TInner>(TInner inner, byte[] buffer) : IByteSink
+    private ref struct BufferedSink<TInner>(TInner inner, Span<byte> buffer)
         where TInner : struct, IByteSink
     {
+        private readonly Span<byte> _buffer = buffer;
         private int _count;
+
+        // Reserve only complete primitives or bounded blocks. A flush may call user code.
+        public Span<byte> Reserve(int width)
+        {
+            if (width > _buffer.Length - _count) Flush();
+            var bytes = _buffer.Slice(_count, width);
+            _count += width;
+            return bytes;
+        }
+
+        private Span<byte> TakeInts(int count)
+        {
+            if (_buffer.Length - _count < sizeof(int)) Flush();
+            var take = Math.Min(count, (_buffer.Length - _count) / sizeof(int));
+            return Reserve(take * sizeof(int));
+        }
+
+        // A variable-length identity can leave the vector unaligned. TakeInts
+        // reserved exactly count * 4 bytes, and both loops stay within it.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void WriteIntAt(ref byte start, int index, int value) =>
+            Unsafe.WriteUnaligned(ref Unsafe.Add(ref start, index * sizeof(int)),
+                BitConverter.IsLittleEndian ? value : BinaryPrimitives.ReverseEndianness(value));
+
+        public void WriteVersions(ReadOnlySpan<EntityRecord> records)
+        {
+            while (!records.IsEmpty)
+            {
+                var target = TakeInts(records.Length);
+                var count = target.Length / sizeof(int);
+                ref var dest = ref MemoryMarshal.GetReference(target);
+                for (var i = 0; i < count; i++)
+                    WriteIntAt(ref dest, i, records[i].Version);
+                records = records[count..];
+            }
+        }
+
+        public void WriteIds(ReadOnlySpan<Entity> entities)
+        {
+            while (!entities.IsEmpty)
+            {
+                var target = TakeInts(entities.Length);
+                var count = target.Length / sizeof(int);
+                ref var dest = ref MemoryMarshal.GetReference(target);
+                for (var i = 0; i < count; i++)
+                    WriteIntAt(ref dest, i, entities[i].Id);
+                entities = entities[count..];
+            }
+        }
+
+        public void WriteInt32(int value) => BinaryPrimitives.WriteInt32LittleEndian(Reserve(sizeof(int)), value);
+
+        public void WriteLengthPrefixedBytes(ReadOnlySpan<byte> bytes)
+        {
+            WriteInt32(bytes.Length);
+            Write(bytes);
+        }
 
         public void Write(ReadOnlySpan<byte> bytes)
         {
-            if (bytes.Length > buffer.Length - _count)
+            if (bytes.Length > _buffer.Length - _count)
+                WriteAcrossBuffers(bytes);
+            else if (!bytes.IsEmpty)
+            {
+                Archetype.CopySmall(ref _buffer[_count], ref MemoryMarshal.GetReference(bytes), bytes.Length);
+                _count += bytes.Length;
+            }
+        }
+
+        // Only a private hash sink may see the world's own backing store.
+        private void WriteAcrossBuffers(ReadOnlySpan<byte> bytes)
+        {
+            if (typeof(TInner) == typeof(HashSink) && bytes.Length >= _buffer.Length)
             {
                 Flush();
-                if (bytes.Length >= buffer.Length)
-                {
-                    inner.Write(bytes);
-                    return;
-                }
+                inner.Write(bytes);
+                return;
             }
-            bytes.CopyTo(buffer.AsSpan(_count));
+            while (bytes.Length > _buffer.Length - _count)
+            {
+                var take = _buffer.Length - _count;
+                bytes[..take].CopyTo(_buffer.Slice(_count));
+                inner.Write(_buffer);
+                _count = 0;
+                bytes = bytes[take..];
+            }
+            bytes.CopyTo(_buffer.Slice(_count));
             _count += bytes.Length;
         }
 
         public void Flush()
         {
             if (_count != 0)
-                inner.Write(buffer.AsSpan(0, _count));
+                inner.Write(_buffer.Slice(0, _count));
             _count = 0;
         }
     }
@@ -1129,14 +1192,15 @@ public static class WorldSnapshot
 
         internal void Append(IncrementalHash hash, ReadOnlySpan<byte> cell)
         {
-            if (_plan is null)
+            if (_plan is null || _plan.IsNative)
             {
                 hash.AppendData(cell);
                 return;
             }
 
-            var sink = new HashSink(hash);
-            _plan.WriteValue(ref sink, cell);
+            var sink = new BufferedSink<HashSink>(new(hash), stackalloc byte[128]);
+            _plan.WriteCell(ref sink, cell);
+            sink.Flush();
         }
     }
 
@@ -1145,7 +1209,8 @@ public static class WorldSnapshot
         byte[] identityBytes,
         byte[] schemaShapeBytes,
         int wireWidth,
-        LeafOp[] leaves)
+        LeafOp[] leaves,
+        int nativeSize)
     {
         internal string Identity { get; } = identity;
         internal byte[] IdentityBytes { get; } = identityBytes;
@@ -1153,44 +1218,37 @@ public static class WorldSnapshot
         internal int WireWidth { get; } = wireWidth;
         private LeafOp[] Leaves { get; } = leaves;
 
-        internal void WriteValue<TSink>(ref TSink sink, ReadOnlySpan<byte> cell)
-            where TSink : struct, IByteSink
+        internal bool IsNative { get; } =
+            BitConverter.IsLittleEndian && nativeSize == wireWidth && IsContiguous(leaves);
+
+        // The wire walks fields by name, not CLR order. Width alone proves
+        // neither their order nor the absence of bool normalization.
+        private static bool IsContiguous(LeafOp[] ops)
         {
-            Span<byte> encoded = stackalloc byte[sizeof(ulong)];
-            ref var source = ref MemoryMarshal.GetReference(cell);
-            for (var index = 0; index < Leaves.Length; index++)
+            var offset = 0;
+            foreach (var leaf in ops)
             {
-                var leaf = Leaves[index];
-                ref var value = ref Unsafe.Add(ref source, leaf.ManagedOffset);
-                var width = PrimitiveWidth(leaf.Kind);
-                switch (leaf.Kind)
+                if (leaf.ManagedOffset != offset || leaf.Kind == PrimitiveKind.Boolean) return false;
+                offset += leaf.Width;
+            }
+            return true;
+        }
+
+        internal void WriteCell<TInner>(ref BufferedSink<TInner> sink, ReadOnlySpan<byte> cell)
+            where TInner : struct, IByteSink
+        {
+            foreach (var leaf in Leaves)
+            {
+                var width = leaf.Width;
+                var dest = sink.Reserve(width);
+                ref var src = ref Unsafe.Add(ref MemoryMarshal.GetReference(cell), leaf.ManagedOffset);
+                if (leaf.Kind == PrimitiveKind.Boolean)
+                    dest[0] = src == 0 ? (byte)0 : (byte)1;
+                else
                 {
-                    case PrimitiveKind.Boolean:
-                        encoded[0] = value == 0 ? (byte)0 : (byte)1;
-                        break;
-                    case PrimitiveKind.SByte:
-                    case PrimitiveKind.Byte:
-                        encoded[0] = value;
-                        break;
-                    case PrimitiveKind.Int16:
-                    case PrimitiveKind.UInt16:
-                    case PrimitiveKind.Char:
-                        BinaryPrimitives.WriteUInt16LittleEndian(encoded, Unsafe.ReadUnaligned<ushort>(ref value));
-                        break;
-                    case PrimitiveKind.Int32:
-                    case PrimitiveKind.UInt32:
-                    case PrimitiveKind.Single:
-                        BinaryPrimitives.WriteUInt32LittleEndian(encoded, Unsafe.ReadUnaligned<uint>(ref value));
-                        break;
-                    case PrimitiveKind.Int64:
-                    case PrimitiveKind.UInt64:
-                    case PrimitiveKind.Double:
-                        BinaryPrimitives.WriteUInt64LittleEndian(encoded, Unsafe.ReadUnaligned<ulong>(ref value));
-                        break;
-                    default:
-                        throw new InvalidOperationException("Unknown WorldSnapshot primitive leaf kind.");
+                    Archetype.CopySmall(ref MemoryMarshal.GetReference(dest), ref src, width);
+                    if (!BitConverter.IsLittleEndian) dest.Reverse();
                 }
-                sink.Write(encoded[..width]);
             }
         }
 
@@ -1201,7 +1259,7 @@ public static class WorldSnapshot
             for (var index = 0; index < Leaves.Length; index++)
             {
                 var leaf = Leaves[index];
-                var width = PrimitiveWidth(leaf.Kind);
+                var width = leaf.Width;
                 var a = left.Slice(leaf.ManagedOffset, width);
                 var b = right.Slice(leaf.ManagedOffset, width);
                 var equal = leaf.Kind == PrimitiveKind.Boolean
@@ -1226,7 +1284,7 @@ public static class WorldSnapshot
                 }
                 else
                 {
-                    reader.Skip(PrimitiveWidth(kind), "component leaf");
+                    reader.Skip(Leaves[index].Width, "component leaf");
                 }
             }
         }
@@ -1393,13 +1451,63 @@ public static class WorldSnapshot
         internal int SchemaIndex { get; set; } = schemaIndex;
     }
 
-    private sealed record CanonicalColumn(SchemaEntry Schema, int RuntimeColumnIndex);
-    private sealed record CanonicalArchetype(Archetype Archetype, CanonicalColumn[] Columns, int[]? SortedRows);
-    private sealed record CanonicalLayout(SchemaEntry[] Schemas, CanonicalArchetype[] Archetypes);
+    private readonly record struct CanonicalColumn(ComponentPlan Plan, int RuntimeColumnIndex, int SchemaIndex);
+
+    private sealed class CanonicalArchetype(Archetype archetype, CanonicalColumn[] columns)
+    {
+        internal readonly Archetype Archetype = archetype;
+        internal readonly CanonicalColumn[] Columns = columns;
+        internal int[]? Rows;
+        internal int RowCount;
+        // The pool may return a larger, dirty array. Never traverse its tail.
+        internal ReadOnlySpan<int> Order => Rows.AsSpan(0, RowCount);
+    }
+
+    // Own the rentals even if ordering fails or the stream throws or reenters Save.
+    private sealed class CanonicalLayout(SchemaEntry[] schemas, CanonicalArchetype[] archetypes) : IDisposable
+    {
+        internal readonly SchemaEntry[] Schemas = schemas;
+        internal readonly CanonicalArchetype[] Archetypes = archetypes;
+
+        internal void OrderById(ReadOnlySpan<EntityRecord> records)
+        {
+            Dictionary<Archetype, CanonicalArchetype>? unordered = null;
+            foreach (var entry in Archetypes)
+            {
+                if (IsIdOrdered(entry.Archetype)) continue;
+                (unordered ??= new()).Add(entry.Archetype, entry);
+                entry.Rows = ArrayPool<int>.Shared.Rent(entry.Archetype.EntityCount);
+            }
+            if (unordered is null) return;
+
+            // Slot order is ID order. Scatter live rows once, skipping free
+            // and reserved slots and archetypes already ordered by ID.
+            // Adjacent slots often share a signature.
+            CanonicalArchetype? target = null;
+            foreach (ref readonly var record in records)
+            {
+                var arch = record.Archetype;
+                if (arch is null) continue;
+                if (arch != target?.Archetype && !unordered.TryGetValue(arch, out target)) continue;
+                target.Rows![target.RowCount++] = record.RowIndex;
+            }
+        }
+
+        public void Dispose()
+        {
+            foreach (var entry in Archetypes)
+                if (entry.Rows is { } rows) ArrayPool<int>.Shared.Return(rows);
+        }
+    }
+
     private sealed record ValidatedSnapshot(int InitialArchetypeCapacity, int SlotCount, SchemaEntry[] Schemas);
     private sealed record PlanLookup(ComponentPlan? Plan, ExceptionDispatchInfo? Error);
     private sealed record TypeDefinition(byte[] ShapeBytes, int WireWidth, int NativeSize, LeafOp[] Leaves);
-    private readonly record struct LeafOp(int ManagedOffset, PrimitiveKind Kind);
+    private readonly record struct LeafOp(int ManagedOffset, PrimitiveKind Kind)
+    {
+        // Fits beside Kind in the existing aligned leaf; avoid switching on it per cell.
+        internal readonly byte Width = (byte)PrimitiveWidth(Kind);
+    }
     private readonly record struct PhysicalField(FieldInfo Field, int Offset, int Size);
 
     private enum ShapeKind : byte
