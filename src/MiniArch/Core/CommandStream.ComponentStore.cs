@@ -182,11 +182,13 @@ public sealed partial class CommandStream
             var count = _count;
             var type = Component<T>.ComponentType;
             var entries = _entries;
-            var applied = false;
+            var start = count > 1 && entries[0].Kind != KindSet
+                ? MoveWholeArchetypes(world, type) : 0;
+            var applied = start != 0;
             Archetype? last = null;
             var column = -1;
             ref var target = ref Unsafe.NullRef<T>();
-            for (var i = 0; i < count; i++)
+            for (var i = start; i < count; i++)
             {
                 ref var entry = ref entries[i];
                 if (entry.Kind != KindSet)
@@ -216,6 +218,50 @@ public sealed partial class CommandStream
                     arch.SetComponentAtTyped(column, record.RowIndex, in entry.Value);
             }
             return applied;
+        }
+
+        // Consume whole flat archetypes in physical order, without reordering
+        // commands. Stop at the first unproven run: no repeated suffix scans,
+        // growth or changes to the failure point of the scalar loop.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private int MoveWholeArchetypes(World world, ComponentType type)
+        {
+            var entries = _entries.AsSpan(0, _count);
+            while (entries.Length > 1)
+            {
+                var kind = entries[0].Kind;
+                if (kind == KindSet || !world.TryGetLocation(entries[0].Entity, out var first)) break;
+                var source = first.Archetype!;
+                if (first.RowIndex != 0 || source.IsChunked || source.EntityCount > entries.Length) break;
+                var add = kind == KindAdd;
+                Archetype? destination;
+                if (add) source.TryGetAddDestination(type, out destination);
+                else source.TryGetRemoveDestination(type, out destination);
+                if (destination is null || destination.IsChunked ||
+                    destination.Capacity - destination.EntityCount < source.EntityCount) break;
+
+                var rows = source.GetChunkEntities(0);
+                for (var i = 0; i < rows.Length; i++)
+                    if (entries[i].Kind != kind || entries[i].Entity != rows[i])
+                        return _count - entries.Length;
+
+                // The handles (including versions) match exactly. Scalar moves
+                // would append in this order and leave no source survivors.
+                world.BeginStructChange();
+                var start = destination.EntityCount;
+                foreach (var e in rows) world.PlaceEntityInArchetype(e, destination);
+                var extra = (add ? destination : source).GetComponentIndexFast(type);
+                destination.CopyRowsAcrossEdge(source, 0, start, extra, add, rows.Length);
+                if (add)
+                {
+                    var values = destination.GetChunkComponentSpan<T>(0, extra)[start..];
+                    for (var i = 0; i < values.Length; i++) values[i] = entries[i].Value;
+                }
+                source.ResetCount();
+                world.EndStructChange();
+                entries = entries[rows.Length..];
+            }
+            return _count - entries.Length;
         }
 
         // Keep the two structural moves out of the Set loop. Each helper can

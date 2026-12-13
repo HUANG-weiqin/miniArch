@@ -31,12 +31,7 @@ internal sealed class QueryCache
     private int _chunkViewCount;
 
     private int _lastArchetypeCount = -1;
-
-    // Chunk count of each matched archetype when its views were built (indexed
-    // parallel to _snapshotArchetypes). A view addresses its archetype by chunk
-    // index, so views stay valid while the count is unchanged, including
-    // across a promotion: flat storage is chunk 0 and becomes segment 0.
-    private int[] _archetypeChunkCounts = [];
+    private long _lastGrowth;
 
     internal QueryCache(World world, QueryFilter filter)
     {
@@ -79,22 +74,9 @@ internal sealed class QueryCache
     private void EnsureRefreshed()
     {
         _world.AssertNoStructChange();
-        var currentCount = _world.ArchetypeCount;
-        if (currentCount != Volatile.Read(ref _lastArchetypeCount))
-        {
+        if (_world.ArchetypeCount != Volatile.Read(ref _lastArchetypeCount) ||
+            _world.SegmentAppends.Count != Volatile.Read(ref _lastGrowth))
             Refresh();
-            return;
-        }
-
-        // A matched archetype that gained segments needs views for them.
-        for (var i = 0; i < _matchedArchetypeCount; i++)
-        {
-            if (_snapshotArchetypes[i].ChunkCount != Volatile.Read(ref _archetypeChunkCounts[i]))
-            {
-                RefreshViewsOnly();
-                return;
-            }
-        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -102,36 +84,33 @@ internal sealed class QueryCache
     {
         lock (_refreshLock)
         {
-            // Double-check: another thread may have refreshed while we waited.
-            if (_world.ArchetypeCount == Volatile.Read(ref _lastArchetypeCount))
-                return;
-            RebuildCache();
-            Interlocked.Increment(ref _refreshCount);
+            var count = _world.ArchetypeCount;
+            var growth = _world.SegmentAppends.Count;
+            var rematch = count != _lastArchetypeCount;
+            if (!rematch && growth == _lastGrowth) return;
+            if (rematch) RebuildCache();
+
+            // Segments only ever append. With unchanged matches, an unchanged
+            // total proves the growth was outside this query.
+            var views = 0;
+            for (var i = 0; i < _matchedArchetypeCount; i++)
+                views += _snapshotArchetypes[i].ChunkCount;
+            if (rematch || views != _chunkViewCount)
+            {
+                RebuildChunkViews(views);
+                Interlocked.Increment(ref _refreshCount);
+            }
+
+            // Publish only after both snapshots are ready. Structural changes
+            // are single-writer and cannot overlap any reader.
+            Volatile.Write(ref _lastGrowth, growth);
+            Volatile.Write(ref _lastArchetypeCount, count);
         }
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void RefreshViewsOnly()
+    private void RebuildChunkViews(int views)
     {
-        lock (_refreshLock)
-        {
-            RebuildChunkViews();
-            Interlocked.Increment(ref _refreshCount);
-        }
-    }
-
-    /// <summary>
-    /// Rebuilds the chunk views of the matched archetypes: one view per chunk.
-    /// Runs after a rematch, and alone when a matched archetype gained segments.
-    /// </summary>
-    private void RebuildChunkViews()
-    {
-        var totalViews = 0;
-        for (var i = 0; i < _matchedArchetypeCount; i++)
-            totalViews += _snapshotArchetypes[i].ChunkCount;
-
-        ArrayGrowth.EnsureLength(ref _snapshotChunkViews, totalViews, 4);
-
+        ArrayGrowth.EnsureLength(ref _snapshotChunkViews, views, 4);
         var ci = 0;
         for (var i = 0; i < _matchedArchetypeCount; i++)
         {
@@ -139,14 +118,7 @@ internal sealed class QueryCache
             for (var c = 0; c < a.ChunkCount; c++)
                 _snapshotChunkViews[ci++] = new ChunkView(a, c);
         }
-
-        Volatile.Write(ref _chunkViewCount, ci);
-
-        // Publish chunk counts last: readers use these as the fast-path
-        // "view snapshot is current" signal. If they still see the old count,
-        // they will take the lock and wait instead of observing stale views.
-        for (var i = 0; i < _matchedArchetypeCount; i++)
-            Volatile.Write(ref _archetypeChunkCounts[i], _snapshotArchetypes[i].ChunkCount);
+        _chunkViewCount = ci;
     }
 
     private void RebuildCache()
@@ -161,12 +133,7 @@ internal sealed class QueryCache
                 matchCount++;
         }
 
-        if (_snapshotArchetypes.Length < matchCount)
-        {
-            var newLen = ArrayGrowth.NextLength(_snapshotArchetypes.Length, matchCount, 4);
-            Array.Resize(ref _snapshotArchetypes, newLen);
-            Array.Resize(ref _archetypeChunkCounts, newLen);
-        }
+        ArrayGrowth.EnsureLength(ref _snapshotArchetypes, matchCount, 4);
 
         // Matched archetypes in world order.
         var ai = 0;
@@ -180,9 +147,7 @@ internal sealed class QueryCache
         for (var i = matchCount; i < _matchedArchetypeCount; i++)
             _snapshotArchetypes[i] = null!;
 
-        Volatile.Write(ref _matchedArchetypeCount, ai);
-        RebuildChunkViews();
-        Volatile.Write(ref _lastArchetypeCount, archCount);
+        _matchedArchetypeCount = ai;
     }
 
     /// <summary>Tests whether a single archetype matches this query's filter.</summary>

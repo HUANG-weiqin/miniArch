@@ -18,24 +18,18 @@ internal sealed partial class Archetype
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private (int Chunk, int LocalRow) GetChunkAndLocal(int globalRow) => (globalRow >> _segmentBitShift, globalRow & _segmentMask);
 
-    /// <summary>
-    /// Returns a managed reference to one component cell of a flat or chunked
-    /// archetype. Used by the typed accessors and the raw byte accessors.
-    /// </summary>
+    // Callers resolve the offset against the current layout before borrowing.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ref byte GetColumnRef(Archetype arch, int columnIndex, int row, int elementSize)
+    internal ref T RefAtOffset<T>(int offset, int row) where T : unmanaged =>
+        ref Unsafe.As<byte, T>(ref Cell(offset, row, Unsafe.SizeOf<T>()));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref byte Cell(int offset, int row, int size)
     {
-        if (!arch.IsChunked)
-        {
-            return ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arch._data),
-                arch._columnByteOffsets[columnIndex] + row * elementSize);
-        }
-        var (chunk, localRow) = arch.GetChunkAndLocal(row);
-        Debug.Assert((uint)chunk < (uint)arch.ChunkCount,
-            $"GetColumnRef: chunk={chunk} >= ChunkCount={arch.ChunkCount}. " +
-            $"row={row} should guarantee chunk < ChunkCount.");
-        return ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(arch._segments[chunk].Data),
-            arch._columnByteOffsets[columnIndex] + localRow * elementSize);
+        Debug.Assert(offset >= 0);
+        if (!IsChunked) return ref _data[offset + row * size];
+        var (chunk, local) = GetChunkAndLocal(row);
+        return ref _segments[chunk].Data[offset + local * size];
     }
 
     // ──────────────────────────────────────────────
@@ -75,15 +69,16 @@ internal sealed partial class Archetype
         GetChunk(chunk).Data.AsSpan(_columnByteOffsets[columnIndex], GetChunkRowCount(chunk) * _elementSizes[columnIndex]);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal Span<T> GetChunkComponentSpan<T>(int chunk, int columnIndex) where T : unmanaged
-    {
-        if (!IsChunked)
-            return MemoryMarshal.CreateSpan(ref GetFlatComponentRef<T>(columnIndex), _count);
+    internal Span<T> GetChunkComponentSpan<T>(int chunk, int columnIndex) where T : unmanaged =>
+        SpanAtOffset<T>(chunk, _columnByteOffsets[columnIndex]);
 
-        ref var data = ref MemoryMarshal.GetArrayDataReference(_segments[chunk].Data);
-        return MemoryMarshal.CreateSpan(
-            ref Unsafe.As<byte, T>(ref Unsafe.Add(ref data, _columnByteOffsets[columnIndex])),
-            GetChunkRowCount(chunk));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Span<T> SpanAtOffset<T>(int chunk, int offset) where T : unmanaged
+    {
+        // The array index check also rejects the -1 sentinel from GetSpan.
+        if (!IsChunked)
+            return MemoryMarshal.CreateSpan(ref Unsafe.As<byte, T>(ref _data[offset]), _count);
+        return MemoryMarshal.CreateSpan(ref Unsafe.As<byte, T>(ref _segments[chunk].Data[offset]), GetChunkRowCount(chunk));
     }
 
     internal int SegmentCapacity => _segmentCapacity;
@@ -131,6 +126,7 @@ internal sealed partial class Archetype
         _entities = grown.Entities;
         _data = grown.Data;
         _columnByteOffsets = newOffsets;
+        IndexColumns();
         _capacity = newCapacity;
     }
 
@@ -167,6 +163,7 @@ internal sealed partial class Archetype
                 Array.Resize(ref _segments, Math.Max(newIdx * 2, 4));
             _segments[newIdx] = seg;
             _capacity = (int)Math.Min((long)_capacity + _segmentCapacity, int.MaxValue);
+            if (_growth is not null) _growth.Count++;
             need -= _segmentCapacity;
         }
     }
@@ -373,21 +370,11 @@ internal sealed partial class Archetype
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal ref T GetComponentRefAt<T>(int columnIndex, int row) where T : unmanaged =>
-        ref Unsafe.As<byte, T>(ref GetColumnRef(this, columnIndex, row, Unsafe.SizeOf<T>()));
+    internal void SetComponentAtTyped<T>(int columnIndex, int row, in T value) where T : unmanaged =>
+        RefAtOffset<T>(_columnByteOffsets[columnIndex], row) = value;
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void SetComponentAtTyped<T>(int columnIndex, int row, in T value) where T : unmanaged
-    {
-        ref var target = ref GetComponentRefAt<T>(columnIndex, row);
-        target = value;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal T GetComponentAt<T>(int columnIndex, int row) where T : unmanaged
-    {
-        return GetComponentRefAt<T>(columnIndex, row);
-    }
+    internal T GetComponentAt<T>(int columnIndex, int row) where T : unmanaged =>
+        RefAtOffset<T>(_columnByteOffsets[columnIndex], row);
 
     // Flat archetypes only; a test and benchmark helper.
     internal Span<T> GetFlatComponentSpan<T>(ComponentType component) where T : unmanaged
@@ -399,7 +386,7 @@ internal sealed partial class Archetype
     internal unsafe void ReadComponentRaw(int columnIndex, int row, byte* destination)
     {
         var size = _elementSizes[columnIndex];
-        Unsafe.CopyBlockUnaligned(ref *destination, ref GetColumnRef(this, columnIndex, row, size), (uint)size);
+        Unsafe.CopyBlockUnaligned(ref *destination, ref Cell(_columnByteOffsets[columnIndex], row, size), (uint)size);
     }
 
     /// <summary>
@@ -434,7 +421,7 @@ internal sealed partial class Archetype
     internal unsafe void WriteComponentRaw(int columnIndex, int row, byte* source)
     {
         var size = _elementSizes[columnIndex];
-        CopySmall(ref GetColumnRef(this, columnIndex, row, size), ref *source, size);
+        CopySmall(ref Cell(_columnByteOffsets[columnIndex], row, size), ref *source, size);
     }
 
     /// <summary>
@@ -453,7 +440,7 @@ internal sealed partial class Archetype
     internal Span<byte> GetWritableComponentBytes(int columnIndex, int row)
     {
         var size = _elementSizes[columnIndex];
-        return MemoryMarshal.CreateSpan(ref GetColumnRef(this, columnIndex, row, size), size);
+        return MemoryMarshal.CreateSpan(ref Cell(_columnByteOffsets[columnIndex], row, size), size);
     }
 
     // ──────────────────────────────────────────────
@@ -461,7 +448,8 @@ internal sealed partial class Archetype
     // ──────────────────────────────────────────────
 
     /// <summary>
-    /// Copies row <paramref name="sourceRow"/> of <paramref name="source"/> into row
+    /// Copies one row (or all rows between flat archetypes), starting at
+    /// <paramref name="sourceRow"/> of <paramref name="source"/> into row
     /// <paramref name="destinationRow"/> of this archetype when the two signatures
     /// differ by exactly one component. Columns follow the sorted signature, so
     /// every other column keeps its order: <paramref name="extraColumn"/> is the
@@ -470,18 +458,20 @@ internal sealed partial class Archetype
     /// The caller already looked that column up, so no column is searched here.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void CopyRowAcrossEdge(
-        Archetype source, int sourceRow, int destinationRow, int extraColumn, bool extraInDestination)
+    internal void CopyRowsAcrossEdge(
+        Archetype source, int sourceRow, int destinationRow, int extraColumn, bool extraInDestination, int rows = 1)
     {
+        Debug.Assert(rows == 1 || (!IsChunked && !source.IsChunked && rows == source.EntityCount && sourceRow == 0));
+        Debug.Assert(rows > 0 && destinationRow <= EntityCount - rows);
         Debug.Assert(
             extraInDestination
                 ? _elementSizes.Length == source._elementSizes.Length + 1
                 : _elementSizes.Length + 1 == source._elementSizes.Length,
-            "CopyRowAcrossEdge needs signatures that differ by one component.");
+            "CopyRowsAcrossEdge needs signatures that differ by one component.");
 
         // Walk only the narrower signature. In the wider one, skip the
-        // extra column by shifting indices at and after it. Each row's chunk is
-        // resolved once. Copies stay in managed-ref space: chunk arrays are not
+        // extra column by shifting indices at and after it. Each run fits
+        // in one chunk on each side. Copies stay in managed-ref space: arrays are not
         // pinned, so a raw pointer would dangle across a compacting GC.
         ref var destinationData = ref GetRowChunkData(destinationRow, out var destinationLocalRow);
         ref var sourceData = ref source.GetRowChunkData(sourceRow, out var sourceLocalRow);
@@ -497,7 +487,7 @@ internal sealed partial class Archetype
             CopySmall(
                 ref Unsafe.Add(ref destinationData, destinationOffsets[dst] + destinationLocalRow * size),
                 ref Unsafe.Add(ref sourceData, sourceOffsets[src] + sourceLocalRow * size),
-                size);
+                size * rows);
         }
     }
 

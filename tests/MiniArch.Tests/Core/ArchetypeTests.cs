@@ -1679,11 +1679,11 @@ public sealed class ArchetypeTests
         Assert.Throws<InvalidOperationException>(() => dst.CopyRowsFrom(src));
     }
 
-    // H5.4: CopyRowAcrossEdge across modes — the row copy World.StructuralChange
+    // H5.4: CopyRowsAcrossEdge across modes — the row copy World.StructuralChange
     // uses when an entity moves along a one-component edge, here a Remove edge
     // from a chunked {Position, Velocity} to a flat {Position}.
     [Fact]
-    public void CopyRowAcrossEdge_across_flat_and_chunked()
+    public void CopyRowsAcrossEdge_across_flat_and_chunked()
     {
         var registry = new ComponentRegistry();
         var posComp = registry.GetOrCreate<Position>();
@@ -1712,7 +1712,7 @@ public sealed class ArchetypeTests
         Assert.False(dstArch.IsChunked);
 
         // Copy from chunked src to flat dst; Velocity (source column 1) is dropped.
-        dstArch.CopyRowAcrossEdge(srcArch, 3, 2, extraColumn: 1, extraInDestination: false);
+        dstArch.CopyRowsAcrossEdge(srcArch, 3, 2, extraColumn: 1, extraInDestination: false);
         Assert.Equal(new Position(3, 4), dstArch.GetComponentAt<Position>(0, 2));
         Assert.Equal(new Position(101, 102), dstArch.GetComponentAt<Position>(0, 1));
     }
@@ -1785,10 +1785,9 @@ public sealed class ArchetypeTests
     // H7.3: "Do not retain ChunkView" contract is documented on ChunkView.
     // Verified by reading the XML doc.
     //
-    // H7.4: RefreshViewsOnly atomicity: the write to _chunkViewCount is
-    // Volatile.Write'd, and the _archetypeChunkCounts update happens after.
-    // If a reader reads stale chunk counts → enters lock path → safe.
-    // Verified by inspection.
+    // H7.4: Refresh publishes growth and archetype counts after both
+    // snapshots. Readers that miss either update take the refresh lock.
+    // See WorldAccessTests for concurrent refresh after segment growth.
     //
     // H7.5: GetChunk / GetChunkEntities index bounds.
     // Callers are internal: ChunkView uses a chunk index from QueryCache which
@@ -2274,16 +2273,14 @@ public sealed class ArchetypeTests
     }
 
     // ──────────────────────────────────────────────
-    //  CopyComponent 4-mode combos
+    //  CopyRowsAcrossEdge: column shifts and all four combinations
+    //  of flat and chunked source/destination storage.
     // ──────────────────────────────────────────────
-    // These test GetColumnRef correctness for all src×dst storage mode
-    // combinations by calling CopyRowAcrossEdge (which calls CopyComponent) on an
-    // Add edge {Position} -> {Position, Velocity}.
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void CopyRowAcrossEdge_shifts_columns_after_the_extra_one(bool chunked)
+    public void CopyRowsAcrossEdge_shifts_columns_after_the_extra_one(bool chunked)
     {
         // Ids follow registration: Position 0, Velocity 1, Health 2. Adding
         // Velocity to {Position, Health} inserts it at column 1, so Health moves
@@ -2307,13 +2304,13 @@ public sealed class ArchetypeTests
         narrow.SetComponentAtTyped(1, narrowRow, new Health(7));
 
         var wideRow = wide.AddEntity(new Entity(1, 1));
-        wide.CopyRowAcrossEdge(narrow, narrowRow, wideRow, extraColumn: 1, extraInDestination: true);
+        wide.CopyRowsAcrossEdge(narrow, narrowRow, wideRow, extraColumn: 1, extraInDestination: true);
         wide.SetComponentAtTyped(1, wideRow, new Velocity(3, 4));
         Assert.Equal(new Position(1, 2), wide.GetComponentAt<Position>(0, wideRow));
         Assert.Equal(new Health(7), wide.GetComponentAt<Health>(2, wideRow));
 
         var backRow = narrow.AddEntity(new Entity(2, 1));
-        narrow.CopyRowAcrossEdge(wide, wideRow, backRow, extraColumn: 1, extraInDestination: false);
+        narrow.CopyRowsAcrossEdge(wide, wideRow, backRow, extraColumn: 1, extraInDestination: false);
         Assert.Equal(new Position(1, 2), narrow.GetComponentAt<Position>(0, backRow));
         Assert.Equal(new Health(7), narrow.GetComponentAt<Health>(1, backRow));
     }
@@ -2336,7 +2333,7 @@ public sealed class ArchetypeTests
         src.SetComponentAtTyped(0, srcRow, new Position(10, 20));
 
         var dstRow = dst.AddEntity(new Entity(2, 1));
-        dst.CopyRowAcrossEdge(src, srcRow, dstRow, extraColumn: 1, extraInDestination: true);
+        dst.CopyRowsAcrossEdge(src, srcRow, dstRow, extraColumn: 1, extraInDestination: true);
 
         Assert.False(src.IsChunked);
         Assert.False(dst.IsChunked);
@@ -2361,7 +2358,7 @@ public sealed class ArchetypeTests
 
         var dst = new Archetype(dstSig, dstTypes, capacity: 8);
         var dstRow = dst.AddEntity(new Entity(2, 1));
-        dst.CopyRowAcrossEdge(src, srcRow, dstRow, extraColumn: 1, extraInDestination: true);
+        dst.CopyRowsAcrossEdge(src, srcRow, dstRow, extraColumn: 1, extraInDestination: true);
 
         Assert.True(src.IsChunked);
         Assert.False(dst.IsChunked);
@@ -2386,7 +2383,7 @@ public sealed class ArchetypeTests
         var dst = new Archetype(dstSig, dstTypes, capacity: 4);
         dst.ForceChunkedForTesting();
         var dstRow = dst.AddEntity(new Entity(2, 1));
-        dst.CopyRowAcrossEdge(src, srcRow, dstRow, extraColumn: 1, extraInDestination: true);
+        dst.CopyRowsAcrossEdge(src, srcRow, dstRow, extraColumn: 1, extraInDestination: true);
 
         Assert.False(src.IsChunked);
         Assert.True(dst.IsChunked);
@@ -2412,7 +2409,7 @@ public sealed class ArchetypeTests
         var dst = new Archetype(dstSig, dstTypes, capacity: 4);
         dst.ForceChunkedForTesting();
         var dstRow = dst.AddEntity(new Entity(2, 1));
-        dst.CopyRowAcrossEdge(src, srcRow, dstRow, extraColumn: 1, extraInDestination: true);
+        dst.CopyRowsAcrossEdge(src, srcRow, dstRow, extraColumn: 1, extraInDestination: true);
 
         Assert.True(src.IsChunked);
         Assert.True(dst.IsChunked);

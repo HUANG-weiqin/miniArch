@@ -49,19 +49,28 @@ internal sealed partial class Archetype
     // --- Archetype metadata ---
     private readonly Signature _signature;
     private readonly Type[] _componentTypes;
-    private readonly int[] _componentIdToColumnIndex;
+    // Indexed by component id. Structural operations need the stable column
+    // index, typed reads need its byte offset in the current layout.
+    private readonly Column[] _columns;
+    private readonly record struct Column(int Index, int Offset);
     private Archetype?[] _addDestinationCache = Array.Empty<Archetype?>();
     private Archetype?[] _removeDestinationCache = Array.Empty<Archetype?>();
-    internal Archetype(Signature signature, Type[] componentTypes, int capacity = 4)
+
+    // Shared only by the archetypes of one world. Keeping a ChunkView must
+    // not keep the World (and every other archetype) alive.
+    internal sealed class SegmentGrowth { internal long Count; }
+    private readonly SegmentGrowth? _growth;
+
+    internal Archetype(Signature signature, Type[] componentTypes, int capacity = 4, SegmentGrowth? growth = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
 
         if (componentTypes.Length != signature.Count)
             throw new ArgumentException("Component type count must match signature count.", nameof(componentTypes));
 
+        _growth = growth;
         _signature = signature;
         _componentTypes = componentTypes;
-        _componentIdToColumnIndex = BuildColumnMap(signature);
         _elementSizes = ComputeElementSizes(componentTypes);
         var segCap = ComputeSegmentEntityCapacity(componentTypes, _elementSizes);
         _segmentCapacity = segCap;
@@ -72,6 +81,10 @@ internal sealed partial class Archetype
         _entities = new Entity[_capacity];
         _columnByteOffsets = new int[_elementSizes.Length];
         _data = GC.AllocateArray<byte>(ComputeColumnLayout(_elementSizes, _capacity, _columnByteOffsets));
+        var ids = signature.AsSpan(); // sorted
+        _columns = ids.IsEmpty ? [] : new Column[ids[^1].Value + 1];
+        Array.Fill(_columns, new Column(-1, -1));
+        IndexColumns();
     }
 
     /// <summary>
@@ -199,15 +212,24 @@ internal sealed partial class Archetype
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryGetComponentIndex(ComponentType component, out int columnIndex)
     {
-        var componentId = component.Value;
-        if ((uint)componentId >= (uint)_componentIdToColumnIndex.Length)
+        var id = component.Value;
+        if ((uint)id >= (uint)_columns.Length)
         {
             columnIndex = -1;
             return false;
         }
-
-        columnIndex = _componentIdToColumnIndex[componentId];
+        columnIndex = _columns[id].Index;
         return columnIndex >= 0;
+    }
+
+    // A missing component has offset -1, both in holes and beyond the map.
+    // Do not keep an offset across a structural change.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int OffsetOf(ComponentType component)
+    {
+        var id = component.Value;
+        var map = _columns;
+        return (uint)id < (uint)map.Length ? map[id].Offset : -1;
     }
 
     internal int GetComponentIndex(ComponentType component)
@@ -220,34 +242,14 @@ internal sealed partial class Archetype
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal int GetComponentIndexFast(ComponentType component) =>
-        _componentIdToColumnIndex[component.Value];
+        _columns[component.Value].Index;
 
-    private static int[] BuildColumnMap(Signature signature)
+    // Flat growth can move every column. Promotion reuses the final flat
+    // layout, and all later segments have that same layout.
+    private void IndexColumns()
     {
-        var maxComponentId = -1;
-        var components = signature.AsSpan();
-        for (var index = 0; index < components.Length; index++)
-        {
-            var componentId = components[index].Value;
-            if (componentId > maxComponentId)
-            {
-                maxComponentId = componentId;
-            }
-        }
-
-        if (maxComponentId < 0)
-        {
-            return Array.Empty<int>();
-        }
-
-        var lookup = new int[maxComponentId + 1];
-        Array.Fill(lookup, -1);
-
-        for (var index = 0; index < components.Length; index++)
-        {
-            lookup[components[index].Value] = index;
-        }
-
-        return lookup;
+        var components = _signature.AsSpan();
+        for (var i = 0; i < components.Length; i++)
+            _columns[components[i].Value] = new Column(i, _columnByteOffsets[i]);
     }
 }

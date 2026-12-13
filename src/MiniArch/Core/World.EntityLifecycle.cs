@@ -190,18 +190,16 @@ public sealed partial class World
     private EntityRecord RequireLocation(Entity entity)
     {
         if (!TryGetLocation(entity, out var record))
-            ThrowNotAlive(entity);
+            throw NotAlive(entity);
         return record;
     }
 
     // Cold path of RequireLocation: works out which liveness check failed.
-    [DoesNotReturn]
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private void ThrowNotAlive(Entity entity)
+    private InvalidOperationException NotAlive(Entity entity)
     {
         if ((uint)entity.Id >= (uint)_entitySlotCount)
         {
-            throw new InvalidOperationException(
+            return new InvalidOperationException(
                 $"Entity {entity} does not exist: id {entity.Id} is outside the {_entitySlotCount} created slots. " +
                 "It was never created, or the handle is corrupt.");
         }
@@ -209,12 +207,12 @@ public sealed partial class World
         var current = _records[entity.Id];
         if (!current.IsOccupied)
         {
-            throw new InvalidOperationException(
+            return new InvalidOperationException(
                 $"Entity {entity} is no longer alive: slot {entity.Id} is empty. " +
                 "It was destroyed, or it is a CommandStream reservation that has not been submitted.");
         }
 
-        throw new InvalidOperationException(
+        return new InvalidOperationException(
             $"Entity {entity} is no longer alive: slot {entity.Id} now holds version {current.Version}. " +
             "The handle is stale: the entity was destroyed and its slot reused.");
     }

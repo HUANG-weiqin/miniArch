@@ -716,7 +716,7 @@ public sealed partial class World
 
     private static void SetCreatedComponent<T>(Archetype archetype, int rowIndex, ComponentType componentType, in T component) where T : unmanaged
     {
-        archetype.SetComponentAtTyped(archetype.GetComponentIndexFast(componentType), rowIndex, in component);
+        archetype.RefAtOffset<T>(archetype.OffsetOf(componentType), rowIndex) = component;
     }
 
     private static class CreateArchetypeCache<T1>

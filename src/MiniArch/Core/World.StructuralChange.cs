@@ -21,23 +21,11 @@ public sealed partial class World
     /// Sets the value of an existing component. Throws if the entity does not have it.
     /// </summary>
     /// <exception cref="InvalidOperationException">The entity does not have a component of type <typeparamref name="T"/>.</exception>
-    public void Set<T>(Entity entity, T component) where T : unmanaged
-    {
-        AssertNotDisposed();
-        var record = RequireLocation(entity);
-        var archetype = record.Archetype!;
-        if (!archetype.TryGetComponentIndex(GetComponentType<T>(), out var componentIndex))
-            ThrowComponentNotFound<T>(entity);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Set<T>(Entity entity, T component) where T : unmanaged => GetRef<T>(entity) = component;
 
-        archetype.GetComponentRefAt<T>(componentIndex, record.RowIndex) = component;
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void ThrowComponentNotFound<T>(Entity entity)
-    {
-        throw new InvalidOperationException(
-            $"Entity {entity} does not have component {typeof(T).Name}.");
-    }
+    private static InvalidOperationException MissingComponent<T>(Entity entity) =>
+        new($"Entity {entity} does not have component {typeof(T).Name}.");
 
     /// <summary>
     /// Removes a component from an entity.
@@ -57,7 +45,7 @@ public sealed partial class World
     /// copies the columns both archetypes share, swap-removes the source row and
     /// points the record at the new row, which it returns. <paramref name="extraColumn"/>
     /// is the added component's column in the destination, or the removed one's in
-    /// the source (see <see cref="Archetype.CopyRowAcrossEdge"/>). The caller writes
+    /// the source (see <see cref="Archetype.CopyRowsAcrossEdge"/>). The caller writes
     /// any column the destination adds. Nothing here can fail once the destination
     /// row exists, so there is no rollback path, and the DEBUG structural-change
     /// scope needs no try/finally.
@@ -74,7 +62,7 @@ public sealed partial class World
         ref var record = ref _records[entity.Id];
         record.RowIndex = row;
         record.Archetype = destination;
-        destination.CopyRowAcrossEdge(source, sourceInfo.RowIndex, row, extraColumn, isAdd);
+        destination.CopyRowsAcrossEdge(source, sourceInfo.RowIndex, row, extraColumn, isAdd);
         source.RemoveAt(sourceInfo.RowIndex, _records);
         EndStructChange();
         return row;

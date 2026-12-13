@@ -42,8 +42,9 @@ public ref struct EntityAccessor
             $"EntityAccessor.Get<{typeof(T).Name}>(): the entity's archetype " +
             $"does not contain component {typeof(T).Name}. Verify with Has<T>() " +
             $"before calling Get<T>().");
-        var columnIndex = _archetype.GetComponentIndexFast(Component<T>.ComponentType);
-        return ref _archetype.GetComponentRefAt<T>(columnIndex, _row);
+        var offset = _archetype.OffsetOf(Component<T>.ComponentType);
+        if (offset < 0) throw new IndexOutOfRangeException();
+        return ref _archetype.RefAtOffset<T>(offset, _row);
     }
 
     /// <summary>
@@ -52,6 +53,6 @@ public ref struct EntityAccessor
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool Has<T>() where T : unmanaged
     {
-        return _archetype.TryGetComponentIndex(Component<T>.ComponentType, out _);
+        return _archetype.OffsetOf(Component<T>.ComponentType) >= 0;
     }
 }

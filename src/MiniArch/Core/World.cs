@@ -105,6 +105,7 @@ public sealed partial class World : IDisposable
     private EntityRecord[] _records;
     private int _entitySlotCount;
     private Dictionary<QueryDescription, MiniArch.Core.QueryCache> _queries = new();
+    internal readonly Archetype.SegmentGrowth SegmentAppends = new();
     private Archetype[] _archetypeSnapshot = Array.Empty<Archetype>();
     private readonly int _initialArchetypeCapacity;
     private int[] _freeIds;
@@ -321,24 +322,22 @@ public sealed partial class World : IDisposable
     /// <summary>
     /// Tries to read a component directly from an entity.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryGet<T>(Entity entity, out T component) where T : unmanaged
     {
         AssertNotDisposed();
-        if (!TryGetLocation(entity, out var info))
+        if (TryGetLocation(entity, out var record))
         {
-            component = default!;
-            return false;
+            var arch = record.Archetype!;
+            var offset = arch.OffsetOf(GetComponentType<T>());
+            if (offset >= 0)
+            {
+                component = arch.RefAtOffset<T>(offset, record.RowIndex);
+                return true;
+            }
         }
-
-        var archetype = info.Archetype!;
-        if (!archetype.TryGetComponentIndex(GetComponentType<T>(), out var componentIndex))
-        {
-            component = default!;
-            return false;
-        }
-
-        component = archetype.GetComponentAt<T>(componentIndex, info.RowIndex);
-        return true;
+        component = default;
+        return false;
     }
 
     /// <summary>
@@ -348,8 +347,7 @@ public sealed partial class World : IDisposable
     public bool Has<T>(Entity entity) where T : unmanaged
     {
         AssertNotDisposed();
-        return TryGetLocation(entity, out var record)
-            && record.Archetype!.TryGetComponentIndex(Component<T>.ComponentType, out _);
+        return TryGetLocation(entity, out var record) && record.Archetype!.OffsetOf(Component<T>.ComponentType) >= 0;
     }
 
     /// <summary>
@@ -358,15 +356,7 @@ public sealed partial class World : IDisposable
     /// </summary>
     /// <exception cref="InvalidOperationException">The entity is not alive, or it does not have a component of type <typeparamref name="T"/>.</exception>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public T Get<T>(Entity entity) where T : unmanaged
-    {
-        AssertNotDisposed();
-        var record = RequireLocation(entity);
-        var arch = record.Archetype!;
-        if (!arch.TryGetComponentIndex(GetComponentType<T>(), out var componentIndex))
-            ThrowComponentNotFound<T>(entity);
-        return arch.GetComponentAt<T>(componentIndex, record.RowIndex);
-    }
+    public T Get<T>(Entity entity) where T : unmanaged => GetRef<T>(entity);
 
     /// <summary>
     /// Gets a component of a live entity by reference. The reference is invalid
@@ -379,9 +369,10 @@ public sealed partial class World : IDisposable
         AssertNotDisposed();
         var record = RequireLocation(entity);
         var arch = record.Archetype!;
-        if (!arch.TryGetComponentIndex(GetComponentType<T>(), out var componentIndex))
-            ThrowComponentNotFound<T>(entity);
-        return ref arch.GetComponentRefAt<T>(componentIndex, record.RowIndex);
+        var offset = arch.OffsetOf(GetComponentType<T>());
+        if (offset < 0)
+            throw MissingComponent<T>(entity);
+        return ref arch.RefAtOffset<T>(offset, record.RowIndex);
     }
 
     /// <summary>
@@ -396,6 +387,7 @@ public sealed partial class World : IDisposable
     /// from it before Create/Destroy/Add/Remove/RestoreState or any other
     /// entity-storage structural change.
     /// </remarks>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public EntityAccessor Access(Entity entity)
     {
         AssertNotDisposed();
@@ -444,7 +436,7 @@ public sealed partial class World : IDisposable
             return archetype;
         }
 
-        archetype = new Archetype(signature, ResolveComponentTypes(signature), _initialArchetypeCapacity);
+        archetype = new Archetype(signature, ResolveComponentTypes(signature), _initialArchetypeCapacity, SegmentAppends);
         _archetypes.Add(signature, archetype);
         CacheArchetypeByMaskIfCanonical(signature, archetype);
         PublishArchetypeSnapshot(archetype);

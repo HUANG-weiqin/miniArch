@@ -89,9 +89,9 @@ public readonly struct ChunkView
     /// Gets a span of component <typeparamref name="T"/> for all rows.
     /// </summary>
     /// <remarks>
-    /// The chunk's archetype must contain <typeparamref name="T"/>: Release
-    /// builds do not check it and fail with an <see cref="IndexOutOfRangeException"/>
-    /// when it is missing. Use <see cref="TryGetSpan{T}"/> for an optional component.
+    /// The chunk's archetype must contain <typeparamref name="T"/>. A missing
+    /// component fails with an <see cref="IndexOutOfRangeException"/> in Release.
+    /// Use <see cref="TryGetSpan{T}"/> for an optional component.
     /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Span<T> GetSpan<T>() where T : unmanaged
@@ -101,7 +101,7 @@ public readonly struct ChunkView
             $"ChunkView.GetSpan<{typeof(T).Name}>() called on archetype without this component. " +
             $"The chunk's archetype types: [{string.Join(", ", _archetype.ComponentTypes)}]. " +
             $"Use ChunkView.TryGetSpan<T>() for optional components.");
-        return SpanAt<T>(_archetype.GetComponentIndexFast(Component<T>.ComponentType));
+        return SpanAt<T>(_archetype.OffsetOf(Component<T>.ComponentType));
     }
 
     /// <summary>
@@ -113,20 +113,21 @@ public readonly struct ChunkView
     public bool TryGetSpan<T>(out Span<T> span) where T : unmanaged
     {
         AssertInitialized();
-        if (!_archetype.TryGetComponentIndex(Component<T>.ComponentType, out var columnIndex))
+        var offset = _archetype.OffsetOf(Component<T>.ComponentType);
+        if (offset < 0)
         {
             span = default;
             return false;
         }
 
-        span = SpanAt<T>(columnIndex);
+        span = SpanAt<T>(offset);
         return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Span<T> SpanAt<T>(int columnIndex) where T : unmanaged
+    private Span<T> SpanAt<T>(int offset) where T : unmanaged
     {
-        var full = _archetype.GetChunkComponentSpan<T>(_chunkIndex, columnIndex);
+        var full = _archetype.SpanAtOffset<T>(_chunkIndex, offset);
         return _rowCount >= 0 ? full.Slice(_startRow, _rowCount) : full;
     }
 }
