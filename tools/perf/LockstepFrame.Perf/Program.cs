@@ -22,6 +22,7 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        if (args is ["--checksums"]) return ChecksumMatrix.Run();
         Options o;
         try { o = Options.Parse(args); }
         catch (ArgumentException ex)
@@ -86,6 +87,7 @@ internal static class Program
               --frames N         1..100000 (default 200)   --warmup N  1..100000 (default 40, raised to maxRollback+2)
               --rollback a,b|off depths 1..64 (default 8,16)   --trials N  1..1000 (default 7)
               --checksum-every N 1..1000 (default 1)   --smoke  2000 entities, 2 hosts, 20 frames, 2 trials
+              --checksums  separate fixed-work checksum and snapshot matrix (CSV)
             Per frame: ~0.2% of entities created=destroyed and Buff added/removed, 2% Set.
             Memory: (maxRollback+1) snapshots of ~44 B/entity (500k, depth 16: ~357 MiB) plus the world.
             """);
