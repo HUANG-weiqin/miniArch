@@ -8,7 +8,8 @@ namespace CommandStreamProfile;
 internal sealed class Lifecycle : IScenario
 {
     internal static readonly string[] Names = ["empty", "typed", "batch", "move", "move-multi", "move-wide",
-        "move-stream", "churn", "prefix", "suffix", "cancel-1024", "cancel-4096"];
+        "move-stream", "move-stream-groups", "move-stream-shuffle",
+        "churn", "prefix", "suffix", "cancel-1024", "cancel-4096"];
 
     [StructLayout(LayoutKind.Sequential, Size = 512)]
     private struct Wide { public int Value; }
@@ -20,6 +21,7 @@ internal sealed class Lifecycle : IScenario
     public long Checksum => BitConverter.ToInt64(World.Checksum());
     public FrameDelta? Delta { get; }
     private readonly Entity[] _entities;
+    private readonly Entity[]? _removeOrder;
     private readonly CommandStream _stream;
     private readonly World? _replica;
     private readonly CommandStream? _receiver;
@@ -52,11 +54,18 @@ internal sealed class Lifecycle : IScenario
                 _entities[i] = name switch
                 {
                     "move-wide" => World.Create(p, new Wide { Value = i }),
+                    "move-stream-groups" when i >= n / 2 => World.Create(p, new Health(), new TagA()),
                     "move-multi" when (i & 1) != 0 => World.Create(p, new Health(), new TagA()),
                     _ => World.Create(p, new Health())
                 };
             }
             if (name is "move-multi" or "move-wide") new Random(41).Shuffle(_entities);
+            // Reusing one permutation on both ticks would become physical order.
+            if (name == "move-stream-shuffle")
+            {
+                _removeOrder = (Entity[])_entities.Clone();
+                new Random(41).Shuffle(_removeOrder);
+            }
         }
         else if (name is not ("empty" or "typed" or "batch"))
         {
@@ -107,10 +116,10 @@ internal sealed class Lifecycle : IScenario
 
         var add = _adding;
         _adding = !add;
-        if (Name == "move-stream")
+        if (Name is "move-stream" or "move-stream-groups" or "move-stream-shuffle")
         {
             if (add) foreach (var e in _entities) _stream.Add(e, new Velocity { X = e.Id });
-            else foreach (var e in _entities) _stream.Remove<Velocity>(e);
+            else foreach (var e in _removeOrder ?? _entities) _stream.Remove<Velocity>(e);
             var recorded = PhaseTimer.Start();
             _stream.Submit();
             return (PhaseTimer.ElapsedNs(start, recorded), PhaseTimer.ElapsedNs(recorded, PhaseTimer.Start()), 0, 0);

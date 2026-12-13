@@ -7,6 +7,12 @@ public static class Program
 {
     public static void Main(string[] args)
     {
+        if (args is ["world-access"])
+        {
+            WorldAccessRunner.Run();
+            return;
+        }
+
         if (args.Length > 0 && string.Equals(args[0], "profile-query", StringComparison.OrdinalIgnoreCase))
         {
             var exitCode = QueryProfilingRunner.RunFromCommandLine(
