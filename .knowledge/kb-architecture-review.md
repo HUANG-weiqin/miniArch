@@ -2,7 +2,7 @@
 title: Architecture Mechanistic Review
 module: MiniArch.Core
 description: Mechanistic insight of the entire miniArch ECS library — one-line truths, subsystem breakdown, data flows, known issues, and design tensions. Links to per-subsystem kb pages for depth.
-updated: 2026-12-05
+updated: 2026-12-13
 ---
 # Architecture Mechanistic Review
 
@@ -116,7 +116,7 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 ### 8. CommandStream（recorder 层）
 - 唯一 public recorder 是 `public sealed partial CommandStream`：record 与 consume API 由同一个 owner 管理，所有 mutator 直接调用且无锁
 - per-component-type typed store（`ComponentStore<T>`：main `StoreEntry<T>[]`）append-only 录制
-- created entity 走 pending batch（per-batch 单链表 `_batchHeads` → `BatchedComponent.Next`），录制时即折叠：每个类型恰好一个节点（Add/Set 已有类型原地覆盖，Remove 摘链），materialize/emit 不再排序去重
+- created entity 持有连续的 `ComponentSlice` 区间，录制时折叠每类最终值；物化按插入序匹配计划，写出仅在乱序时复制排序。已有实体通常在 Submit 应用时直接判活；需预先过滤的边界见 `kb-command-stream.md`。
 - `Submit()` 直接写 typed value 到 World（零序列化）；`Snapshot()`/`SnapshotInto()` 编译成 `FrameDelta`；权威 host 转发给 mirror 时先 `SnapshotInto(delta)` 再 `Submit()`。帧状态直接是 `CommandStream` 字段（2026-11-30 删除 `SubmitAndSnapshotAsync`/`IntoAsync` 及 `FrozenState` 双缓冲，见 `kb-command-stream.md`）
 - entity-id 模式是构造参数 `CommandStream(World, bool deferredEntities = false)`，生命周期内固定：`false` 时 `Create()` 立即分配 real id；`true` 返回 placeholder（多 host lockstep）。只有一种创建方式（`Create` + `Add`；`CreateMany` 于 2026-11-30 删除）
 - real-id delta 不能 Replay 回其 producer World（reservation 仍被持有，mutation 前拒绝）；producer 用 Submit 应用自己的帧
@@ -174,10 +174,9 @@ WorldSnapshot / WorldClone / WorldStateSnapshot (持久化 + 内存快照)
 ### P3b. CaptureState/RestoreState — 已修复
 - 2026-07-25 改为 pooled payload + generation-stamped readonly value lease；同时保证 stale handle fail-fast 与稳态零 GC
 
-### P5. EnsureReplayReservation O(n) free list 扫描 — 已评估，不构成热点
-- Reserve 路径在正常 replay 中不构成热点——每个实体只 Reserve 一次
-- 反向 HashSet 无实测收益
-- 详见 `kb-design-rationale.md` §3.6
+### P5. free-list：普通栈顶 O(1)，real-id 集中取消可能二次退化
+- `AlignCancelledBatchFreeListOrder` 和 `EnsureReplayReservation` 都可能反复执行中段保序移除；不要用反向 HashSet 给普通分配增加维护成本。
+- 2026-12-13 前缀/后缀取消同工作量对照及语义约束见 `kb-design-rationale.md` §3.6。
 
 ## 决策
 

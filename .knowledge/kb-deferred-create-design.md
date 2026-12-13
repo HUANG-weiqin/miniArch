@@ -2,7 +2,7 @@
 title: Deferred Create — Multi-Host Lockstep Design
 module: MiniArch.Core CommandStream
 description: CommandStream 构造参数 deferredEntities 固定 Create/Clone 走 placeholder（多 host lockstep）还是 immediate real id（单机/权威服务器）。Snapshot 按该模式输出 placeholder delta 或 real-id delta（权威服务器用 real-id stream 的 SnapshotInto + Submit）。
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
 # Deferred Create — Multi-Host Lockstep Design
@@ -52,12 +52,12 @@ updated: 2026-12-12
 
 | 组件 | `deferredEntities: false`（默认） | `deferredEntities: true` |
 |---|---|---|
-| `Create()` | `CreateImpl()` → 立即 reserve real id | `CreateDeferredImpl()` → placeholder `Entity(-1, seq)` |
-| `Clone()` | `CreateCore()` → `CreateImpl()`，real id clone | `CreateCore()` → `CreateDeferredImpl()`，placeholder |
+| `Create()` | `CreateCore()` → `ReserveReal(index)` | `CreateCore()` → placeholder `Entity(-1, seq)` |
+| `Clone()` | 同 `Create()`，real id clone | 同 `Create()`，placeholder |
 | `Snapshot()` / `SnapshotInto()` | real-id delta（帧内只有 real id，无需 resolve） | placeholder delta（帧内只有 placeholder） |
 | `Submit()` | 两种模式都正常工作（resolve → materialize） | |
 
-`CreateCore()` 是 `_deferredEntities ? CreateDeferredImpl() : CreateImpl()`，读的是 `readonly` 字段。
+`CreateCore()` 读 `readonly _deferredEntities`。deferred 的 seq 就是本帧 pending batch 下标，取消只做标记、不复用下标。`DeferredIndex` 检查模式、Id 必须为 -1、本帧 seq 范围与取消标记；Submit 的 `_resolveMap` 只写本帧前缀，取消位填 `Entity(-1, -1)`。
 
 ### 已删除的 API
 

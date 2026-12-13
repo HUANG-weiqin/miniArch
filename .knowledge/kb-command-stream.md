@@ -1,8 +1,8 @@
 ---
 title: Command Stream Runtime
 module: MiniArch.Core CommandStream
-description: CommandStream 的三段帧状态（pending 链录制时折叠 / typed store / destroy）、consume-time 校验、Submit/Snapshot/Replay 确定性、写出期预算与回滚时间线契约
-updated: 2026-12-05
+description: CommandStream 的三段帧状态（pending 连续切片与 Clone 索引 / typed store / destroy）、consume-time 校验、Submit/Snapshot/Replay 确定性、写出期预算与回滚时间线契约
+updated: 2026-12-13
 ---
 # Command Stream Runtime
 
@@ -12,7 +12,7 @@ updated: 2026-12-05
 - record 与 consume 都由调用线程独占；并行计算应在调用方汇总后交给一个 `CommandStream`。
 - `FrameDelta` 是可序列化操作序列；端到端帧同步见 `kb-lockstep-playbook.md`。
 - **2026-11-30 收敛（结论）**：只有一种创建实体的方式（`Create()` + `Add<T>()`，`CreateMany` 已删除）；entity-id 模式在构造时固定（`new CommandStream(world, deferredEntities: true)`），一帧不能混用 placeholder 与 real-id create；real-id delta 不能 Replay 回产生它的 World（producer 用 `Submit` 应用自己的帧）；`Snapshot()` = `new FrameDelta()` + `SnapshotInto`。
-- **2026-11-30 第二轮简化（结论）**：删除 `SubmitAndSnapshotAsync` / `SubmitAndSnapshotIntoAsync` 及 `FrozenState` 双缓冲；删除 FrameDelta 预算预检（超预算改由写出期逐 op 检查拒绝）；pending 实体的组件在录制时折叠成每类型一个节点。权威 host 用 `SnapshotInto` + `Submit`。同一录制帧的 Snapshot 字节不变（4800 个随机帧逐字节对照），性能见下文“2026-11-30 第二轮简化 A/B”。
+- **2026-11-30 第二轮简化（结论）**：删除 `SubmitAndSnapshotAsync` / `SubmitAndSnapshotIntoAsync` 及 `FrozenState` 双缓冲；删除 FrameDelta 预算预检（超预算改由写出期逐 op 检查拒绝）；pending 实体的组件在录制时折叠成每类型一个最终值。权威 host 用 `SnapshotInto` + `Submit`。同一录制帧的 Snapshot 字节不变（4800 个随机帧逐字节对照），性能见下文“2026-11-30 第二轮简化 A/B”。
 
 ## 架构
 
@@ -20,9 +20,9 @@ updated: 2026-12-05
 
 | 文件 | 职责 |
 |---|---|
-| `CommandStream.cs` | 帧状态字段（三段：pending batch 链、typed store、destroy 列表）、构造时固定的 `_deferredEntities`、record helper、Clone、Clear、`ResetFrame`、deferred 解析 |
+| `CommandStream.cs` | 帧状态字段（三段：pending batch 切片、typed store、destroy 列表）、构造时固定的 `_deferredEntities`、record helper、Clone、Clear、`ResetFrame`、deferred 解析 |
 | `CommandStream.Record.cs` | public mutator；existing component command 的无锁 append |
-| `CommandStream.Pending.cs` | pending batch 链（录制时折叠）、materialize（4 个物化计划）、`EmitPendingEntities` 写出 |
+| `CommandStream.Pending.cs` | pending batch 区间（录制时折叠）、materialize（4 个物化计划）、`EmitPendingEntities` 写出 |
 | `CommandStream.ComponentStore.cs` | typed entries、stale prune、preflight、apply/emit |
 | `EntityFieldResolver.cs` | Entity-bearing component graph validation、actual CLR offsets、InlineArray stride、in-place resolution |
 | `CommandStream.Submit.cs` | Validate/Submit/Snapshot/Replay、consume preparation |
@@ -33,7 +33,7 @@ updated: 2026-12-05
 
 ```text
 Create/Clone ──→ pending batch ──→ materialize or emit Create
-Add/Set/Remove(existing) ──→ ComponentStore<T> ──→ prepare/prune → (flag 驱动 Entity 引用守卫) → apply/emit
+Add/Set/Remove(existing) ──→ ComponentStore<T> ──→ 按需预过滤 → (flag 驱动 Entity 引用守卫) → apply/emit
 Destroy ──→ destroy list ──→ entity-shape wire 守卫 → final phase
 ```
 
@@ -47,22 +47,22 @@ Submit 的 typed apply (`ApplyPrepared`) 与 Snapshot 的 wire emit (`EmitPrepar
 
 ### pending entity 折叠为最终创建状态
 
-同批次 `Create/Clone` 返回的 pending entity，其 `Add/Set/Remove` 写入该 batch 的组件链（`_batchComps` 上的单链，newest first），materialize 时只构造最终组件签名和值。**2026-11-30 起折叠发生在录制时**：链上每个组件类型恰好一个节点，`Add/Set` 已有类型时原地覆盖字节，`Remove` 摘掉节点，所以链上永远是最终值。materialize、写出、Clone、placeholder 预检与 placeholder 解析都直接遍历链，不再各自做 last-wins 去重（原 `DeduplicateBatchChain` 五处调用 + 写出期的另一套 sort+dedup 已删除）。组件在链上的顺序不影响结果：`Signature` 会排序，写出时 `EmitCreate` 按 type id 排序。
+每个 pending 实体在 `_batchComps` 占用连续的 `[Start, Start + Count)`，`ComponentSlice(Type, Offset, Size)` 指向 `_batchBuf` 的值。相同类型直接覆盖，Remove 保序左移，`Limit` 只记录预留或腾出的空间，实际占用终点为 `max(Start + Count, Limit)`；`TypeBits` 是按 id % 64 的否定过滤器，命中仍验完整 id。最新批次在尾部按需追加，交错写满时 `ExtendRange` 按几何级数扩区间，只移动元数据。`_sliceEnd` 含废弃范围和预留量，是容量提示，不代表 wire 字节数。
+
+- `MaterializePendingBatches` 按插入序匹配 4 槽计划，`Archetype.WritePendingRow` 每行只解析一次 chunk。`EmitCreate` 已升序时直接取切片，否则复制排序；不可就地排序，因为快照后仍能编辑、Clone，且 placeholder 预检按最新插入优先报告首错。
+- materialized Clone 从源行拷入，再叠加该实体的已有命令。超过 16 条 Destroy 后，按 Clone 需求增量建立完整句柄集合。每类 store 大于 32 条且反复扫描时才建立实体 → 首尾命令索引，`_next` 保持同实体的原顺序（尤其 Remove 后重加）；prune 移位或 Clear 必须丢弃索引。两者以额外常驻容量换取避免每次 Clone 都全表扫描。
 
 - 中间 Add→Remove、重复 Set 不产生独立 Watch transition/value event；被覆盖的旧值不再存在，自然不参与解析或预检。
 - `Destroy(pending)` 取消创建，并按确定性顺序释放 reservation；取消后的句柄不能再作为命令目标。对这种非法序列，不承诺所有录制/消费入口统一容错，校验边界拒绝属于预期。其他有效组件值若仍引用该 placeholder，会在 allocator/target 变化前 fail-fast。
-- **（2026-11-30 删除）`CreateMany`**：曾是 8 个泛型重载 + `ICreateManyWriter<...>` 的批量初始化 API，带一套 `CreateManyGroup` 机制（group 一致性/重复 writer 类型的特殊拒绝、bulk `AllocateRows(n)`）。它是 pending batch 的第二种表示，bulk 分配还让 chunk 布局随创建路径变化；仓库外无使用者。现在批量创建就是连续 `Create()` + `Add<T>()`，consume 期的 homogeneous run（见下文 2026-09-01 段）复用 schema/archetype/列查找。组件 ID ≥512 是合法输入，由 `HighComponentIdCommandStreamTests.Pending_create_accepts_component_id_above_511` 覆盖。
+- **（2026-11-30 删除）`CreateMany`**：曾是 8 个泛型重载 + `ICreateManyWriter<...>` 的批量初始化 API，带一套 `CreateManyGroup` 机制（group 一致性/重复 writer 类型的特殊拒绝、bulk `AllocateRows(n)`）。它是 pending batch 的第二种表示，bulk 分配还让 chunk 布局随创建路径变化；仓库外无使用者。现在批量创建就是连续 `Create()` + `Add<T>()`，consume 期的 4 槽物化计划复用 schema/archetype/列查找。组件 ID ≥512 是合法输入，由 `HighComponentIdCommandStreamTests.Pending_create_accepts_component_id_above_511` 覆盖。
 
 ### existing component command 在 consume 时判定存活
 
-`Add/Set/Remove` 录制 existing handle 时不读取 World。所有消费入口先执行：
+`Add/Set/Remove` 录制 existing handle 时不读取 World。按完整 `Entity(Id, Version)` 丢弃录制时或录制后失活的命令。`StoreId<T>.Value` 是可由 JIT 折叠的 int，直索引 `_stores`，无二槽 LRU。
 
-```text
-PrepareStores()
-  → ComponentStore<T>.PrepareForConsume(world, buildSetLocationCache)
-```
-
-prune 按完整 `Entity(Id, Version)` 丢弃“record 时已 stale”和“record 后才 stale”两类命令，防止复用 Id 被误写。Snapshot 与 SnapshotInto 也走同一流程，所以安全裁决不只存在于 Submit。
+- `Validate`、`Snapshot[Into]` 均先 `PrepareStores → Prune`。`Submit` **有 pending 或引用守卫标记时**也必须先 prune：否则先创建可能复活失效句柄，或失效命令的无效引用可能导致误拒。
+- 其余 `Submit` 的存活集合到最终 Destroy 前不变，`ApplyToWorld` 边判活边应用，不存储位置数组。只在连续 Set 期间复用同原型的平坦列基址，Add/Remove 必须使之失效。所有 store 命令都 stale 且无其他工作时返回 false，清空 store 与帧戳，但不消费等待 Replay 的注册。`CommandStreamStorageTests` 覆盖这些边界。
+- `Validate` 对每个类型的前缀 Set 直接检查存在性；遇到首个结构操作才开始按实体模拟存在性。
 
 pending/foreign placeholder 的 `IsPlaceholder` 仍在 record 阶段用于本地分流；它不是 World liveness 检查。
 
@@ -85,10 +85,10 @@ pending/foreign placeholder 的 `IsPlaceholder` 仍在 record 阶段用于本地
 未知/已取消占位符引用（`Entity(-1, seq)`）、非法显式 entity shape 与真正不可解析布局（例如 Entity-bearing `LayoutKind.Auto`）**绝不落库/落 wire**——这是 lockstep 分叉防线（源端静默应用/发出 → 副本 Replay/`FrameDelta.Validate()` 拒绝），不是组件存在性等语义校验。Nested Entity 本身合法，必须由 source 与 Replay 使用同一完整 offsets 合同发现并解析：
 
 - **record 期泛型静态探测**：`FieldKinds<T>`（`static readonly bool HasEntityFields` + `static readonly int[] Offsets` + 静态 ctor，ctor 永不抛——布局失败保守置 `HasEntityFields=true`，由扫描器抛）；无 Entity 字段类型每值 1 次 static 读 + 1 分支。探测点 = `WritePendingComponent<T>`（batch 写前）+ `CommandStream.Add/Set<T>` 的 store 分支。
-- **Clone raw 导入探测（非泛型）**：Clone 从 World/raw archetype 复制字节时无泛型类型可用，走 `FlagFrameIfMayContainPlaceholder(ComponentType, ReadOnlySpan<byte>)`：`GetOffsets` 返回完整 nested/InlineArray offsets，仅在实际 Entity 字段为 placeholder 时置 flag（值探测）；真正布局失败（例如 Entity-bearing `LayoutKind.Auto`）保守置 flag但 Clone 期不抛（布局错误由 consume 扫描器在原有时机抛）；flag 已为 1 直接返回。探测点是 `CloneMaterializedComponents` 叠加 store overlay（`OverlayEntityEntries`）之后 clone 链上的**最终有效 values**，而不是可能被 overlay 覆盖/移除的旧 World 值（2026-12-01 起不再有 `ComponentMerger`，overlay 直接写链）。`CopyComponentsFromBatch`（pending source clone）的字节源均由已探测的提交路径产生，无需重复探测。
+- **Clone raw 导入探测（非泛型）**：Clone 从 World/raw archetype 复制字节时无泛型类型可用，走 `FlagFrameIfMayContainPlaceholder(ComponentType, ReadOnlySpan<byte>)`：`GetOffsets` 返回完整 nested/InlineArray offsets，仅在实际 Entity 字段为 placeholder 时置 flag（值探测）；真正布局失败（例如 Entity-bearing `LayoutKind.Auto`）保守置 flag但 Clone 期不抛（布局错误由 consume 扫描器在原有时机抛）；flag 已为 1 直接返回。探测点是 `CloneMaterializedComponents` 叠加 store overlay（`OverlayEntityEntries`）之后 clone 切片里的**最终有效 values**，而不是可能被 overlay 覆盖/移除的旧 World 值（2026-12-01 起不再有 `ComponentMerger`，overlay 直接更新待创建值）。`CopyComponentsFromBatch`（pending source clone）的字节源均由已探测的提交路径产生，无需重复探测。
 - **显式 endpoint 探测**：Destroy 的非法 shape 置同一 flag；普通 `Entity` 组件引用仍走现有 resolver。合法 real 只做可内联 `Entity.IsValid` 分支，flag 已置位后不重复写入。
 - **帧级 flag**：`_mayNeedEntityReferencePreflight` 是单线程录制状态中的单调 `bool`，由 record 路径置位、`ResetFrame` 复位。
-- **consume 扫描器**：Submit/Snapshot/SnapshotInto 在 reserve/free-list/materialize/emit **前**调 `PreflightEntityReferences()`——首行读 flag，`false` 直接 return；`true` 时扫描有效的显式目标与 component refs/layout。batch 扫描（`RejectBatchEmbeddedPlaceholders`）与 `ResolveDeferredCreates` 同形：直接遍历每个未取消 batch 的组件链（链上即最终值）→ `GetOffsets` → `RejectEmbeddedPlaceholders`；per-stream 的 `_scanFieldKind` 字节判定缓存已删除（重复了 `EntityFieldResolver` 的全局缓存）。store 侧 lazy-offsets；deferred-aware：同帧合法 placeholder 放行。`GetOffsets` 返回完整 nested/InlineArray offsets；只有 Entity-bearing Auto 或真正无法解析的布局失败。**原子拒绝**：失败不消耗 id/version（v1 保留）、不会发出本地 `FrameDelta.Validate()` 拒绝的 wire。
+- **consume 扫描器**：Submit/Snapshot/SnapshotInto 在 reserve/free-list/materialize/emit **前**调 `PreflightEntityReferences()`——首行读 flag，`false` 直接 return；`true` 时扫描有效的显式目标与 component refs/layout。batch 扫描（`RejectBatchEmbeddedPlaceholders`）与 `ResolveDeferredCreates` 同形：逆序扫描每个未取消 batch 的组件切片（每类型一个最终值）→ `GetOffsets` → `RejectEmbeddedPlaceholders`；per-stream 的 `_scanFieldKind` 字节判定缓存已删除（重复了 `EntityFieldResolver` 的全局缓存）。store 侧 lazy-offsets；deferred-aware：同帧合法 placeholder 放行。`GetOffsets` 返回完整 nested/InlineArray offsets；只有 Entity-bearing Auto 或真正无法解析的布局失败。**原子拒绝**：失败不消耗 id/version（v1 保留）、不会发出本地 `FrameDelta.Validate()` 拒绝的 wire。
 - `Validate()` 绕过 flag 全量扫（`useFlagFastPath: false`，用户显式调用）。
 
 #### 5.2 nested Entity offsets 合同
@@ -167,7 +167,7 @@ dotnet run -c Release --no-build --project tools/perf/CommandStream.Profile -- -
 
 已退役的 subtree Clone 曾有以下历史成本（不适用于当前单实体 Clone）：virtual hierarchy 需要 parent→children 观察，却反复扫描 child-keyed `HierarchyByChild`；同一批次重复克隆 subtree 时，前面 clone 生成的 hierarchy intent 也会扩大后续扫描。当时若要继续优化需改变索引/ownership，而不是再加局部 cache；该需求现在已退役。当时 children/visited 的 pooled buffer 已可按需增长，`>32` 宽树和深树不再截断或越界；materialized component scratch 在 `>64` components 时也转用池化数组，常见的 ≤64 路径仍保持 stackalloc。
 
-consume prune 必须同时刷新 stream 的 store-dirty 汇总。若 stale-only entries 全被删除，`Submit()` 返回 `false`、Snapshot 为空；delayed-stale 与 consume 前 ID reuse 回归共同守卫该契约。
+旧版 consume prune 必须同时刷新 stream 的 store-dirty 汇总（2026-12-13 改由帧戳与 apply 结果表达）。若 stale-only entries 全被删除，`Submit()` 返回 `false`、Snapshot 为空；delayed-stale 与 consume 前 ID reuse 回归共同守卫该契约。
 
 ### 2026-08-31 当前热点复核
 
@@ -177,7 +177,7 @@ consume prune 必须同时刷新 stream 的 store-dirty 汇总。若 stale-only 
 
 1. 普通 homogeneous pending Create 是否能在 consume 期复用同一 schema/archetype/column metadata；先与当时的 `CreateMany` bulk path（2026-11-30 已删除）按真实小批量和 1k/10k 批量对照，未达到端到端门槛不新增自动分组状态。
 2. create-heavy Snapshot emit：当时 budget 与 emit 都逐实体 collect/sort，且逐实体租还 `RawComponentValue[]`。（2026-11-30 已解决：预算 pass 删除，`EmitCreate` 用复用的 `_createScratch`，capacity hint 计入 pending create。）
-3. `Stores` 全表扫描只在 8/64/256 注册类型斜率成立时再引入 active-store 机制；无 store 帧可优先评估现有 `_hasStoreCommands` 的边界短路。
+3. `Stores` 全表扫描只在 8/64/256 注册类型斜率成立时再引入 active-store 机制；当时的 `_hasStoreCommands` 已于 2026-12-13 删除。
 
 同日审计发现旧 `CommandStream.Profile` 不能裁决小于约 5% 的差异：吞吐分母使用名义 `measureSec`，阶段计数的“ns”实际是 µs，测量循环周期调用 `GC.GetTotalMemory(false)`，`Checksum` 未被消费，单场景过滤仍会构造前序场景，trace ready 在 attach delay/warmup 之前；`create-small4` / `create-duplicates` 还会让 World 无界增长（短测曾达约 1490 万 / 1680 万 live entities、+769MB / +1465MB heap）。设施现已改用实际 elapsed 与正确的 ns→µs 输出，在热循环外测 heap 并消费结果 oracle，先按名字过滤，两个 create 场景改为 2000 live 的环形稳态；profile start/stop marker 也把 trace 限定在目标场景 warmup 后的 measurement 内。旧口径的所有 ticks/s 与新结果不得直接横比；未改变 workload 的场景，其旧 phase 百分比只依赖同一错误单位下的 phase sums，仍可作为方向性证据，两个 create 场景则连百分比也不可横比。
 
@@ -514,6 +514,50 @@ Hero（HeroLab：Attack-only / Movement-only 10 s 副本，固定核，交错 8 
 
 验证：Release 1074（+ HeroPipeline 2）、Debug 1087（+ 2）测试通过（新增 `Existing_entity_inside_the_pending_id_range_is_not_a_pending_batch`，删除 3 个 `MaskBuilder_TrySet_*`）；byte oracle 4800 帧的 FrameDelta 字节与 source/shadow checksum 与 HEAD 逐帧相同；soak（seed 111、sweep 20、determinism）、lockstep soak（seed 111、sweep 10、determinism）、BulletLockstep slice 2–9 通过；官方 Hero 门禁与 HEAD 交错 5 轮（机器空闲时）全部 OK、内存稳定：Attack 中位数 1583 vs 1525 rounds/s（5 轮中 4 轮更高）、Movement 2510 vs 2451。
 
+### 2026-12-13 CommandStream 重写与固定工作量 A/B
+
+**相对 `444a4f2`，12 项吞吐比等权几何平均 +27.59%（耗时 −21.63%）。** 去掉 Clone 只剩 +18.48%，只看原有 7 项为 +14.55%，去掉 Clone 和三类型交错 Set 为 +13.96%。不能把总分当成每项、真实游戏帧或对 World 直写的提升。5 个 CommandStream 文件 2267 → 1968 行；含 `Archetype.Storage.cs` 共 6 个运行时文件净减 304 行。保留公开 API、wire 与 Replay 实现。
+
+- Release，.NET SDK 8.0.428，Ryzen 7 5700X3D，亲和性 0x5500。固定同一 `CommandStream.Profile.dll`，只替换 `MiniArch.dll`。测单线程稳态每帧完整工作，含录制、提交或发包和循环计时开销，不含建 World、预热与最终校验。每项 8 对独立进程，AB/BA 轮换，12 块预热、11 块测量，取墙钟中位块，再比较两边进程中位数。复现见 `kb-perf-harnesses.md`，原始 192 行见 [CSV](../docs/reports/2026-12-13-command-stream.csv)（A 旧 B 新，pair 从 0 起；时间列均为 µs/帧，frames 为每块帧数）。
+- 早期原版 A/A 两对综合 +0.17%，不能视为单项噪声上界。最终 96 对保留所有样本：`set-three`、`mixed` 各有一次原版异常慢（459.74、106.64 µs）。按每项的**配对速度比中位数**算总分仍为 +27.48%，按两边最短耗时为 +27.29%。小于几个百分点的增益不作为优化承诺。
+- 每个场景检查最终存活数、`Checksum`、`CanonicalChecksum`，两个发包场景另比末帧 wire SHA256。`snapshot-only` 保留原先分配型 `Snapshot()`，两边都是 16056 B/帧，其余 11 项测量窗口均 0 B/帧（当前线程）。
+
+| case | 每帧工作 | 原版 µs | 新版 µs | 吞吐增益 | 8 对中更快 |
+|---|---|---:|---:|---:|---:|
+| `existing-set` | 10k 同原型 Set | 72.334 | 54.102 | +33.7% | 8 |
+| `existing-set-multi` | 10k 四原型交错 Set | 104.108 | 78.145 | +33.2% | 8 |
+| `existing-add-remove` | 10k 分半轮换 Add/Remove | 277.500 | 246.569 | +12.5% | 8 |
+| `create-small4` | 换 500 个四组件实体 | 32.991 | 30.763 | +7.2% | 8 |
+| `create-duplicates` | 换 500 个、覆盖写 | 31.458 | 28.901 | +8.8% | 8 |
+| `create-destroy` | 换 500 个双组件实体 | 22.097 | 21.728 | +1.7% | 8 |
+| `snapshot-only` | 1k Set + Snapshot + Clear | 10.968 | 10.083 | +8.8% | 8 |
+| `set-three` | 10k × 3 类型交错 Set | 243.389 | 139.219 | +74.8% | 8 |
+| `tiny` | 10 Set + 换 10 个实体 | 0.830 | 0.793 | +4.6% | 8 |
+| `mixed` | 4096 Set + 256 结构变更 + 换 512 个实体 | 80.987 | 65.475 | +23.7% | 8 |
+| `clone` | 512 次 Clone、覆写、销毁旧实体 | 136.273 | 47.253 | +188.4% | 8 |
+| `relay` | deferred + 引用 + SnapshotInto + Clear | 33.970 | 30.820 | +10.2% | 8 |
+
+**为什么变快，哪里没有变快**（以下时间均为 µs/帧，阶段各自取进程中位数，不要求加和等于总耗时）：
+
+- `set-three` 录制 165.42 → 84.78，三类型轮换恰好让旧两槽缓存反复失效。`existing-set` 提交 29.38 → 18.05，来自普通帧判活与写入合并；另测去掉 flat 列基址复用的方案，提交回到约 42，故保留该复用但不保留每条 Set 的 location 数组。
+- `clone` 录制 120.08 → 31.87；本场景主要消除每次 Clone 对渐长 Destroy 列表的全扫，**没有**大量已有 Set，不能拿它给 overlay 索引算收益。两种索引都按需建，以跨帧保留容量换时间。
+- `existing-add-remove` 新版 Submit 仍占 215.83 / 246.57，瓶颈在结构迁移；`create-destroy` 接近持平。尝试丢弃四槽物化计划、逐次查列的版本拖慢了创建，未保留。`tiny` 的 Submit 本身从 0.337 到 0.348，整帧小幅收益来自录制。
+
+**独立交叉验证，不并入主分**：`CommandBufferGame.Perf -- --scenario MiniStream --warmup 1 --measure 3`，同一 Release 程序只换运行时，固定核交错 4 对。下表为完整游戏模拟 tick 的 ticks/s，含 query。计时制两边帧数不同，不能拿末帧 checksum 做跨版本对拍；没有一项达到 +20%。HeroLight 仍有 harness 分配，见 `kb-commandstream-game-perf.md`。
+
+| 场景 | 原版四轮 | 新版四轮 | 两边中位吞吐比增益 |
+|---|---|---|---:|
+| SteadyCombat | 5127.4 / 5124.7 / 5044.4 / 4985.3 | 5841.8 / 6014.0 / 5939.5 / 5978.5 | +17.20% |
+| ParticleStorm | 3536.1 / 3437.5 / 3550.7 / 3537.3 | 3714.9 / 3760.5 / 3688.9 / 3696.1 | +4.77% |
+| HeroLight | 593609.6 / 594326.7 / 593857.4 / 601478.3 | 642565.2 / 641329.3 / 630667.6 / 649374.0 | +8.06% |
+
+**额外边界实验**（一次性 Release runner、单场景独立进程、6 对交错、每进程 15 块预热后取 11 块中位数，结果非门禁）：
+
+- 4096 个实体换代，各写 4 个 int 组件。先创建全部再按列录制，初版切片在容量恰超 16384 时扩容，首帧分配从 1652240 涨到 1915432 B，吞吐回退约 16%。最终只给最新实体连续尾追加，旧实体扩区间时直接预留，按需记录可写上界；首帧 1522192 B，稳态 338.80 → 308.77 µs。按行录制 312.80 → 310.79 µs，基本持平。大量交错或稀疏形状仍可能留下空洞，不能由此推出普遍省内存。
+- 8000 个 128 B 组件 Set 的旧版进程耗时在 137–171 µs 间波动，新版 150–159 µs，不能证明有稳定收益。1024 Set 后交替 Destroy 与 Clone 1024 次：1245.39 → 101.78 µs，首帧分配反而从 291808 增至 388776 B（索引成本）。
+
+**正确性**：固定 seed 20240601，real / deferred 各 4000 帧，带快照混合与无快照两条路径，共 16000 帧；逐帧双 checksum、发包摘要、操作数、异常探针等输出与基线字节一致。混合模式提交后副本 Replay 无分歧（real 丢弃帧后重新 Clone 对齐 allocator）。另有差分未覆盖的旧 bug：非法 `Entity(-2, seq)` 可误命中 `Entity(-1, seq)`，已在原版实证并单独修复。8 个新增用例见 `CommandStreamStorageTests`。
+
 ## 认知模型
 
 把 CommandStream 看成“append-only intent + 单次消费裁决”，不是 World 的事务镜像：
@@ -554,10 +598,10 @@ Hero（HeroLab：Attack-only / Movement-only 10 s 副本，固定核，交错 8 
 - 自己生成的 local delta 只有在显式 `Replay(delta, resolveSlots: true)` 时解析本 stream 跟踪的 `EntitySlot`；网络反序列化副本没有本地 slot ownership。
 - `FrameDelta.Validate()` 是不可信 wire 的结构预检，不提供 target World rollback。
 - **不要把 real-id delta Replay 回产生它的 World**：producer 仍持有这些 reservation，`EnsureReplayReservation` 会在任何 mutation 前拒绝（2026-11-30 合同反转；旧的"复用 producer reservation"豁免已删）。producer 用 `Submit`（authority 先 `SnapshotInto`/`Snapshot` 再 `Submit`）应用自己的帧；placeholder 流的自我 Replay 不受影响。
-- `Clear()` 经 `ResetFrame()` 清空帧（stores、pending/destroy 计数、pending 范围、batch buffer 长度、`_lastCreated*`、`_hasStoreCommands`、`_frameTimeline`、`_deferredSeq`、`_pendingReplay`）；新增帧级字段时只改这一处。`_trackedBySeq` 与 `_submitEpoch` 刻意不在其中。
+- `Clear()` 经 `ResetFrame()` 清空帧（stores、pending/destroy 计数、pending 范围、batch buffer 长度、`_lastCreated*`、`_frameTimeline`、`_pendingReplay`、Clone 索引）；新增帧级字段时只改这一处。`_trackedBySeq` 与 `_submitEpoch` 刻意不在其中。
 - `_submitEpoch` 只能在“所有活 pending slot 都已知仍在预留”时同步到 `World.ReservedReleaseEpoch`：帧重置后、`PreValidatePendingSlots` 扫描后、以及释放前已同步的取消之后。在别处同步（2026-12-01 前 `CreateImpl` 和每次取消都会同步）会把外来释放（另一个 stream Replay 未校验的裸 Release）藏起来，`Submit` 就跳过 slot 检查、物化出幽灵行（`BUG_Pending_slot_released_by_unvalidated_replay_stays_rejected_after_more_recording`）。
 - 不要加 World 级的 per-stream 状态检查（2026-12-01 删掉的 DEBUG `_deferredEpoch` 就是反例）：一个 World 可以挂多个 stream，任何 stream 的 `Clear` 都会改 World 级计数，Debug 与 Release 的行为因此分叉（`BUG_Placeholder_lookup_survives_another_deferred_streams_clear`）。
 - 写出/录制热路径里，数组元素结构体不要带引用字段：每次写入都要走 GC write barrier，排序时的搬移也一样。2026-12-01 前 `EmitCreate` 的 `RawComponentValue` 带一个永远等于 `_batchBuf` 的 `byte[]`，去掉它（改成 `ComponentSlice(Type, Offset, Size)`，数据缓冲单独传给 `AddCreate`）后 create6 编码 253 → 141 µs。
-- CommandStream 的追加缓冲（stores、batch heads/comp counts/buffer/comps、`PendingBatch`、destroy 列表、tracked slots、deferred 数组、resolve map、preflight 数组、ComponentStore 条目与 Set-location 缓存）都经 `ArrayGrowth.EnsureLength`/`NextLength` 增长（2026-11-30 取代 `CommandStream.EnsureCapacity<T>` 与魔数上限；调用方传的是长度 `index + 1`，不是索引）。`FrameDelta` 的增长是另一套（`Reallocate`，见下一条），不归它管。
+- CommandStream 的追加缓冲（stores、batch 切片和值、`_pendingBatch`、destroy 列表、tracked slots、resolve map、preflight 数组、ComponentStore 条目与 `_next`）都经 `ArrayGrowth.EnsureLength`/`NextLength` 增长（2026-11-30 取代 `CommandStream.EnsureCapacity<T>` 与魔数上限；调用方传的是长度 `index + 1`，不是索引）。`FrameDelta` 的增长是另一套（`Reallocate`，见下一条），不归它管。
 - `SnapshotInto` 会按 `GetSnapshotCapacityHint()`（store 条目 + pending create + destroy 的估算）预分配复用的 target；`FrameDelta.EnsureCapacity` 与写入期 `EnsureOperationCapacity`（`BeginOperation` 的慢路径；2026-12-05 起合并了原 `Grow`，预算检查不再做两遍）共用一个至少翻倍的 `Reallocate`，所以每帧略增长的复用 target 只重分配 O(log n) 次（`BUG_reused_SnapshotInto_target_grows_geometrically`）。不要再加"按 hint 精确 resize"的路径。
 - `CaptureState()` 只拒绝尚有 real-id reservation 的 World，不要求每个 stream 为空。成功 `RestoreState()` 推进 World 命令时间线；旧活跃帧在消费、继续预留/Clone 或取消 pending entity 时抛 `InvalidOperationException`。existing-entity Add/Set/Remove 仍可 append，但旧帧无法消费。`Clear()` 安全丢弃旧 buffers 后，同一 stream 可重用；不要把跨 Restore 的 `Entity`/ref/span/`EntitySlot.Value` 视为仍有效。详见 `docs/api.md` Rollback contract 与 `kb-snapshot-persistence.md`。

@@ -2,7 +2,7 @@
 title: Cache & Memory Optimization Review
 module: MiniArch.Core
 description: Memory layout, cache behavior analysis, applied optimizations, and remaining opportunities for the ECS runtime
-updated: 2026-12-02
+updated: 2026-12-13
 ---
 # Cache & Memory Optimization Review
 
@@ -110,7 +110,9 @@ struct EntityRecord {
 
 ### CommandStream store cache / dirty flags（2026-07-05）
 
-Hero perf 瓶颈继续推进时，保留了 4 个核心库内的低层微优化（详见 `kb-command-stream.md` “Hero perf CommandStream record/submit 微优化”）：
+> 历史数据。当前录制不读 World，2026-12-13 移除两槽 LRU、store dirty 标记与按命令缓存的 Set 位置。直索引、单遍判活和实测见 `kb-command-stream.md`。
+
+当时推进 Hero perf 时，保留了 4 个核心库内的低层微优化（详见 `kb-command-stream.md` “Hero perf CommandStream record/submit 微优化”）：
 
 - `CommandStream.Set<T>` alive-first：mixed frame 中 existing Set 跳过 pending-batch probe。
 - `GetOrCreateStore<T>()` 2-slot LRU cache：重复/交替组件类型少走 `Stores` 数组访问。

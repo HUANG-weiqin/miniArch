@@ -2,7 +2,7 @@
 title: 设计决策总纲 — 为什么是这样而不是那样
 module: Meta
 description: 集中解释 miniArch 每个子系统的设计选择、被拒绝的替代方案及其原因，以及常见"优化提案"为什么是误判。新人必读，读完这个再碰代码。
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 # 设计决策总纲
 
@@ -241,7 +241,7 @@ Watch 不向 World 注册、不拦截 `Set`/`Add`/`Remove`、不维护 per-type 
 | 唯一的 checksum 入口 `World.Checksum()`/`CanonicalChecksum()` | `WorldSnapshot.Compute*` 静态方法是同一能力的第二个公开入口；两种 checksum 本身是两个概念（物理 vs 逻辑），保留 | `kb-snapshot-persistence.md` |
 | 删除 `WorldStats`/`GetStats`、`ArchetypeInfo`、`EntityAccessor.Set`、`ComponentBucketQuery.TryGet/Count`、`FrameDelta.FromWire/HasEntity`、`EntitySlot.HasValue` | 都是已有成员的第二种表示（`EntityCount`、`Components`、可写 `Get` 引用、`Get(key, default)`、`Deserialize`、`Value != default`） | `kb-changelog.md` 2026-11-30 |
 
-**明确未做**：不合并 `Checksum`/`CanonicalChecksum`（两个观察域）；不改名 `Snapshot`（`Compile→Snapshot` 是早先刻意的改名）；不删顺序 `ForEachChunk`（与并行版成对）；保留 `ComponentSchema.Export/Import`（所有者决定）；不动 v5 canonical 字节与 FrameDelta wire 格式；`FrameDelta.WriteDataUnsafe` 的内层 `Grow` 安全网在第二轮被带边界检查的 span 拷贝取代（越界同样抛异常，见 `kb-command-stream.md`）。wave 2 另外刻意保留：`Archetype.RemoveAt` 的 flat/chunked 两半（结构热路径，不加分支）；ComponentStore 的 Set-apply 循环与 `SetComponentAtFlat`/`GetColumnByteOffset`（Hero Movement 走的 Set 热路径，统一要每行多一个 `IsChunked` 分支和偏移读取，未经测量不改）；`GetRecordFast` 不改名（XML 已写明真实合同，改名只换字面量）。
+**明确未做**：不合并 `Checksum`/`CanonicalChecksum`（两个观察域）；不改名 `Snapshot`（`Compile→Snapshot` 是早先刻意的改名）；不删顺序 `ForEachChunk`（与并行版成对）；保留 `ComponentSchema.Export/Import`（所有者决定）；不动 v5 canonical 字节与 FrameDelta wire 格式；`FrameDelta.WriteDataUnsafe` 的内层 `Grow` 安全网在第二轮被带边界检查的 span 拷贝取代（越界同样抛异常，见 `kb-command-stream.md`）。wave 2 另外刻意保留：`Archetype.RemoveAt` 的 flat/chunked 两半（结构热路径，不加分支）；ComponentStore 的 Set-apply 循环与 `SetComponentAtFlat`/`GetColumnByteOffset`（Hero Movement 走的 Set 热路径，统一要每行多一个 `IsChunked` 分支和偏移读取，未经测量不改；2026-12-13 已经 A/B 与 Hero 门禁验证，连续 Set 复用 flat 列基址，删除这两个旧 helper，见 `kb-command-stream.md`）；`GetRecordFast` 不改名（XML 已写明真实合同，改名只换字面量）。
 
 ## 3. 常见误判优化
 
@@ -281,7 +281,12 @@ Watch 不向 World 注册、不拦截 `Set`/`Add`/`Remove`、不维护 per-type 
 
 **提案**：用 HashSet 做 O(1) free-list 存在性检查，替代当前 O(n) 线性扫描。
 
-**为什么不对**：Reserve 路径在正常 replay 流程中不构成热点——每个实体的 Reserve 只做一次（分配 ID），而每个 id 在 delta 中其余 op（Create / Add / Set / Remove / Destroy）中的使用次数远大于 Reserve。改它的收益为零，维护成本加一个数据结构。
+**为什么不加 HashSet**：正常 LIFO 命中栈顶已有 O(1) 快路径。集合只回答是否存在，不能消除中段查位置及保序搬移，反而使每次 push/pop 多维护一份状态。不能 swap-remove：剩余次序决定未来 id 及 canonical checksum（B5/B6）。
+
+**2026-12-13 边界实测**：real-id 模式先一次性 Create N 个，再取消其中 K 个。Submit 的 `AlignCancelledBatchFreeListOrder` 逐个 `RepushFreeEntry`，若按创建序取消全部，反复移动栈底，最坏为二次时间。Replay 逐个 Reserve 后紧跟 Create 或 Release；若取消的是前 K 个，释放的 id 会挡在后续目标上方，`TryRemoveFromFreeList` 反复查找并左移。deferred 取消不预留、不发 Reserve/Release，无此成本。
+
+- 一次性 Release 探针（`76ad3fc`，5700X3D，亲和性 0x5500，`DOTNET_TieredCompilation=0`，3 进程各预热 12 帧再取 15 帧中位数，报告三者中位数）。每帧录制销毁上帧存活者、创建 N 个空实体、按创建顺序取消前或后 ⌊N/10⌋ 个。`SnapshotInto` 后分别计源 Submit 和副本 Replay，末帧源/副本 `CanonicalChecksum` 相等。N=4096 时前/后两组 Submit 249/247 µs，Replay **1151/293 µs**；N=8192 时 Replay **3993/675 µs**。另测全量顺序取消 N=2048/4096/8192，Submit 2.23/9.14/36.22 ms。是定向压力样本，不代表普通创建或锁步帧。
+- 若要优化，单测**批量取消对齐**和 **Replay 中段移除**；只有前者是纯批处理。必须保留同帧复用、stale version、其他 free id 的相对顺序和 Replay 失败时的部分施加语义。
 
 ### 3.7 "Signature 分配太多，用 interning 或 stackalloc"
 

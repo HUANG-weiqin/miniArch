@@ -2,7 +2,7 @@
 title: Performance Harnesses Disambiguation
 module: Meta
 description: Matrix of every performance harness in miniArch — what each measures, current baselines, which one is the regression gate, and which deleted harness each surviving tool replaces
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 # Performance Harnesses Disambiguation
 
@@ -26,7 +26,7 @@ updated: 2026-12-12
 | **LockstepFrame.Perf** | `tools/perf/LockstepFrame.Perf` | 多 host 中本地一端的 10 阶段、wire 字节与 8/16 帧回滚追帧；不是实际网络计时 | µs、B/frame | 无固定 baseline | ❌ 双校验收敛检查 | `kb-lockstep-playbook.md` |
 | **RollbackState.Perf** | `tools/perf/RollbackState.Perf` | `CaptureState` / `CaptureState+RestoreState` 每帧耗时（7 次取最小）与每帧分配；场景：steady 1k/100k、flat/chunked 原型峰值后回落、原型每帧空/非空切换、回滚 + placeholder Replay。另有 `--scale` 大世界活列变化与窗口保留（不跑分配门） | us/frame、B/frame | 2026-11-30 改后：steady 1k 1.1/2.2；steady 100k 88/176；flat 峰值 30/51；chunked 峰值 191/418（capture / capture+restore µs）。耗时仅看趋势 | ⚠️ 分配门：任一场景稳态分配 >0 则退出码 1；耗时不设门 | `kb-snapshot-persistence.md` |
 | **WatchApi.Perf** | `tools/perf/WatchApi.Perf` | Watch API 专项：ChangeWatch（恒等/投影）与 TransitionWatch 秒级吞吐、steady-state allocation、发布验证 | ops/s | 见 `kb-change-tracking.md` WatchApi.Perf 段 | ❌ API 发布/优化验证 | `kb-change-tracking.md` |
-| **CommandStream.Profile** | `tools/perf/CommandStream.Profile` | CommandStream 专剖：7 个微场景，含 existing-set-multi 与 record/submit/snapshot/clear 分阶段 | ticks/s | 无固定 baseline | ❌ CPU sampling 辅助 | `kb-command-stream.md` |
+| **CommandStream.Profile** | `tools/perf/CommandStream.Profile` | 默认 7 场景专剖；`--matrix` 固定工作量 12 项，含 record/submit/snapshot/clear 分阶段 | ticks/s 或 µs/帧 | `compare.py` 指定两版 | ❌ CPU sampling 与 A/B | `kb-command-stream.md` |
 | **CommandBufferGame.Perf** | `tools/perf/CommandBufferGame.Perf` | 稳态游戏 tick：query → record → Submit/Playback 到复用 world，MiniArch CommandStream vs Friflo vs Arch；含 query/record/apply 阶段占比、GC、heap delta | ticks/s | 见 `kb-commandstream-game-perf.md` | ❌ 竞品对比 | `kb-commandstream-game-perf.md` |
 | **GameTickSim.Perf** | `tools/perf/GameTickSim.Perf` | 场景化三方对比（MiniArch vs Arch vs DefaultEcs） | ticks/s | 见各场景 | ❌ 竞品对比 | `kb-gameticksim-scenarios.md` |
 | **FrifloGameScenarios.Perf** | `tools/perf/FrifloGameScenarios.Perf` | 15 场景跨 ECS 对比（MiniArch vs Friflo 3.x vs Arch 2.x），含子弹地狱/MMO/RPG/AI 等；另有 `--leader-projection`（单库 S12 复用率）、S16-ParallelSkew（2026-11-30 新增，仅测 MiniArch 并行分区倾斜） | ticks/s | 见各场景 | ❌ 竞品对比 | `kb-ecs-comparison.md` |
@@ -164,6 +164,26 @@ dotnet run -c Release --project tools/perf/ManagedEntityMap.ValueLab -- --correc
 
 # 详细 workflow 见各 KB 页
 ```
+
+### CommandStream 跨版本 A/B（2026-12-13）
+
+`dotnet run -c Release --project tools/perf/CommandStream.Profile -- --matrix` 输出固定工作量 CSV，末尾可再加一个场景名（如 `mixed`）。正式比较每个场景用独立进程，避免前序场景的 PGO 影响。**不要两边分别构建 harness**：旧提交没有矩阵入口，使用新版同一份程序，只替换运行时。以下从新版仓库根执行，使用新的输出目录：
+
+```bash
+set -e
+d=artifacts/command-ab
+mkdir -p artifacts && mkdir "$d"
+dotnet build tools/perf/CommandStream.Profile -c Release
+cp -r tools/perf/CommandStream.Profile/bin/Release/net8.0 "$d/new"
+cp -r "$d/new" "$d/old"
+git worktree add --detach ../miniarch-cs-base 444a4f2
+dotnet build ../miniarch-cs-base/src/MiniArch -c Release
+cp ../miniarch-cs-base/src/MiniArch/bin/Release/net8.0/MiniArch.dll "$d/old/"
+git worktree remove ../miniarch-cs-base
+python tools/perf/CommandStream.Profile/compare.py "$d/old" "$d/new" "$d/raw.csv" --pairs 8 --mask 0x5500
+```
+
+`--mask` 是本机的逻辑 CPU 掩码，其他机器按拓扑调整或不传。CSV 已存在会拒绝覆盖。脚本校验 harness 二进制相同，在 A 上先枚举场景（不计分），随后 AB/BA 轮换，要求每次帧数、存活数、双 checksum、发包末帧 SHA256 一致。组件 AQN 参与 checksum，跨程序集版本对拍要注意版本号。每次 12 块预热、11 块测量，取墙钟中位块的各阶段；分配和 Gen0 统计覆盖全部测量块。每项增益 = A 进程中位耗时 / B 进程中位耗时 − 1，总分先对比值等权取几何平均再减 1。工作负载、敏感性及交叉验证见 `kb-command-stream.md`。
 
 ## 坑点
 

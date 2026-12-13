@@ -2,7 +2,7 @@
 title: Knowledge Base Changelog
 module: Meta
 description: Chronological log of significant changes to the miniArch knowledge base and architecture
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 # Knowledge Base Changelog
 
@@ -33,6 +33,12 @@ updated: 2026-12-12
 ## 坑点
 
 - 旧条目里的符号、测试数和性能数字是当时的快照，可能已改名、删除或被后来的测量推翻；引用前先到模块页或代码里确认。
+
+## 2026-12-13 CommandStream 录制与提交重写（基于 `444a4f2`）
+
+- pending 从链表改为连续组件切片；deferred seq 直接用 batch 下标。typed store 以泛型 int ID 直索引，删除两槽 LRU、store dirty 标记及逐命令位置缓存；无 pending、无引用守卫的 Submit 边判活边应用。Clone 按需索引已录命令和销毁项。修复 id < -1 的非法句柄误命中同序号占位符；API、FrameDelta 和 Replay 路径不改。
+- `CommandStream.Profile --matrix` 和 `compare.py` 固定工作量、同一 harness 二进制、每项 8 对 AB/BA。12 项吞吐几何平均 +27.59%，不含 Clone +18.48%；游戏模拟整帧 +4.77% 至 +17.20%。样本、取舍和复现见 `kb-command-stream.md`、`kb-perf-harnesses.md`。
+- `CommandStreamStorageTests` 增 8 例。Release 1095+2（首次仅 `ParallelQueryAllocationTests` route 2 struct/delegate 各 88 B，原断言整套重跑通过），Debug 1108+2，两配置构建 0 警告。Hero Movement 3062.5、Attack 1897.2 rounds/s，内存 OK。跨版差分 16000 帧、单端 soak 2 万帧、4 host soak 1 万帧、两项 determinism、BulletLockstep Slice 2–10 及 LockstepFrame 8/16 帧回滚 smoke 均通过。
 
 ## 2026-12-12 单端恢复、输出缓冲与帧成本测量（基于 `a81e3bb`）
 

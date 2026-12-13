@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **CommandStream performance:** record component writes by type, apply ordinary `Submit` frames in one pass, and store pending components in contiguous ranges. Compared with `444a4f2`, throughput improved by 27.6% across 12 fixed workloads (geometric mean), or 18.5% excluding the Clone-heavy case. Public APIs and `FrameDelta` bytes are unchanged.
+- **Fixed:** in a deferred stream, an invalid entity ID below -1 could overwrite or cancel a pending entity with the same sequence number.
+
 - **Replica catch-up:** `WorldSnapshot.SaveCheckpoint` / `LoadCheckpoint` preserve physical rows and the ordered free list for a joining peer. This is a separate format, not a change to v5. BulletLockstep slice 10 catches up from a checkpoint and checks both projections before switching replicas.
 - **Snapshot performance:** batch field writes to `Save`, `Checksum` and `CanonicalChecksum` in a call-local pooled buffer without changing the archive or checksum bytes.
 - **Measurement:** add `LockstepFrame.Perf`, a `--scale` mode for `RollbackState.Perf` and a MiniArch-only `--leader-projection` experiment in `FrifloGameScenarios.Perf`.
