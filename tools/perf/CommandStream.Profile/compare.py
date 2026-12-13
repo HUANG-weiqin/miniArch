@@ -1,4 +1,4 @@
-"""Run two Release builds of --matrix in alternating order; save the raw results."""
+"""Run two Release builds of --matrix or --lifecycle in alternating order; save the raw results."""
 import argparse
 import csv
 import io
@@ -18,8 +18,8 @@ def pin(mask):
         os.sched_setaffinity(0, {i for i in range(mask.bit_length()) if mask & (1 << i)})
 
 
-def run(folder, *names):
-    out = subprocess.check_output(['dotnet', folder / 'CommandStream.Profile.dll', '--matrix', *names], text=True)
+def run(folder, mode, *names):
+    out = subprocess.check_output(['dotnet', folder / 'CommandStream.Profile.dll', mode, *names], text=True)
     return list(csv.DictReader(io.StringIO(out)))
 
 
@@ -30,7 +30,9 @@ def main():
     parser.add_argument('csv', type=Path)
     parser.add_argument('--pairs', type=int, default=6)
     parser.add_argument('--mask', type=lambda s: int(s, 0))
+    parser.add_argument('--lifecycle', action='store_true')
     args = parser.parse_args()
+    mode = '--lifecycle' if args.lifecycle else '--matrix'
     if args.mask:
         pin(args.mask)
     if args.pairs < 1:
@@ -38,9 +40,10 @@ def main():
     harness = 'CommandStream.Profile.dll'
     if (args.a / harness).read_bytes() != (args.b / harness).read_bytes():
         parser.error('copy the same Release harness to both directories and swap only MiniArch.dll')
-    names = [row['case'] for row in run(args.a)]
+    names = [row['case'] for row in run(args.a, mode)]
     ratios = []
-    print('case                    A us    B us   gain    range of paired gains   record A/B   submit A/B   B/frame A/B')
+    phases = ('record', 'submit', 'replay', 'B/frame') if args.lifecycle else ('record', 'submit', 'B/frame')
+    print('case                    A us    B us   gain    range of paired gains  ', *(k + ' A/B' for k in phases))
     with args.csv.open('x', newline='') as f:
         writer = None
         for name in names:
@@ -48,7 +51,7 @@ def main():
             oracle = None
             for i in range(args.pairs):
                 for side in (i % 2, 1 - i % 2):
-                    row, = run((args.a, args.b)[side], name)
+                    row, = run((args.a, args.b)[side], mode, name)
                     if not writer:
                         writer = csv.DictWriter(f, fieldnames=['side', 'pair', *row])
                         writer.writeheader()
@@ -65,7 +68,9 @@ def main():
             ratios.append(a / b)
             spread = [float(x['us']) / float(y['us']) - 1 for x, y in zip(*rows)]
             print(f'{name:20} {a:7.3f} {b:7.3f} {a/b-1:+7.1%} [{min(spread):+7.1%},{max(spread):+7.1%}]  ',
-                  *('/'.join(f'{v:.3f}' for v in med(key)) for key in ('record', 'submit', 'B/frame')), flush=True)
+                  *('/'.join(f'{v:.3f}' for v in med(key)) for key in phases), flush=True)
+    if args.lifecycle:  # cancellation stress and ordinary workloads are not a composite score
+        return
     print(f'geomean throughput gain: {statistics.geometric_mean(ratios)-1:+.2%}')
 
 

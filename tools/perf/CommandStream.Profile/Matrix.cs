@@ -10,7 +10,7 @@ namespace CommandStreamProfile;
 // loop and process-random HashCode cannot compare final state across processes.
 internal static class Matrix
 {
-    public static void Run(string[] args)
+    public static void Run(string[] args, bool lifecycle)
     {
 #if DEBUG
         throw new InvalidOperationException("Build the benchmark in Release.");
@@ -18,20 +18,28 @@ internal static class Matrix
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         var cases = Registry.All.Concat(new[] { "set-three", "tiny", "mixed", "clone", "relay" }
             .Select(name => (Name: name, Factory: (Func<IScenario>)(() => new Extra(name)))));
+        if (lifecycle)
+            cases = Lifecycle.Names.Select(name => (Name: name, Factory: (Func<IScenario>)(() => new Lifecycle(name))));
         if (args.Length != 0)
             cases = [cases.Single(c => c.Name == args.Single())];
-        Console.WriteLine("case,frames,us,record,submit,snapshot,clear,B/frame,gen0,live,checksum,canonical,wire");
+        var lastPhase = lifecycle ? "replay" : "clear";
+        Console.WriteLine($"case,frames,us,record,submit,snapshot,{lastPhase},B/frame,gen0,live,checksum,canonical,wire");
         foreach (var (name, factory) in cases)
         {
+            if (lifecycle) Lifecycle.Prime(name);
             using var scenario = factory();
             var frames = name switch
             {
+                "cancel-4096" => 2,
+                "move-wide" => 32,
+                "cancel-1024" or "prefix" or "suffix" => 12,
                 "tiny" => 24000,
                 "existing-add-remove" or "set-three" => 64,
                 "snapshot-only" => 1024,
                 "create-small4" or "create-duplicates" or "create-destroy" or "clone" => 512,
                 _ => 192
             };
+            if (lifecycle) scenario.RunTick(); // establish the steady population
             var live = scenario.World.EntityCount;
             for (var i = 0; i < 12 * frames; i++) scenario.RunTick();
             var samples = new (double total, double record, double submit, double snapshot, double clear)[11];
@@ -53,6 +61,7 @@ internal static class Matrix
             alloc = GC.GetAllocatedBytesForCurrentThread() - alloc;
             gc = GC.CollectionCount(0) - gc;
             if (live != scenario.World.EntityCount) throw new InvalidOperationException($"{name} drifted");
+            if (scenario is Lifecycle life) life.CheckReplica();
             Array.Sort(samples);
             var m = samples[samples.Length / 2]; // phase times from the median wall-clock block
             var wire = scenario.Delta is { } d ? Convert.ToHexString(SHA256.HashData(d.AsSpan())) : "-";

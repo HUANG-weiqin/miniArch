@@ -714,9 +714,9 @@ public static class Program
 {
     public static void Main(string[] args)
     {
-        if (args is ["--matrix", ..])
+        if (args is ["--matrix" or "--lifecycle", ..])
         {
-            Matrix.Run(args[1..]);
+            Matrix.Run(args[1..], args[0] == "--lifecycle");
             return;
         }
 
