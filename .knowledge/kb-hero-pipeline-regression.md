@@ -2,7 +2,7 @@
 title: Hero Pipeline Regression Test
 module: HeroComing.Perf
 description: First-class regression gate for architecture changes — 30s timed throughput test over the HeroPipeline.Tests pipeline code (old --track-observer / --compare-old-value-tracking removed with old change tracking API)
-updated: 2026-11-30
+updated: 2026-12-14
 ---
 # Hero Pipeline Regression Test
 
@@ -27,17 +27,17 @@ updated: 2026-11-30
 - ~~`--track-observer`~~（已删除——旧 `TrackValueChanges<T>()` API 随 Watch 重构移除）
 - ~~`--compare-old-value-tracking`~~（已删除——旧 `CreateDenseValueDiff<TComponent,TValue,TProjector>()` 四路对比随 Watch 重构移除）
 
-## 当前 baseline（2026-07-06，截至本日期未更新——需人工 `--update-baseline` 刷新）
+## 当前 baseline（2026-12-14）
 
 | 链路 | 吞吐量 rounds/s | 平均耗时 ms/round | 总轮数 | 内存稳定性 |
 |---|---|---|---|---|
-| Movement（无 collision） | 2052.7 | 0.5 | 61582 | 稳定 |
-| Attack（含 collision） | 1246.8 | 0.8 | 37404 | 稳定 |
+| Movement（无 collision） | 3808.9 | 0.3 | 114266 | 稳定 |
+| Attack（含 collision） | 2388.7 | 0.4 | 71661 | 稳定 |
 
 ### 回归阈值
 
-- Movement 吞吐量：≥1642 rounds/s（baseline 的 80%）
-- Attack 吞吐量：≥997 rounds/s（baseline 的 80%）
+- Movement 吞吐量：≥3047 rounds/s（baseline 的 80%）
+- Attack 吞吐量：≥1910 rounds/s（baseline 的 80%）
 - 内存：heap delta 不能持续增长（允许 ±10% 波动）
 ### 如果失败
 
@@ -53,12 +53,12 @@ dotnet run -c Release --project tests\MiniArch.Benchmarks -- profile-query --sce
 
 已知热点路径见 `kb-cache-optimization.md` 热路径分析表 + `kb-query-invalidation.md`（`EnsureRefreshed` 快路径 vs `RebuildCache` 慢路径）。
 
-> **阈值说明**：baseline × 80% 四舍五入。随 baseline 刷新同步（当前：2052.7 × 80% ≈ 1642，1246.8 × 80% ≈ 997）。
+> **阈值说明**：baseline × 80% 向下取整（工具为 `(int)` 截断，旧文“四舍五入”不准）。随 baseline 刷新同步（当前：3808.9 × 80% ≈ 3047，2388.7 × 80% ≈ 1910）。
 
 ## 决策
 
 - 阈值取 baseline 的 80%（AGENTS.md §5），只判吞吐下限与内存是否持续增长；本机同一代码的干扰波动可达 ±10-35%（见"坑点"），所以单次 FAIL 先清场重跑再下结论。
-- 默认运行与 `--check-baseline` 都不写文件；只有人工确认后显式传 `--update-baseline` 才改写本页的 baseline/阈值区块。登记 baseline 仍是 2026-07-06 的值。
+- 默认运行与 `--check-baseline` 都不写文件；只有人工确认后显式传 `--update-baseline` 才改写本页的 baseline/阈值区块。登记 baseline 已于 2026-12-14 刷新为 Movement 3808.9 / Attack 2388.7（单次 `--update-baseline`）。
 - 当前验收以 80% 阈值 + 同窗口 A/B 为准，不要求回到 07-06 baseline：那组数字测于含隐式 preflight 的旧实现（见下方"已知的残余回退归因"）。
 - 未用的 `Trigger*`/`TurnSerial*` 值类型刻意保留：删除会平移组件 id，必须配 Hero 门禁单独做。
 

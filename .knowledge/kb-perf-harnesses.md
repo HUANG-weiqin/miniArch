@@ -22,7 +22,7 @@ updated: 2026-12-13
 
 | Harness | 项目路径 | 测量什么 | 单位 | 当前 baseline | 是门禁？ | KB 页 |
 |---------|---------|---------|------|--------------|---------|-------|
-| **HeroComing.Perf** | `tools/perf/HeroComing.Perf` | 30s 固定时长 movement+attack 全帧吞吐 | rounds/s | Movement 2052.7 / Attack 1246.8（截至 2026-07-06，需人工 `--update-baseline` 刷新） | ✅ **AGENTS.md §5 强制** | `kb-hero-pipeline-regression.md` |
+| **HeroComing.Perf** | `tools/perf/HeroComing.Perf` | 30s 固定时长 movement+attack 全帧吞吐 | rounds/s | Movement 3808.9 / Attack 2388.7（2026-12-14 刷新，见 `kb-hero-pipeline-regression.md`） | ✅ **AGENTS.md §5 强制** | `kb-hero-pipeline-regression.md` |
 | **LockstepFrame.Perf** | `tools/perf/LockstepFrame.Perf` | 本地单端 10 阶段、wire 字节与 8/16 帧回滚追帧；另有 `--checksums` 矩阵；不是实际网络计时 | µs、B/frame | 无固定 baseline | ❌ 双校验收敛检查 | `kb-lockstep-playbook.md` |
 | **RollbackState.Perf** | `tools/perf/RollbackState.Perf` | `CaptureState` / `CaptureState+RestoreState` 每帧耗时（7 次取最小）与每帧分配；场景：steady 1k/100k、flat/chunked 原型峰值后回落、原型每帧空/非空切换、回滚 + placeholder Replay。另有 `--scale` 大世界活列变化与窗口保留（不跑分配门） | us/frame、B/frame | 2026-11-30 改后：steady 1k 1.1/2.2；steady 100k 88/176；flat 峰值 30/51；chunked 峰值 191/418（capture / capture+restore µs）。耗时仅看趋势 | ⚠️ 分配门：任一场景稳态分配 >0 则退出码 1；耗时不设门 | `kb-snapshot-persistence.md` |
 | **WatchApi.Perf** | `tools/perf/WatchApi.Perf` | Watch API 专项：ChangeWatch（恒等/投影）与 TransitionWatch 秒级吞吐、steady-state allocation、发布验证 | ops/s | 见 `kb-change-tracking.md` WatchApi.Perf 段 | ❌ API 发布/优化验证 | `kb-change-tracking.md` |
@@ -53,7 +53,7 @@ updated: 2026-12-13
 
 ### 为什么数字差这么多？
 
-- **HeroComing.Perf 2052.7 rounds/s** ≈ 每秒 2052.7 个完整游戏帧（500 players + 500 enemies on 100×100 grid，含 query + command + submit 全链路）
+- **HeroComing.Perf 3808.9 rounds/s**（Movement；2026-12-14 基线）≈ 每秒 3808.9 个完整游戏帧（500 players + 500 enemies on 100×100 grid，含 query + command + submit 全链路）
 - **SubmitAndSnapshotAsync 1818 rounds/s**（历史）≈ 每秒 1818 个全帧（同 HeroComing 场景但走 async submit+snapshot 路径；2026-06-22 历史 datapoint，该 API 已于 2026-11-30 删除，数字不可复现，仅供追溯）
 - **GameTickSim ticks/s** ≈ 各场景自定义（Combat 3274、ParticleStorm 1691 等），每个场景测量不同的 workload 组合
 - **FrifloGameScenarios.Perf ticks/s** ≈ 15 个跨库对比场景（S1-S15），详见 `kb-ecs-comparison.md`
