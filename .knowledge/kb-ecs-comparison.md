@@ -2,7 +2,7 @@
 title: 跨 ECS 性能对比
 module: MiniArch.Benchmarks
 description: 版本化记录 MiniArch 与 Friflo、Arch、DefaultEcs 的场景测量；区分当前结果、历史数据与可比性限制
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 # 跨 ECS 性能对比
 
@@ -15,7 +15,35 @@ updated: 2026-12-12
 
 ## 架构
 
-### 完整 FrifloGameScenarios 两轮（2026-12-06，当前结果）
+### 轮换执行顺序的短测（2026-12-13，`4e19021`）
+
+**结论**：在本轮 S1–S13 里，MiniArch 对 Friflo 有 10 项中位数高出 5% 以上，另 3 项在 ±2% 内；S12 这次三轮均领先。对 Arch 这 13 项中位数均较高，但并非所有迭代负载都领先，见 `kb-gameticksim-scenarios.md`。命令流整帧另看 `kb-commandstream-game-perf.md`。不要与 12-06 的长测混算。
+
+- Windows x64，Ryzen 7 5700X3D 8C/16T，SDK 8.0.428 / .NET 8.0.34，Release，Friflo.Engine.ECS 3.6.0、Arch 2.1.0。独立驱动直接引用 `tools/perf/FrifloGameScenarios.Perf` 的场景类，不改 `RunIteration`。3 个独立进程，按 MiniArch/Friflo/Arch、Friflo/Arch/MiniArch、Arch/MiniArch/Friflo 轮换，未绑核，构造在外。每格预热 1.5 s、强制 GC、计时 2.5 s，记录总和、轮数、进程分配与 GC，库间强制 GC。非默认 10+10 秒。驱动 `artifacts/cross-4e19021/harness/Program.cs` 与 `fgs.csv` 仅本机保留。
+- 单位：场景轮/s，中位数（最小–最大）；末两列按中位数相除减一。S1–S13 各轮三库计时窗口分配 0 B，GC 0/0/0。5% 仅为展示分组，不是显著性检验。
+
+| 场景 | MiniArch | Friflo | Arch | 对 Friflo | 对 Arch |
+|---|---:|---:|---:|---:|---:|
+| S1-BulletHell | 20,128（20,012–20,212） | 19,826（19,775–19,882） | 18,054（17,811–18,282） | +1.5% | +11.5% |
+| S2-MMOZone | 66,023（65,935–66,735） | 65,481（64,682–65,866） | 59,066（58,496–59,235） | +0.8% | +11.8% |
+| S3-WaveSpawner | 13,251（13,246–13,280） | 8,839（8,836–8,885） | 8,338（8,312–8,383） | +49.9% | +58.9% |
+| S4-BuffSystem | 8,940（8,919–9,016） | 7,035（6,833–7,037） | 5,263（5,241–5,316） | +27.1% | +69.9% |
+| S5-FullGameLoop | 29,261（28,538–29,696） | 26,426（25,596–26,831） | 26,925（26,912–27,385） | +10.7% | +8.7% |
+| S6-RPGStats | 32,979（32,521–33,058） | 27,283（24,867–27,871） | 30,173（28,676–30,198） | +20.9% | +9.3% |
+| S7-ConditionalEffects | 99,985（98,917–100,279） | 61,051（60,321–78,401） | 69,444（69,311–72,769） | +63.8% | +44.0% |
+| S8-AIStateMachine | 1,643（1,643–1,646） | 1,486（1,482–1,489） | 1,002（972–1,015） | +10.5% | +63.9% |
+| S9-TeamAlternation | 66,321（66,055–66,693） | 66,452（66,441–66,590） | 59,389（58,554–59,745） | -0.2% | +11.7% |
+| S10-MixedLoad | 43,307（42,598–43,343） | 31,900（31,280–32,540） | 28,758（28,183–28,871） | +35.8% | +50.6% |
+| S11-RandomEntityAccess | 14,714（14,602–14,821） | 9,271（9,147–9,369） | 9,965（9,930–9,989） | +58.7% | +47.7% |
+| S12-FollowTheLeader | 15,552（15,294–15,556） | 14,120（14,061–14,207） | 9,231（9,050–9,320） | +10.1% | +68.5% |
+| S13-FragmentedQueries | 32,432（32,424–33,155） | 30,763（30,510–30,791） | 25,980（25,590–26,417） | +5.4% | +24.8% |
+| S14-ParallelBulletHell | 46,960（44,347–47,180） | 37,012（35,299–44,511） | 35,586（32,826–35,995） | +26.9% | +32.0% |
+
+- **S11 公平性复核**：原版每轮在 3 万实体中随机更新 2000 次 Health 和 Position，再全表求和；MiniArch 和 Arch 走两次 ref，Friflo 却先按值读再 `AddComponent` 写回。Friflo 3.6.0 的 `Entity.GetComponent<T>()` 实际返回 ref。额外一组将 Friflo 改为两次 `ref var x = ref e.GetComponent<T>()` 原地修改，达 13,798 轮/s；此时原 MiniArch 两次 GetRef 的优势为 **+6.6%** 而非 +58.7%。MiniArch 同实体改为一次 `Access` 后取两列为 16,250 轮/s（对 Friflo ref +17.8%）。独立 512 轮中五种实现逐轮返回值一致；补测不替换原表。
+- S12 为 2 万 follower 读 100 个 leader，并非随机一对一。另用原版入口 `dotnet run -c Release --project tools/perf/FrifloGameScenarios.Perf -- S12-FollowTheLeader` 单独复核一次（每库 10 s 预热、10 s 计时）。MiniArch / Friflo / Arch 为 15,292.5 / 14,103.5 / 9,386.3 轮/s，MiniArch 对 Friflo +8.4%，三方均为 0 B；未计入短测中位数。不能据此把 12-06 到本次的变化归因于特定提交。S13 为 3 万实体、约 70 个原型上的三种查询。
+- S14 是不同并行调度器的结果，不算入上述 13 项；2.5 秒窗口内 MiniArch 0–64 B、Friflo 0 B、Arch 约 493–547 MB（9–10 次 Gen0，含 `Parallel.For`）。S15 顺序对并行，S16 只有 MiniArch 使用倾斜分布，不排名。并行数值仅本轮观察，不外推到其他硬件。
+
+### 完整 FrifloGameScenarios 两轮（2026-12-06，历史长测）
 
 - 结论：S1–S13 里只有 **S12 跨实体跟随** 两轮都落后 Friflo（−18% / −10%）。**S8 Archetype 切换两方持平**（−3% / 0%）：12-02 单轮的 +11% 与 10-10 的 −7.9% 都没有复现，不再列为 Friflo 优势。S3、S4、S11 两轮都领先 Friflo；S6、S7、S10、S13 同号但两轮幅度差别很大。S1、S2、S5、S9 两轮符号相反，只能读作噪声。
 - S14–S16 本轮**不作跨库结论**：MiniArch S14 两轮很接近（40,627 / 40,108），但 Friflo S14 为 22,096 / 13,994；S15 两库两轮都相差 1.5 倍以上；S16 连 MiniArch 自身都没有复现（33,429 / 16,221），Friflo 行为 856 / 2,435。因此本页不引用这三个场景的比值。11-30 记录的 MiniArch 行 4× 分区收益（见下方“决策”）只是当时的单轮数字，本轮未复现。
@@ -178,7 +206,7 @@ MiniArch 全程堆内存 delta <4KB，零 GC；Arch 在 5.12M ops 时堆内存�
 
 - 跨 Friflo / Arch 场景：`tools/perf/FrifloGameScenarios.Perf/Program.cs`、`ArchScenarios.cs`、对应 `.csproj`。
 - 默认完整运行：`dotnet run -c Release --project tools/perf/FrifloGameScenarios.Perf`。
-- 首个参数是场景名前缀；只跑一个场景宜传完整名称，例如 `-- S12-FollowTheLeader`。`S1` 会同时匹配 S10–S15，不是仅 S1。
+- 首个参数是场景名前缀；只跑一个场景宜传完整名称，例如 `-- S12-FollowTheLeader`。`S1` 会同时匹配 S10–S16，不是仅 S1。
 - 其他工具与单位消歧：`kb-perf-harnesses.md`；历史 GameTickSim 数据：`kb-gameticksim-scenarios.md`。
 
 ## 坑点

@@ -2,7 +2,7 @@
 title: CommandStream Game Steady-State Perf
 module: CommandBufferGame.Perf
 description: Independent MiniArch CommandStream vs Friflo command-buffer + reused-world steady game benchmark (three scenarios)
-updated: 2026-12-06
+updated: 2026-12-13
 ---
 # CommandStream Game Steady-State Perf
 
@@ -72,9 +72,22 @@ updated: 2026-12-06
   - 改 spawn/destroy 数量时，三方都必须同步改。
   - 改 query 条件时，确保 actor query 不误扫 projectile，projectile query 不误扫 actor。
 
-## 最新读数（2026-12-06）
+## 最新读数（2026-12-13）
 
-- 结论：当前 main（`fd41789`）三个场景 5 轮都领先 Friflo：SteadyCombat 均值 +30%，ParticleStorm 均值约 2.05×，HeroLight 均值 +68%。两库 5 轮区间在三个场景都互不重叠。
+`4e19021`，Ryzen 7 5700X3D 8C/16T，Windows，.NET SDK 8.0.428 / 运行时 8.0.34，Friflo.Engine.ECS 3.6.0。`dotnet run -c Release --project tools/perf/CommandBufferGame.Perf -- --warmup 3 --measure 10`，3 个独立进程，场景内 MiniArch → Friflo，未绑核。各侧 ticks/s 中位数（最小–最大），末列为中位数之比减一。本机日志 `artifacts/cross-4e19021/cbg-{1..3}.log`。
+
+| 场景 | MiniArch | Friflo | 吞吐差 |
+|---|---:|---:|---:|
+| SteadyCombat | 6,591（6,455–6,675） | 3,871（3,807–3,907） | +70.3% |
+| ParticleStorm | 4,202（4,196–4,211） | 1,775（1,664–1,821） | +136.8% |
+| HeroLight | 699,799（699,636–700,382） | 360,762（346,874–364,248） | +94.0% |
+
+- 三个场景各轮 live 一致，双方分别为 28,000 / 8,100 / 1,000。前两个场景双方三轮 GC 均 0/0/0；HeroLight 每 10 s 的 Gen0 为 18 vs 114–120。不可把无 GC 直接等同于无分配。
+- ParticleStorm 的 Apply 占比约 52% vs 79%，结合 tick 耗时折算约 125 vs 442 µs/tick。此处比较整条命令管线，不是 Submit 微基准；没有对旧版做同轮 A/B，不能用两次跨库比值推断某项改动的收益。
+
+## 历史读数（2026-12-06）
+
+- 结论：当时 main（`fd41789`）三个场景 5 轮都领先 Friflo：SteadyCombat 均值 +30%，ParticleStorm 均值约 2.05×，HeroLight 均值 +68%。两库 5 轮区间在三个场景都互不重叠。
 - 环境：AMD Ryzen 7 5700X3D，.NET SDK 8.0.428 / 运行时 8.0.34，Release，`--warmup 3 --measure 10`，Friflo 3.6.0。每轮命令 `dotnet run -c Release --no-build --project tools/perf/CommandBufferGame.Perf -- --warmup 3 --measure 10`，同一进程内 MiniArch 与 Friflo 各跑一次。运行期间机器上有 Antigravity、Gemini、claude 等后台进程，未关闭；原始日志在本地 `artifacts/perf-20261206/cbg-{1..5}.log`（gitignored）。
 - 单轮波动：MiniArch SteadyCombat 极差 19%，Friflo HeroLight 26%。所以只看均值与区间，不看单轮。
 
