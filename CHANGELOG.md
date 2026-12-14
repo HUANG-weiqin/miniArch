@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 9.0.0 (2026-12-14)
 
 - **World access:** resolve typed columns by byte offset and check warmed query snapshots in constant time. `CommandStream.Submit` can move complete flat archetypes in physical order without reordering commands. Public APIs, wire and save formats are unchanged. See `MiniArch.Benchmarks -- world-access` for array controls and ECS workloads.
 
